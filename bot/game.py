@@ -3190,7 +3190,7 @@ class Game:
         # (the notices of what came out were still on screen): give it a few seconds. A click can
         # also be lost (the Cooking page stayed up once, nothing in the way): then click again.
         for attempt in range(5):
-            if find(self.read_union(0.10, 0.07, 0.40, 0.13), "Bank Space", 0.8):
+            if find(self.read_union(0.05, 0.03, 0.40, 0.13), "Bank Space", 0.8):
                 return True
             if self.confirm_item_opened() is None and self.dismiss_popup() is None:
                 if attempt in (1, 3) and not self.on_page("Bank"):
@@ -3205,18 +3205,18 @@ class Game:
 
     def _clear_bank_search(self) -> None:
         # The same box the search field is read in: a narrower one missed the lone "x" every time.
-        clear = [ln for ln in self.read_union(0.40, 0.05, 0.75, 0.15) if ln.text.strip().lower() == "x"]
+        clear = [ln for ln in self.read_union(0.40, 0.03, 0.85, 0.15) if ln.text.strip().lower() == "x"]
         if clear:
             self._bank_clear = clear[0]
             self.click(clear[0], "clear bank search", settle=0.4)
             return
         # The lone "x" is not always read (with "Coal" in the box it was missed six times in a row,
         # which blocked every bank action after it). Fall back on where it was, then on Backspace.
-        if find(self.read_union(0.40, 0.05, 0.75, 0.15), "Search for item...", 0.6):
+        if find(self.read_union(0.40, 0.03, 0.85, 0.15), "Search for item...", 0.6):
             return  # the box is empty already
         if getattr(self, "_bank_clear", None):
             self.click(self._bank_clear, "clear bank search (remembered spot)", settle=0.4)
-            if find(self.read_union(0.40, 0.05, 0.75, 0.15), "Search for item...", 0.6):
+            if find(self.read_union(0.40, 0.03, 0.85, 0.15), "Search for item...", 0.6):
                 return
         if getattr(self, "_bank_box", None):
             self.click(self._bank_box, "bank search box", settle=0.3)
@@ -3226,7 +3226,7 @@ class Game:
     def _bank_tabs(self) -> list[Line]:
         """All bank tab labels; tabs OCR missed are filled in from the even spacing of the others."""
         seen = {}
-        for ln in self.read_union(0.10, 0.12, 0.60, 0.19):
+        for ln in self.read_union(0.05, 0.08, 0.60, 0.19):  # wide: at UI scale 0.68 the tabs sit at y 0.12
             m = re.fullmatch(r"Tab\s*(\d+)", ln.text.strip())
             if m:
                 seen[int(m.group(1))] = ln
@@ -3238,7 +3238,7 @@ class Game:
         gaps = sorted(b.cx - a.cx for a, b in zip(found, found[1:]))
         step = gaps[0] if gaps[0] > 0 else gaps[len(gaps) // 2]  # the smallest gap is one tab
         out = [found[0]]
-        left = self.img.shape[1] * 0.10 + self.px(20)
+        left = self.px(320)  # right of the sidebar (fixed size in the resized frame, any UI scale)
         while out[0].cx - step >= left:  # the leftmost tab(s) OCR missed ("Tab 1")
             first = out[0]
             out.insert(0, Line("Tab ?", int(first.x - step), first.y, first.w, first.h))
@@ -3300,11 +3300,11 @@ class Game:
         return panel
 
     def _bank_select_once(self, name: str) -> list[Line] | None:
-        head = self.read_union(0.40, 0.05, 0.75, 0.15)
+        head = self.read_union(0.40, 0.03, 0.85, 0.15)
         box = find(head, "Search for item...", 0.6)
         if not box:  # an old search is still in the box
             self._clear_bank_search()
-            box = find(self.read_union(0.40, 0.05, 0.75, 0.15), "Search for item...", 0.6)
+            box = find(self.read_union(0.40, 0.03, 0.85, 0.15), "Search for item...", 0.6)
         if not box:
             log.warning("bank: search box not found")
             return None
@@ -3493,10 +3493,10 @@ class Game:
         The search also matches the type and description lines of an item, not only its name:
         "Utility" lists every Toolbelt item ("Slot: Fishing Utility").
         """
-        box = find(self.read_union(0.40, 0.05, 0.75, 0.15), "Search for item...", 0.6)
+        box = find(self.read_union(0.40, 0.03, 0.85, 0.15), "Search for item...", 0.6)
         if not box:  # an old search is still in the box
             self._clear_bank_search()
-            box = find(self.read_union(0.40, 0.05, 0.75, 0.15), "Search for item...", 0.6)
+            box = find(self.read_union(0.40, 0.03, 0.85, 0.15), "Search for item...", 0.6)
         leftover = False
         if not box and getattr(self, "_bank_box", None):
             # An old word the clear did not remove hides the placeholder: use the box where it was
