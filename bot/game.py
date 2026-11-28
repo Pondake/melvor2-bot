@@ -605,8 +605,18 @@ class Game:
             # Sidebar lines come with icon glyphs and levels ("'Z Cooking", "Fishing 51/99"); a
             # single OCR pass also skips lines now and then, so read thoroughly.
             side = self.read_union(0.0, 0.06, 0.10, 0.95)
-            line = find([Line(re.sub(r"^(?:\S{1,2}\s+)+|\s*\d+\s*[/|Il]?\s*\d+\s*$", "", ln.text), ln.x, ln.y, ln.w, ln.h)
-                         for ln in side], skill, 0.85)
+            names = [Line(re.sub(r"^(?:\S{1,2}\s+)+|\s*\d+\s*[/|Il]?\s*\d+\s*$", "", ln.text), ln.x, ln.y, ln.w, ln.h)
+                     for ln in side]
+            line = find(names, skill, 0.85)
+            if not line:
+                # The icon can run into the name ("Y!ining" for Mining at UI scale 0.68): the sidebar
+                # order is fixed, so the row halfway between both neighbours is the one.
+                group = next((g for g in SIDEBAR_GROUPS if skill in g), ())
+                i = group.index(skill) if group else -1
+                if 0 < i < len(group) - 1:
+                    a, b = find(names, group[i - 1], 0.85), find(names, group[i + 1], 0.85)
+                    if a and b and 0 < b.cy - a.cy < self.px(140):
+                        line = Line(skill, a.x, (a.y + b.y) // 2, a.w, a.h)
             if line:
                 self.click(line, f"open {skill}")
                 if self.on_page(skill):
