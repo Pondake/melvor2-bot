@@ -2387,6 +2387,19 @@ class Game:
             time.sleep(0.4)
         return here()
 
+    def hp_fill(self, page: str) -> float | None:
+        """Share of the own HP bar that is red (0..1), from the bar ends measured at full HP
+        (`bar_extent`); None when they are not known for this window size."""
+        ext = self.bar_extent.get(page)
+        img = self.img if self.img is not None else self.snap()
+        h, w = img.shape[:2]
+        if not ext or ext[2] != w or not 0 <= ext[3] < h:
+            return None
+        left, right, _, y = ext
+        rows = img[max(y - self.px(4), 0):y + self.px(4), left:right + 1].astype(int)
+        red = ((rows[..., 0] > 120) & (rows[..., 1] < 60) & (rows[..., 2] < 60)).any(axis=0)
+        return float(red.mean()) if red.size else None
+
     def hp_markers(self, hp: int | None, hp_max: int) -> tuple[int | None, int | None]:
         """(auto-eat HP, max hit HP) from the two marker lines on the own HP bar (Combat, Thieving).
 
@@ -2464,6 +2477,12 @@ class Game:
                 if m and int(m.group(1)) <= int(m.group(2)) and int(m.group(2)) != 99:
                     hp, hp_max = int(m.group(1)), int(m.group(2))
                     break
+        fill = self.hp_fill("combat")
+        if hp is not None and hp_max and fill is not None and hp / hp_max < fill - 0.25:
+            # At UI scale 0.68 "336 / 340" came back as "3/340", "1/340", "37/340" while the bar was
+            # full: the bot ate seven times for nothing. The red fill of the bar decides then.
+            log.info("combat: HP read %d/%d but the bar is %.0f%% full - taking the bar", hp, hp_max, fill * 100)
+            hp = round(fill * hp_max)
         low = self.read_union(0.22, 0.84, 0.52, 0.99)
         food = next((ln for ln in low if re.search(r"\+\s*\d+\s*HP", ln.text)), None)
         if food:
