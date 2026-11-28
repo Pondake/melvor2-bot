@@ -1240,7 +1240,12 @@ class Game:
         if not label:
             return True  # no bait control on this spot
         if self.real_ok and not self.dry_run and self.real_ok():
-            done = self._pick_bait(dropdown)
+            try:
+                done = self._pick_bait(dropdown)
+            except Exception as e:  # noqa: BLE001 - SetCursorPos refused (screen off): keep the bait as it is
+                log.warning("bait: real mouse failed (%s)", e)
+                self.real_failed_at = time.time()
+                done = None
             if done:
                 log.info("bait: %s", done)
                 label, name, count, dropdown = self._bait_state()
