@@ -361,7 +361,7 @@ class Game:
         rows = {}
         for scale in (1.0, 1.5):  # plain ocr.read: self.read would ask for the scale again
             for ln in ocr.read(img, (0, int(h * 0.06), int(w * 0.11), int(h * 0.89)), scale):
-                text = re.sub(r"^(?:\S{1,2}\s+)+|\s*\d+\s*/\s*\d+\s*$", "", ln.text)
+                text = re.sub(r"^(?:\S{1,2}\s+)+|\s*\d+\s*[/|Il]?\s*\d+\s*$", "", ln.text)
                 for group in SIDEBAR_GROUPS:
                     for i, name in enumerate(group):
                         if similar(text, name) >= 0.9:
@@ -605,7 +605,7 @@ class Game:
             # Sidebar lines come with icon glyphs and levels ("'Z Cooking", "Fishing 51/99"); a
             # single OCR pass also skips lines now and then, so read thoroughly.
             side = self.read_union(0.0, 0.06, 0.10, 0.95)
-            line = find([Line(re.sub(r"^(?:\S{1,2}\s+)+|\s*\d+\s*/\s*\d+\s*$", "", ln.text), ln.x, ln.y, ln.w, ln.h)
+            line = find([Line(re.sub(r"^(?:\S{1,2}\s+)+|\s*\d+\s*[/|Il]?\s*\d+\s*$", "", ln.text), ln.x, ln.y, ln.w, ln.h)
                          for ln in side], skill, 0.85)
             if line:
                 self.click(line, f"open {skill}")
@@ -2376,7 +2376,7 @@ class Game:
         h, w = self.img.shape[:2]
         for attempt in range(3):
             side = self.read_union(0.0, 0.06, 0.10, 0.60)
-            line = find([Line(re.sub(r"^(?:\S{1,2}\s+)+|\s*\d+\s*/\s*\d+\s*$", "", ln.text), ln.x, ln.y, ln.w, ln.h)
+            line = find([Line(re.sub(r"^(?:\S{1,2}\s+)+|\s*\d+\s*[/|Il]?\s*\d+\s*$", "", ln.text), ln.x, ln.y, ln.w, ln.h)
                          for ln in side], "Attack", 0.85)
             if line:
                 self.click(line, "open Combat")
