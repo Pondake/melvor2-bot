@@ -2117,10 +2117,12 @@ class Game:
 
     def _recipe_panel(self) -> tuple[int | None, int | None]:
         """(heals, cooked pieces in the bank) of the selected recipe, from the panel on the right."""
-        lines = self.read_union(0.57, 0.08, 0.80, 0.62)
+        # At UI scale 0.68 the panel starts at 0.56 of the width: from 0.57 "Heals for" was cut off and
+        # no food was ever read (Thieving then had nothing to equip). The recipe column ends at 0.54.
+        lines = self.read_union(0.545, 0.08, 0.80, 0.62)
         heals = None
         for ln in lines:
-            m = re.search(r"heals\s*for:?\s*\+?\s*(\d+)", ln.text, re.I)
+            m = re.search(r"heals\s*for\s*[:.;,]?\s*\+?\s*(\d+)", ln.text, re.I)
             if m:
                 heals = int(m.group(1))
         haves = sorted((ln for ln in lines if similar(ln.text, "You Have") >= 0.8), key=lambda ln: ln.cy)
