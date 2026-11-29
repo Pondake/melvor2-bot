@@ -2782,10 +2782,25 @@ class Game:
 
     def read_gold(self) -> int | None:
         """Gold from the top bar, under "Shop". Rounded by the game ("3.4K"), so only approximate."""
+        self.ui  # measure the scale first: a change resizes the frames
         lines = self.read_union(0.15, 0.0, 0.50, 0.08)
         shop = find(lines, "Shop", 0.85)
         if not shop:
             return None
+        # The small dot of "20.2K" gets lost ("202K", ten times too much) at some OCR scales, and
+        # the same scale misses it every look. Read the spot under "Shop" at a few scales and
+        # prefer a reading with the decimal point, then the most common one.
+        reads = []
+        img = self.img if self.img is not None else self.snap()  # a scale measurement drops the frame
+        for scale in (2, 3, 1):
+            text = " ".join(ln.text for ln in ocr.read(img, (int(shop.cx - self.px(60)), int(shop.cy),
+                                                                   self.px(120), self.px(40)), self.ocr_scale(scale)))
+            m = re.search(r"(\d[\d.,]*\s*[KkMm]?)\s*$", text)
+            if m and parse_amount(m.group(1).replace(" ", "")) is not None:
+                reads.append((bool(re.search(r"\d[.,]\d", m.group(1))), parse_amount(m.group(1).replace(" ", ""))))
+        if reads:
+            pool = [v for dot, v in reads if dot] or [v for _, v in reads]
+            return max(set(pool), key=pool.count)
         for ln in sorted(lines, key=lambda ln: abs(ln.cx - shop.cx)):
             if ln is shop or ln.cy <= shop.cy or abs(ln.cx - shop.cx) > self.px(70):
                 continue

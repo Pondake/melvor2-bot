@@ -652,6 +652,9 @@ into bars by rule. No game files are modified.
   signed rate with coin-coloured pixels just left of it (gold on most pages, light blue on
   Runecrafting). The bot keeps the median of a turn's readings as `gp_rate` (GP/min); its own
   loot x price estimate is only the fallback (Combat, or when the bar shows no GP).
+- Gold in the top bar: the dot of "20.2K" is lost at some OCR scales ("202K"), the same scale every
+  look, so the journal flipped by 10x. `read_gold` reads the spot under "Shop" at scales 2, 3 and 1
+  and prefers a reading with the decimal point; `note_gold` also wants a 10x change read twice.
 - The bank counter top left ("223 / 295") was read as 773 once: a reading with used > total is
   thrown away.
 - Quests (`Bot.check_quest`, every `quests.every_minutes` (20) in the errand round, not during
