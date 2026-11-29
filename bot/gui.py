@@ -35,6 +35,7 @@ TEXT, MUTED = "#1d2125", "#61666e"
 GREEN, GREEN_HOVER, GREEN_PRESS = "#1e874b", "#197a43", "#146437"
 AMBER, RED, GREY, FOCUS = "#c88a00", "#bf3a2b", "#9a9fa6", "#2f6fde"
 HOVER, PRESS = "#ecece6", "#e0e0d8"
+GREEN_SOFT = "#e6f2ea"  # a toggle that is on
 FONT = ("Segoe UI", 10)
 FONT_SMALL = ("Segoe UI", 9)
 FONT_BOLD = ("Segoe UI Semibold", 10)
@@ -62,6 +63,7 @@ PROBLEMS = {  # GameWindowError.code -> explanation
 LEFT_W = 440  # width of the column with the controls and the status box
 PAGE_PAD = (18, 16, 18, 16)  # inside every tab page: the content sat flush against the panel edge
 OUTER_PAD = 16
+RAIL_W, RAIL_GAP = 40, 10  # the icon rail between the columns
 KINDS = {  # journal: event kind -> label
     "activity": "Activity", "sold": "Sold", "bought": "Bought", "loot": "Received", "farm": "Farming",
     "open": "Opened", "level": "Level", "smelt": "Smelting", "gear": "Gear", "skip": "Skipped",
@@ -115,6 +117,39 @@ def setup_logging(q: queue.Queue) -> None:
 
 def button(parent, text: str, command, style: str = "TButton", **kw) -> ttk.Button:
     return ttk.Button(parent, text=text, command=command, style=style, cursor="hand2", **kw)
+
+
+class Tip:
+    """A small tooltip that names what an icon button does (after a short hover, or on focus)."""
+
+    def __init__(self, widget, text):
+        self.widget, self.text, self.top, self.job = widget, text, None, None
+        widget.bind("<Enter>", self._soon, add="+")
+        widget.bind("<Leave>", self.hide, add="+")
+        widget.bind("<FocusIn>", self.show, add="+")
+        widget.bind("<FocusOut>", self.hide, add="+")
+        widget.bind("<ButtonPress>", self.hide, add="+")
+
+    def _soon(self, _e=None) -> None:
+        self.job = self.widget.after(450, self.show)
+
+    def show(self, _e=None) -> None:
+        self.hide()
+        w = self.widget
+        self.top = tk.Toplevel(w)
+        self.top.wm_overrideredirect(True)
+        self.top.configure(background=BORDER)
+        tk.Label(self.top, text=self.text() if callable(self.text) else self.text, background=SURFACE,
+                 foreground=TEXT, font=FONT_SMALL, padx=8, pady=4).pack(padx=1, pady=1)
+        self.top.wm_geometry(f"+{w.winfo_rootx() + w.winfo_width() + 8}+{w.winfo_rooty() + 4}")
+
+    def hide(self, _e=None) -> None:
+        if self.job:
+            self.widget.after_cancel(self.job)
+            self.job = None
+        if self.top:
+            self.top.destroy()
+            self.top = None
 
 
 def set_enabled(widget, enabled: bool, readonly: bool = False) -> None:
@@ -240,6 +275,14 @@ class App:
               bordercolor=[("disabled", "#e2e2dc"), ("focus", FOCUS)])
         s.configure("Small.TButton", padding=(10, 5))
         s.configure("Icon.TButton", padding=(9, 8))
+        s.configure("Rail.TButton", padding=(7, 7))
+        s.configure("RailOn.TButton", padding=(7, 7), background=GREEN_SOFT, bordercolor=GREEN,
+                    lightcolor=GREEN_SOFT, darkcolor=GREEN_SOFT)
+        s.map("RailOn.TButton",
+              background=[("pressed", "#cfe5d7"), ("active", "#dbece1")],
+              lightcolor=[("pressed", "#cfe5d7"), ("active", "#dbece1")],
+              darkcolor=[("pressed", "#cfe5d7"), ("active", "#dbece1")],
+              bordercolor=[("focus", FOCUS)])
 
         self._images = self._draw_images()  # kept on self: Tk drops an image nobody refers to
         img = self._images
@@ -303,7 +346,34 @@ class App:
                                     width=int(1.8 * k), joint="curve")
             return ImageTk.PhotoImage(im.resize((14, 14), Image.LANCZOS))
 
+        def panel(open_: bool) -> ImageTk.PhotoImage:
+            """A window with a side panel and a chevron: towards the panel to fold it, away to open it."""
+            k, n = 4, 22
+            im = Image.new("RGBA", (n * k, n * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(im)
+            w = int(1.8 * k)
+            d.rounded_rectangle((2 * k, 3 * k, 20 * k, 19 * k), radius=3 * k, outline=TEXT, width=w)
+            d.line([(14 * k, 3 * k), (14 * k, 19 * k)], fill=TEXT, width=w)
+            apex, arms = (6.5 * k, 10 * k) if open_ else (10 * k, 6.5 * k)  # open: points left, fold: right
+            d.line([(arms, 7.5 * k), (apex, 11 * k), (arms, 14.5 * k)], fill=TEXT, width=w, joint="curve")
+            return ImageTk.PhotoImage(im.resize((n, n), Image.LANCZOS))
+
+        def magnet(colour: str) -> ImageTk.PhotoImage:
+            """A horseshoe magnet: an arch with two light pole ends."""
+            k, n = 4, 22
+            im = Image.new("RGBA", (n * k, n * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(im)
+            band = 5 * k
+            d.arc((3 * k, 2 * k, 19 * k, 18 * k), start=180, end=360, fill=colour, width=band)
+            d.rectangle((3 * k, 10 * k, 3 * k + band, 15 * k), fill=colour)
+            d.rectangle((19 * k - band, 10 * k, 19 * k, 15 * k), fill=colour)
+            pole = "#b9b9b1" if colour == TEXT else "#9fd0b1"
+            d.rectangle((3 * k, 15.5 * k, 3 * k + band, 20 * k), fill=pole)
+            d.rectangle((19 * k - band, 15.5 * k, 19 * k, 20 * k), fill=pole)
+            return ImageTk.PhotoImage(im.resize((n, n), Image.LANCZOS))
+
         return {
+            "fold": panel(False), "unfold": panel(True), "magnet": magnet(TEXT), "magnet_on": magnet(GREEN),
             "up": arrow(True, TEXT), "up_off": arrow(True, "#c4c6c1"),
             "down": arrow(False, TEXT), "down_off": arrow(False, "#c4c6c1"),
             "box": box(SURFACE, "#a9aca6", None), "box_hover": box(SURFACE, GREEN, None),
@@ -330,15 +400,19 @@ class App:
 
         outer = ttk.Frame(root, padding=OUTER_PAD)
         outer.pack(fill="both", expand=True)
-        outer.columnconfigure(1, weight=1)
+        outer.columnconfigure(2, weight=1)
         outer.rowconfigure(0, weight=1)
         self.outer = outer
-        # Left: what is going on and the controls. Right: everything to read or set, at full height.
+        # Left: what is going on and the controls. A narrow rail with the window toggles. Right:
+        # everything to read or set, at full height.
         left = ttk.Frame(outer, width=LEFT_W)
-        left.grid(row=0, column=0, sticky="ns", padx=(0, 16))
+        left.grid(row=0, column=0, sticky="ns")
         left.pack_propagate(False)
+        rail = ttk.Frame(outer, width=RAIL_W)
+        rail.grid(row=0, column=1, sticky="ns", padx=(RAIL_GAP, RAIL_GAP))
+        rail.pack_propagate(False)
         right = ttk.Frame(outer)
-        right.grid(row=0, column=1, sticky="nsew")
+        right.grid(row=0, column=2, sticky="nsew")
         self.right = right
 
         # Status header: light + state + one-line detail.
@@ -369,17 +443,21 @@ class App:
         ttk.Label(left, text="Hotkeys: Ctrl+Alt+P pause, Ctrl+Alt+Q stop", style="Muted.TLabel").pack(
             anchor="w", pady=(2, 10))
 
-        # Window: fold the right panel away, and dock the window left of the game at its height.
+        # Window toggles in the rail, level with the tab row: fold the right panel away, and dock the
+        # window left of the game at its height (a magnet).
         gui = self.cfg.get("gui", {})
         self.v_folded = tk.BooleanVar(value=bool(gui.get("folded", False)))
         self.v_docked = tk.BooleanVar(value=bool(gui.get("docked", False)))
-        win = ttk.Frame(left)
-        win.pack(fill="x", pady=(0, 12))
-        self.btn_fold = button(win, "Hide panel", self.toggle_fold, "Small.TButton")
-        self.btn_fold.pack(side="left")
-        self.chk_dock = ttk.Checkbutton(win, text="Dock left of the game", variable=self.v_docked,
-                                        command=self.toggle_dock, cursor="hand2")
-        self.chk_dock.pack(side="left", padx=(14, 0))
+        self.btn_fold = ttk.Button(rail, image=self._images["fold"], command=self.toggle_fold,
+                                   style="Rail.TButton", cursor="hand2")
+        self.btn_fold.pack(pady=(2, 0))
+        self.btn_dock = ttk.Button(rail, image=self._images["magnet"], command=self.toggle_dock_button,
+                                   style="Rail.TButton", cursor="hand2")
+        self.btn_dock.pack(pady=(8, 0))
+        Tip(self.btn_fold, lambda: "Show the panel" if self.v_folded.get() else "Hide the panel")
+        Tip(self.btn_dock, lambda: "Docked left of the game (click to release)" if self.v_docked.get()
+            else "Dock left of the game, as tall as the game")
+        self._show_dock_state()
         self._dock_last = None
         self._unfolded_width = width
 
@@ -412,7 +490,7 @@ class App:
         """Show or hide the right panel; the window narrows to the left column and widens back."""
         root = self.root
         folded = self.v_folded.get()
-        narrow = LEFT_W + 2 * OUTER_PAD
+        narrow = LEFT_W + RAIL_W + 2 * RAIL_GAP + 2 * OUTER_PAD
         if folded:
             if self.right.winfo_ismapped():
                 self._unfolded_width = max(root.winfo_width(), 1280)
@@ -423,13 +501,23 @@ class App:
             self.right.grid()
             root.minsize(1280, 600 if self.v_docked.get() else 780)
             root.geometry(f"{self._unfolded_width}x{root.winfo_height()}")
-        self.btn_fold.configure(text="Show panel" if folded else "Hide panel")
+        self.btn_fold.configure(image=self._images["unfold" if folded else "fold"])
         self._dock_last = None  # the width changed: place the window again
 
     def toggle_fold(self) -> None:
         self.v_folded.set(not self.v_folded.get())
         self._apply_fold()
         self._remember_window()
+
+    def _show_dock_state(self) -> None:
+        on = self.v_docked.get()
+        self.btn_dock.configure(image=self._images["magnet_on" if on else "magnet"],
+                                style="RailOn.TButton" if on else "Rail.TButton")
+
+    def toggle_dock_button(self) -> None:
+        self.v_docked.set(not self.v_docked.get())
+        self._show_dock_state()
+        self.toggle_dock()
 
     def toggle_dock(self) -> None:
         self._dock_last = None

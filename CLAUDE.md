@@ -46,7 +46,8 @@ into bars by rule. No game files are modified.
   technical log). Checkboxes, tabs and the order arrows are drawn with PIL in `_draw_images`
   (the clam defaults looked dated, arrow characters came out as coloured emoji). Minimum size
   1280 x 780: below that the settings tabs and fields fall off the right edge.
-  "Hide panel" folds the right notebook away (window narrows to the left column). "Dock left of the
+  The rail between the columns has two icon buttons (drawn in `_draw_images`, with a `Tip`): fold the
+  right notebook away (window narrows to the left column) and a magnet: "Dock left of the
   game" (`_dock`, every 0.7 s) keeps the window as tall as the game and against its left edge, on the
   game's monitor; without room there it slides the game right. Both are kept in `config.json` > `gui`.
 
