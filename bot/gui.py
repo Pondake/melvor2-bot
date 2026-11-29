@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageTk
 import win32api
 
 from . import autostart, install, update
-from .game import Game
+from .game import Game, similar
 from .main import (ROOT, STATE_PATH, SUPPORTED_SKILLS, Bot, Controls, Hotkeys, load_config, minutes_range,
                    save_config)
 from .paths import FROZEN, use_root
@@ -63,7 +63,7 @@ PROBLEMS = {  # GameWindowError.code -> explanation
 LEFT_W = 440  # width of the column with the controls and the status box
 PAGE_PAD = (18, 16, 18, 16)  # inside every tab page: the content sat flush against the panel edge
 OUTER_PAD = 16
-RAIL_W, RAIL_GAP = 40, 10  # the icon rail between the columns
+COL_GAP = 16  # between the left column and the panel
 KINDS = {  # journal: event kind -> label
     "activity": "Activity", "sold": "Sold", "bought": "Bought", "loot": "Received", "farm": "Farming",
     "open": "Opened", "level": "Level", "smelt": "Smelting", "gear": "Gear", "skip": "Skipped",
@@ -239,6 +239,7 @@ class App:
         s.configure("Key.TLabel", background=SURFACE, foreground=MUTED)
         s.configure("CardNote.TLabel", background=SURFACE, foreground=MUTED, font=FONT_SMALL)
         s.configure("Value.TLabel", background=SURFACE, font=FONT_BOLD)
+        s.configure("Group.TLabel", background=SURFACE, foreground=TEXT, font=FONT_SECTION)
         s.configure("Muted.TLabel", foreground=MUTED, font=FONT_SMALL)
         s.configure("Title.TLabel", font=FONT_TITLE)
         s.configure("Section.TLabel", font=FONT_SECTION)
@@ -400,19 +401,16 @@ class App:
 
         outer = ttk.Frame(root, padding=OUTER_PAD)
         outer.pack(fill="both", expand=True)
-        outer.columnconfigure(2, weight=1)
+        outer.columnconfigure(1, weight=1)
         outer.rowconfigure(0, weight=1)
         self.outer = outer
-        # Left: what is going on and the controls. A narrow rail with the window toggles. Right:
-        # everything to read or set, at full height.
+        # Left: what is going on and the controls. Right: everything to read or set, at full height.
         left = ttk.Frame(outer, width=LEFT_W)
         left.grid(row=0, column=0, sticky="ns")
         left.pack_propagate(False)
-        rail = ttk.Frame(outer, width=RAIL_W)
-        rail.grid(row=0, column=1, sticky="ns", padx=(RAIL_GAP, RAIL_GAP))
-        rail.pack_propagate(False)
+        self.left = left
         right = ttk.Frame(outer)
-        right.grid(row=0, column=2, sticky="nsew")
+        right.grid(row=0, column=1, sticky="nsew", padx=(COL_GAP, 0))
         self.right = right
 
         # Status header: light + state + one-line detail.
@@ -427,6 +425,8 @@ class App:
                                       justify="left")
         self.detail_label.grid(row=1, column=1, sticky="w")
         head.columnconfigure(1, weight=1)
+        tools = ttk.Frame(head)  # window toggles, top right: fold the panel, dock to the game
+        tools.grid(row=0, column=2, rowspan=2, sticky="ne", padx=(8, 0))
 
         # Controls.
         bar = ttk.Frame(left)
@@ -443,17 +443,17 @@ class App:
         ttk.Label(left, text="Hotkeys: Ctrl+Alt+P pause, Ctrl+Alt+Q stop", style="Muted.TLabel").pack(
             anchor="w", pady=(2, 10))
 
-        # Window toggles in the rail, level with the tab row: fold the right panel away, and dock the
-        # window left of the game at its height (a magnet).
+        # Window toggles in the header: fold the right panel away, and dock the window left of the
+        # game at its height (a magnet).
         gui = self.cfg.get("gui", {})
         self.v_folded = tk.BooleanVar(value=bool(gui.get("folded", False)))
         self.v_docked = tk.BooleanVar(value=bool(gui.get("docked", False)))
-        self.btn_fold = ttk.Button(rail, image=self._images["fold"], command=self.toggle_fold,
+        self.btn_dock = ttk.Button(tools, image=self._images["magnet"], command=self.toggle_dock_button,
                                    style="Rail.TButton", cursor="hand2")
-        self.btn_fold.pack(pady=(2, 0))
-        self.btn_dock = ttk.Button(rail, image=self._images["magnet"], command=self.toggle_dock_button,
+        self.btn_dock.pack(side="right")
+        self.btn_fold = ttk.Button(tools, image=self._images["fold"], command=self.toggle_fold,
                                    style="Rail.TButton", cursor="hand2")
-        self.btn_dock.pack(pady=(8, 0))
+        self.btn_fold.pack(side="right", padx=(0, 6))
         Tip(self.btn_fold, lambda: "Show the panel" if self.v_folded.get() else "Hide the panel")
         Tip(self.btn_dock, lambda: "Docked left of the game (click to release)" if self.v_docked.get()
             else "Dock left of the game, as tall as the game")
@@ -490,7 +490,7 @@ class App:
         """Show or hide the right panel; the window narrows to the left column and widens back."""
         root = self.root
         folded = self.v_folded.get()
-        narrow = LEFT_W + RAIL_W + 2 * RAIL_GAP + 2 * OUTER_PAD
+        narrow = LEFT_W + 2 * OUTER_PAD
         if folded:
             if self.right.winfo_ismapped():
                 self._unfolded_width = max(root.winfo_width(), 1280)
@@ -502,6 +502,12 @@ class App:
             root.minsize(1280, 600 if self.v_docked.get() else 780)
             root.geometry(f"{self._unfolded_width}x{root.winfo_height()}")
         self.btn_fold.configure(image=self._images["unfold" if folded else "fold"])
+        # Folded, the left column gets the recent journal lines under the status, down to the bottom.
+        if folded:
+            self.recent_box.pack(fill="both", expand=True, pady=(12, 0))
+            self._recent_key = None
+        else:
+            self.recent_box.pack_forget()
         self._dock_last = None  # the width changed: place the window again
 
     def toggle_fold(self) -> None:
@@ -624,12 +630,11 @@ class App:
         return card
 
     def _build_status(self, parent) -> None:
-        """The box that says what is going on right now. Always visible, under the controls."""
-        # A coloured frame around a white panel: the border takes the colour of the state.
-        self.status_box = tk.Frame(parent, background=GREY, padx=2, pady=2)
-        self.status_box.pack(fill="x")
-        box = ttk.Frame(self.status_box, style="Panel.TFrame", padding=(18, 14))
-        box.pack(fill="both", expand=True)
+        """The card that says what is going on right now. Always visible, under the controls. The
+        state's colour lives in the light at the top; the card itself stays quiet."""
+        box = ttk.Frame(parent, style="Card.TFrame", padding=(18, 14))
+        box.pack(fill="x")
+        self.status_box = box
         wrap = LEFT_W - 46
 
         top = ttk.Frame(box, style="Panel.TFrame")
@@ -640,30 +645,91 @@ class App:
         self.btn_skip = button(head, "Next activity", self.skip, "Small.TButton")
         self.btn_skip.pack(side="right")
         self.now_label = ttk.Label(top, text="Not started yet", style="Now.TLabel", wraplength=wrap, justify="left")
-        self.now_label.pack(anchor="w", pady=(0, 6))
+        self.now_label.pack(anchor="w", pady=(2, 8))
         self.progress = ttk.Progressbar(top, style="Now.Horizontal.TProgressbar", maximum=1000, mode="determinate")
         self.progress.pack(fill="x")
         self.next_label = ttk.Label(top, text="", style="Card.TLabel", wraplength=wrap, justify="left")
-        self.next_label.pack(anchor="w", pady=(6, 0))
+        self.next_label.pack(anchor="w", pady=(8, 0))
         self.last_line = ttk.Label(top, text="", style="Key.TLabel", wraplength=wrap, justify="left")
         self.last_line.pack(anchor="w", pady=(2, 0))
 
-        ttk.Separator(box, orient="horizontal").pack(fill="x", pady=10)
-
+        # Facts in three small groups; a row without a value is left out, and so is an empty group.
         facts = ttk.Frame(box, style="Panel.TFrame")
-        facts.pack(fill="x")
-        self.info = {}
-        rows = [("activity", "Rotation"), ("bank", "Bank"), ("smelt", "Smelting"), ("farm", "Farming"),
-                ("health", "HP"), ("equipped", "Food equipped"),  # of the last page read: Thieving or Combat
-                ("food", "Food stock"), ("cooking", "Waiting on Cooking"), ("fire", "Firemaking"),
-                ("ranch", "Ranching"), ("gear", "Gear"), ("slayer", "Slayer task"), ("gold", "Gold")]
-        for r, (key, label) in enumerate(rows):
-            ttk.Label(facts, text=label, style="Key.TLabel").grid(row=r, column=0, sticky="nw", pady=3, padx=(0, 12))
-            val = ttk.Label(facts, text="—", style="Value.TLabel", wraplength=wrap - 134, justify="left")
-            val.grid(row=r, column=1, sticky="nw", pady=3)
-            self.info[key] = val
-        facts.columnconfigure(0, minsize=118)
+        facts.pack(fill="x", pady=(6, 0))
+        self.info, self.fact_rows, self.fact_groups = {}, {}, []
+        groups = [("Activity", [("activity", "Rotation"), ("health", "HP"), ("equipped", "Food equipped"),
+                           ("slayer", "Slayer task"), ("smelt", "Smelting"), ("farm", "Farming")]),
+                  ("Stock", [("gold", "Gold"), ("bank", "Bank"), ("food", "Food"), ("cooking", "Cooking"),
+                             ("fire", "Firemaking")]),
+                  ("Upkeep", [("ranch", "Ranching"), ("gear", "Gear")])]
+        r = 0
+        for title, rows in groups:
+            header = ttk.Label(facts, text=title, style="Group.TLabel")
+            header.grid(row=r, column=0, columnspan=2, sticky="w", pady=(10, 2))
+            keys = []
+            r += 1
+            for key, label in rows:
+                name = ttk.Label(facts, text=label, style="Key.TLabel")
+                name.grid(row=r, column=0, sticky="nw", pady=1, padx=(0, 12))
+                val = ttk.Label(facts, text="", style="Value.TLabel", wraplength=wrap - 116, justify="left")
+                val.grid(row=r, column=1, sticky="nw", pady=1)
+                self.info[key], self.fact_rows[key] = val, (name, val)
+                keys.append(key)
+                r += 1
+            self.fact_groups.append((header, keys))
+        facts.columnconfigure(0, minsize=104)
         facts.columnconfigure(1, weight=1)
+
+        # Folded only: the latest journal lines fill the column below the card.
+        self.recent_box = ttk.Frame(parent, style="Card.TFrame", padding=1)
+        self.recent = tk.Text(self.recent_box, wrap="word", font=FONT_SMALL, relief="flat", borderwidth=0,
+                              highlightthickness=0, background=SURFACE, foreground=TEXT, state="disabled",
+                              cursor="arrow", padx=14, pady=10, spacing1=2, spacing3=2, tabs=(46,))
+        self.recent.tag_configure("row", lmargin2=46)
+        self.recent.tag_configure("time", foreground=MUTED)
+        self.recent.tag_configure("head", font=FONT_BOLD, foreground=MUTED, spacing3=6)
+        self.recent.tag_configure("good", foreground=GREEN)
+        self.recent.tag_configure("warn", foreground=WARN_TEXT)
+        self.recent.tag_configure("quiet", foreground=MUTED)
+        self.recent.pack(fill="both", expand=True)
+        self._recent_key = None
+
+    def _sync_facts(self) -> None:
+        """Hide fact rows without a value, and a group header whose rows are all hidden."""
+        for header, keys in self.fact_groups:
+            shown = 0
+            for key in keys:
+                name, val = self.fact_rows[key]
+                if str(val.cget("text")).strip() in ("", "—"):
+                    name.grid_remove()
+                    val.grid_remove()
+                else:
+                    name.grid()
+                    val.grid()
+                    shown += 1
+            if shown:
+                header.grid()
+            else:
+                header.grid_remove()
+
+    def _render_recent(self) -> None:
+        """The newest journal lines, for the folded window."""
+        if not self.v_folded.get():
+            return
+        events = self.bot.events if self.bot else self.saved_events
+        key = (len(events), events[-1]["t"] if events else 0)
+        if key == self._recent_key:
+            return
+        self._recent_key = key
+        self.recent.configure(state="normal")
+        self.recent.delete("1.0", "end")
+        self.recent.insert("end", "Recently\n", ("head",))
+        for e in list(reversed(events))[:60]:
+            colour = ("good" if e["kind"] in ("sold", "bought", "loot", "level", "gold") else
+                      "warn" if e["kind"] == "warn" else "quiet" if e["kind"] == "skip" else "")
+            self.recent.insert("end", time.strftime("%H:%M", time.localtime(e["t"])), ("row", "time"))
+            self.recent.insert("end", "\t" + e["text"] + "\n", ("row",) + ((colour,) if colour else ()))
+        self.recent.configure(state="disabled")
 
     def _build_journal(self) -> None:
         """What the bot did, sold, bought and received, newest first."""
@@ -1424,7 +1490,6 @@ class App:
         st = b.status if b else None
         running = self.running
         state = self.current_state()
-        self.status_box.configure(background=STATES.get(state, (GREY, ""))[0])
 
         # Headline: what the character does right now, as the game reports it.
         if not b:
@@ -1491,8 +1556,13 @@ class App:
         else:
             self.info["equipped"].configure(text="—", foreground=TEXT)
         if b and b.food:
-            stock = sorted(b.food.items(), key=lambda kv: -kv[1][1])
-            self.info["food"].configure(text=", ".join(f"{n} {s if s is not None else '?'} (+{h})" for n, (s, h) in stock))
+            # Only what is there, best healing first; a name OCR read twice ("Glowfin", "Glovffin") once.
+            seen = []
+            for n, (cnt, h) in sorted(b.food.items(), key=lambda kv: -kv[1][1]):
+                if cnt and not any(similar(n, o) >= 0.8 for o in seen):
+                    seen.append(n)
+            stock = [f"{n} {b.food[n][0]:,} (+{b.food[n][1]})" for n in seen]
+            self.info["food"].configure(text=", ".join(stock) if stock else "none cooked")
         else:
             self.info["food"].configure(text="—")
         waiting = b.waiting_fish() if b else {}
@@ -1526,8 +1596,10 @@ class App:
             self.info["slayer"].configure(text="—")
         gold = b.gold_seen if b and b.gold_seen is not None else (b.gold if b else None)
         self.info["gold"].configure(text=f"{gold:,} GP" if gold is not None else "—")
+        self._sync_facts()
 
         self._render_journal()
+        self._render_recent()
 
         shop_rows = []
         for e in (b.shop if b else []):

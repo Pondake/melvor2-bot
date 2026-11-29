@@ -48,7 +48,10 @@ into bars by rule. No game files are modified.
   technical log). Checkboxes, tabs and the order arrows are drawn with PIL in `_draw_images`
   (the clam defaults looked dated, arrow characters came out as coloured emoji). Minimum size
   1280 x 780: below that the settings tabs and fields fall off the right edge.
-  The rail between the columns has two icon buttons (drawn in `_draw_images`, with a `Tip`): fold the
+  The status card is quiet (the state colour is only in the light); its facts sit in three groups
+  (Activity, Stock, Upkeep) and rows without a value are hidden (`_sync_facts`). Folded, a "Recently"
+  feed of journal lines fills the column under it (`_render_recent`).
+  The header (top right of the left column) has two icon buttons (drawn in `_draw_images`, with a `Tip`): fold the
   right notebook away (window narrows to the left column) and a magnet: "Dock left of the
   game" (`_dock`, every 0.7 s) keeps the window as tall as the game and against its left edge, on the
   game's monitor; without room there it slides the game right. Docked, bringing either window to the
