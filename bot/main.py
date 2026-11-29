@@ -826,7 +826,9 @@ class Bot:
             coal = self.known_count("Coal") or 0
             goal = self.cfg.get("mining", {}).get("coal_goal", 400)
             if coal < goal:
-                want.append((coal / max(goal, 1), -(coal_tier or 0), "Coal", coal, goal))
+                # Half weight, like Rune Essence: at 0 Coal and 0 Gold Ore the higher ore won the tie
+                # every time, and 251 Mithril Ore waited for Coal that was never mined.
+                want.append((coal / max(goal, 1) * 0.5 - 0.01, -(coal_tier or 0), "Coal", coal, goal))
         # Runecrafting runs on Rune Essence, which only Mining brings in. Its stock is the first
         # ingredient of the rune recipes, as the last Runecrafting turn read it.
         if any(a["skill"] == "Runecrafting" and a.get("enabled", True) for a in self.rotation):

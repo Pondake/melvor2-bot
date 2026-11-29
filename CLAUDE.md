@@ -463,7 +463,8 @@ into bars by rule. No game files are modified.
   and Defence allow; bank titles lose trailing icon scraps first ("Stone Mallet e").
 - Coal: Steel, Mithril and better bars take Coal besides their ore, and only the ore was counted,
   so the smithy fell back to Iron Bars. `smeltable_ore` also wants Coal (`mining.coal_goal`, 400)
-  once such a bar is unlocked, and the sales keep Coal up to that goal. Smelting rules now include
+  once such a bar is unlocked, and the sales keep Coal up to that goal. Coal counts at half weight
+  (with Coal and Gold Ore both at 0 the higher ore won every tie and Mithril Ore sat unused). Smelting rules now include
   Mithril Bar and Gold Bar (Mithril Ore was never smelted without a rule).
 - Herb seeds: not sold anywhere. Thieving in Farmers Market: the Herbalist (55% at Thieving 47, max
   hit 100) drops Penril, Sourweed, Mantalyme, Nomel and Oxilyme Herb Seeds (15% common table) and
