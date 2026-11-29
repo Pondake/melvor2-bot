@@ -519,6 +519,8 @@ into bars by rule. No game files are modified.
   The icon can stick to the front too ("zSmithing..."), so the name is looked for anywhere in the
   word. A smelt also counts as started when the page shows the "Stop" button (`creating_stop`).
   A bar that still does not start rests 2 h (`smelt_failed`).
+  Worse: next to its anvil icon "Smithing" read as "ngl" at OCR scale 1 every time (UI 0.68);
+  `status` reads the bar a second time at double scale when no skill was found.
 - Recipe pages: the category column reaches about 0.33 of the width; reading only to 0.27 cut
   "Unlocked: 1 / 10" in half, so Fletching was skipped every round ("nothing to make") and the
   helper step "Normal Tree while Fletching < 5" never ended. Recipe names can carry icon scraps

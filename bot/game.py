@@ -475,25 +475,30 @@ class Game:
         img = self.snap()
         h, w = img.shape[:2]
         bar_h = self.px(55)
-        bar = ocr.read(img, (0, h - bar_h, int(w * 0.40), bar_h), self.ocr_scale())
-        # OCR often merges the whole bar into one noisy line ("10 minutes v Woodcutting Willow Tree 198"),
-        # so pick the word that best matches a skill name, then take the words after it as detail.
-        words = []
-        for word in (w for w in re.split(r"[\s|]+", " ".join(ln.text for ln in bar)) if w):
-            words.extend(split_merged_skill(word) or [word])
-        # The skill comes first and the detail after it: "Herblore | Fishing Potion P1-A". Take the first
-        # word that reads as a skill, not the best match anywhere (a slightly misread "Herblore" lost
-        # to the exact "Fishing" of the potion, and Herblore was restarted every minute).
-        best_r, skill, at = 0.0, None, -1
-        for i, word in enumerate(words):
-            if len(word) < 4:
-                continue
-            r, name = max((similar(word, n), n) for n in SKILLS)
-            if r >= 0.8:
-                best_r, skill, at = r, name, i
+        # "Smithing" next to its anvil icon came back as "ngl" at the normal OCR scale, every time,
+        # while a running smelt looked stopped; a second pass at double scale reads it.
+        for scale in (1, 2):
+            bar = ocr.read(img, (0, h - bar_h, int(w * 0.40), bar_h), self.ocr_scale(scale))
+            # OCR often merges the whole bar into one noisy line ("10 minutes v Woodcutting Willow Tree 198"),
+            # so pick the word that best matches a skill name, then take the words after it as detail.
+            words = []
+            for word in (w for w in re.split(r"[\s|]+", " ".join(ln.text for ln in bar)) if w):
+                words.extend(split_merged_skill(word) or [word])
+            # The skill comes first and the detail after it: "Herblore | Fishing Potion P1-A". Take the first
+            # word that reads as a skill, not the best match anywhere (a slightly misread "Herblore" lost
+            # to the exact "Fishing" of the potion, and Herblore was restarted every minute).
+            best_r, skill, at = 0.0, None, -1
+            for i, word in enumerate(words):
+                if len(word) < 4:
+                    continue
+                r, name = max((similar(word, n), n) for n in SKILLS)
+                if r >= 0.8:
+                    best_r, skill, at = r, name, i
+                    break
+                if r > best_r:
+                    best_r, skill, at = r, name, i
+            if best_r >= 0.75:
                 break
-            if r > best_r:
-                best_r, skill, at = r, name, i
         if best_r < 0.75:
             skill = None
         detail_words = []
