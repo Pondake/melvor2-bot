@@ -828,7 +828,9 @@ class Bot:
         coal_bars = [b for b in self.smelt_counts if b in ("Steel Bar", "Mithril Bar", "Adamant Bar", "Adamantite Bar",
                                                           "Rune Bar", "Runite Bar")]
         coal_tier = next((i for i, c in enumerate(cards) if similar(c, "Coal") >= 0.9), None)
-        if coal_bars and (coal_tier is not None or not cards):
+        # The card scan can miss Coal (last scan had 16 cards, no Coal); a card done before still counts.
+        known_coal = any(similar(c, "Coal") >= 0.9 for c in self.known_targets.get("Mining", []))
+        if coal_bars and (coal_tier is not None or known_coal or not cards):
             coal = self.known_count("Coal") or 0
             goal = self.cfg.get("mining", {}).get("coal_goal", 400)
             if coal < goal:
@@ -2519,6 +2521,10 @@ class Bot:
                             and (time.sleep(1.0) or self.g.status().skill != "Smithing")):
                         log.info("smelting: %s did not start (another ingredient missing?) - not again for 2 h", bar)
                         failed[bar] = time.time()
+                        if bar in ("Steel Bar", "Mithril Bar", "Adamant Bar", "Adamantite Bar", "Rune Bar", "Runite Bar"):
+                            # Their second ingredient is Coal: the stock list still said 831 from a day before,
+                            # so Mining never went for Coal and 251 Mithril Ore waited.
+                            self.note_stock("Coal", 0)
                         continue
                 self.smelting = True
                 self.event("smelt", f"Smelting {bar} ({have[0]:,} {ore})")
