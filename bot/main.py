@@ -637,8 +637,14 @@ class Bot:
         if old and any(abs(gold - old * f) <= old * f * 0.01 for f in (10, 0.1)):
             # "50.2K" read as "502K" (the dot lost) flipped the journal between 50,200 and 502,000
             # every look. A tenfold change counts only when it is read twice in a row.
-            if getattr(self, "gold_pending", None) != gold:
-                self.gold_pending = gold
+            # Twice in a row was not enough (a flip came back after the multi-scale read): three
+            # reads over at least 20 minutes.
+            pend = getattr(self, "gold_pending", None)
+            if not pend or pend[0] != gold:
+                self.gold_pending = (gold, time.time(), 1)
+                return
+            self.gold_pending = (gold, pend[1], pend[2] + 1)
+            if pend[2] + 1 < 3 or time.time() - pend[1] < 20 * 60:
                 return
         self.gold_pending = None
         change = f" ({gold - self.gold_seen:+,} since the last look)" if self.gold_seen is not None else ""
