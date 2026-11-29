@@ -118,6 +118,7 @@ class Updater:
         self.ready: tuple[str, pathlib.Path] | None = None
         self.status = "" if self.enabled_here() else "updates only in the installed version"
         self.check_now = threading.Event()
+        self.forced = False  # a check asked for by hand runs even with automatic updates off
 
     @staticmethod
     def enabled_here() -> bool:
@@ -140,10 +141,18 @@ class Updater:
             pass
         while True:
             ucfg = self.cfg().get("self_update", {})
-            if ucfg.get("enabled", True) and not self.ready:
+            if (ucfg.get("enabled", True) or self.forced) and not self.ready:
                 self._check()
+            self.forced = False
             self.check_now.clear()
             self.check_now.wait(max(10, ucfg.get("every_minutes", 60)) * 60)
+
+    def request_check(self) -> None:
+        """Look for a new release now (the Settings button)."""
+        if self.enabled_here() and not self.ready:
+            self.forced = True
+            self.status = "checking for updates"
+            self.check_now.set()
 
     def _check(self) -> None:
         try:

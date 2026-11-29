@@ -855,6 +855,8 @@ class App:
         check(gen, 17, "Update automatically from GitHub releases", self.v_self_update)
         self.update_note = ttk.Label(gen, text="", style="CardNote.TLabel", wraplength=660, justify="left")
         self.update_note.grid(row=18, column=0, columnspan=2, sticky="w", pady=(0, 6), padx=(24, 0))
+        self.btn_update = button(gen, "Check for updates", self.update_button, "Small.TButton")
+        self.btn_update.grid(row=19, column=0, sticky="w", pady=(0, 6), padx=(24, 0))
 
         # --- Fishing and cooking ---
         tab = page("Fishing and cooking")
@@ -1250,6 +1252,30 @@ class App:
         self.thread = threading.Thread(target=self._run_bot, args=(self.bot,), daemon=True)
         self.thread.start()
 
+    def update_button(self) -> None:
+        """Install the downloaded version now, or look for one now."""
+        ready = self.updater.ready
+        if ready and not self.pending_update:
+            log.info("update: installing %s (asked for)", ready[0])
+            self.pending_update = (ready[0], ready[1], self.running)
+            if self.running:
+                self.stop()
+        else:
+            self.updater.request_check()
+
+    def _show_update_button(self) -> None:
+        ready = self.updater.ready
+        if not self.updater.enabled_here():
+            text, ok = "Check for updates", False  # only the installed exe updates itself
+        elif self.pending_update:
+            text, ok = "Installing ...", False
+        elif ready:
+            text, ok = f"Install {ready[0]} now", True
+        else:
+            text, ok = "Check for updates", self.updater.status != "checking for updates"
+        self.btn_update.configure(text=text)
+        set_enabled(self.btn_update, ok)
+
     def _update_safe_now(self) -> bool:
         """A moment the bot can be stopped for an update: no fight or Thieving (HP), nobody playing."""
         if not self.running or not self.bot:
@@ -1337,6 +1363,7 @@ class App:
         self.root.title(f"Melvor Bot {VERSION} ({label})")
         self.detail_label.configure(text=self._detail(state))
         self.update_note.configure(text=f"Version {VERSION}. " + (self.updater.status or "Looking for updates soon."))
+        self._show_update_button()
         self._tend_update()
 
         running = self.running
