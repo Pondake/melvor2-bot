@@ -1719,12 +1719,23 @@ class Game:
         log.info("%s recipes: %s", skill, ", ".join(f"{r.name} {r.raw}/{r.need}" for r in found) or "none read")
         return found
 
+    def _find_card(self, name: str) -> Line | None:
+        """A recipe card by name. At small UI scales a long name wraps ("Headless" / "Arrows") and is
+        read whole one time and cut the next: a card whose name starts with the other counts too."""
+        lines = self._named(self.read_union(0.24, 0.12, 0.62, 0.95))
+        hit = find(lines, name, 0.85)
+        if hit:
+            return hit
+        key = norm(name)
+        return next((ln for ln in lines if len(norm(ln.text)) >= 5 and len(key) >= 5
+                     and (norm(ln.text).startswith(key) or key.startswith(norm(ln.text)))), None)
+
     def create_recipe(self, skill: str, recipe: Recipe) -> bool:
         """Select a recipe (its page open) and press Create."""
         cat = find(self.read_union(0.10, 0.08, 0.335, 0.96), recipe.category, 0.85)
         if cat:
             self.click(cat, f"{skill} category {recipe.category}")
-        card = find(self._named(self.read_union(0.24, 0.12, 0.57, 0.95)), recipe.name, 0.85)
+        card = self._find_card(recipe.name)
         # Not on screen: below the fold, or above it (the list keeps the scroll of the last survey,
         # so "Normal Bow" at the top of Bows was out of sight while the bot only scrolled down).
         w, h = self.win.size
@@ -1734,7 +1745,7 @@ class Game:
             self.win.scroll(int(w * 0.40), int(h * 0.60), notches)
             self.park_mouse()
             time.sleep(0.5)
-            card = find(self._named(self.read_union(0.24, 0.12, 0.57, 0.95)), recipe.name, 0.85)
+            card = self._find_card(recipe.name)
         if not card:
             log.warning("%s: recipe %s not found", skill, recipe.name)
             return False
@@ -2128,7 +2139,7 @@ class Game:
         cat = find(self.read(0.10, 0.08, 0.335, 0.70), recipe.category, 0.85)
         if cat:
             self.click(cat, f"cooking category {recipe.category}")
-        card = find(self._named(self.read_union(0.24, 0.12, 0.57, 0.95)), recipe.name, 0.85)
+        card = self._find_card(recipe.name)
         if not card:
             log.warning("cooking: recipe %s not found", recipe.name)
             return False
