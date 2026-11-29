@@ -4,6 +4,7 @@ Run:  .venv\\Scripts\\pythonw -m bot.gui   (or double-click start_gui.cmd)
 UI text is English; code and log messages are English too.
 """
 import ctypes
+import ctypes.wintypes
 import json
 import logging
 import os
@@ -17,6 +18,7 @@ from tkinter import messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from PIL import Image, ImageDraw, ImageFont, ImageTk
+import win32api
 
 from . import autostart, install, update
 from .game import Game
@@ -58,6 +60,8 @@ PROBLEMS = {  # GameWindowError.code -> explanation
                       "the game after 20 min.",
 }
 LEFT_W = 440  # width of the column with the controls and the status box
+PAGE_PAD = (18, 16, 18, 16)  # inside every tab page: the content sat flush against the panel edge
+OUTER_PAD = 16
 KINDS = {  # journal: event kind -> label
     "activity": "Activity", "sold": "Sold", "bought": "Bought", "loot": "Received", "farm": "Farming",
     "open": "Opened", "level": "Level", "smelt": "Smelting", "gear": "Gear", "skip": "Skipped",
@@ -324,16 +328,18 @@ class App:
         height = min(900, root.winfo_screenheight() - 120)
         root.geometry(f"{width}x{height}")
 
-        outer = ttk.Frame(root, padding=16)
+        outer = ttk.Frame(root, padding=OUTER_PAD)
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(1, weight=1)
         outer.rowconfigure(0, weight=1)
+        self.outer = outer
         # Left: what is going on and the controls. Right: everything to read or set, at full height.
         left = ttk.Frame(outer, width=LEFT_W)
         left.grid(row=0, column=0, sticky="ns", padx=(0, 16))
         left.pack_propagate(False)
         right = ttk.Frame(outer)
         right.grid(row=0, column=1, sticky="nsew")
+        self.right = right
 
         # Status header: light + state + one-line detail.
         head = ttk.Frame(left)
@@ -363,6 +369,20 @@ class App:
         ttk.Label(left, text="Hotkeys: Ctrl+Alt+P pause, Ctrl+Alt+Q stop", style="Muted.TLabel").pack(
             anchor="w", pady=(2, 10))
 
+        # Window: fold the right panel away, and dock the window left of the game at its height.
+        gui = self.cfg.get("gui", {})
+        self.v_folded = tk.BooleanVar(value=bool(gui.get("folded", False)))
+        self.v_docked = tk.BooleanVar(value=bool(gui.get("docked", False)))
+        win = ttk.Frame(left)
+        win.pack(fill="x", pady=(0, 12))
+        self.btn_fold = button(win, "Hide panel", self.toggle_fold, "Small.TButton")
+        self.btn_fold.pack(side="left")
+        self.chk_dock = ttk.Checkbutton(win, text="Dock left of the game", variable=self.v_docked,
+                                        command=self.toggle_dock, cursor="hand2")
+        self.chk_dock.pack(side="left", padx=(14, 0))
+        self._dock_last = None
+        self._unfolded_width = width
+
         self._build_status(left)
 
         self.tabs = ttk.Notebook(right)
@@ -373,6 +393,108 @@ class App:
         self._build_overview()
         self._build_settings()
         self._build_log()
+        if self.v_folded.get():
+            self._apply_fold()
+        if self.v_docked.get():
+            self.root.after(500, self._dock)
+
+    # --- window: fold and dock ------------------------------------------------------------
+
+    def _remember_window(self) -> None:
+        self.cfg = {**self.cfg, "gui": {**self.cfg.get("gui", {}), "folded": self.v_folded.get(),
+                                        "docked": self.v_docked.get()}}
+        try:
+            save_config(self.cfg)
+        except OSError as e:
+            log.warning("could not save the window settings: %s", e)
+
+    def _apply_fold(self) -> None:
+        """Show or hide the right panel; the window narrows to the left column and widens back."""
+        root = self.root
+        folded = self.v_folded.get()
+        narrow = LEFT_W + 2 * OUTER_PAD
+        if folded:
+            if self.right.winfo_ismapped():
+                self._unfolded_width = max(root.winfo_width(), 1280)
+            self.right.grid_remove()
+            root.minsize(narrow, 600)
+            root.geometry(f"{narrow}x{root.winfo_height()}")
+        else:
+            self.right.grid()
+            root.minsize(1280, 600 if self.v_docked.get() else 780)
+            root.geometry(f"{self._unfolded_width}x{root.winfo_height()}")
+        self.btn_fold.configure(text="Show panel" if folded else "Hide panel")
+        self._dock_last = None  # the width changed: place the window again
+
+    def toggle_fold(self) -> None:
+        self.v_folded.set(not self.v_folded.get())
+        self._apply_fold()
+        self._remember_window()
+
+    def toggle_dock(self) -> None:
+        self._dock_last = None
+        if not self.v_docked.get() and not self.v_folded.get():
+            self.root.minsize(1280, 780)
+        self._remember_window()
+        if self.v_docked.get():
+            self._dock()
+
+    @staticmethod
+    def _frame_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+        """The visible frame of a window (left, top, right, bottom), without the invisible resize border."""
+        rect = ctypes.wintypes.RECT()
+        try:
+            if ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(rect), ctypes.sizeof(rect)) == 0:
+                return rect.left, rect.top, rect.right, rect.bottom
+        except OSError:
+            pass
+        r = ctypes.wintypes.RECT()
+        if ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(r)):
+            return r.left, r.top, r.right, r.bottom
+        return None
+
+    def _dock(self) -> None:
+        """Magnet: keep the window as tall as the game and against its left edge. Follows the game
+        when it moves or resizes; stays put while the game is minimized or gone."""
+        if not self.v_docked.get():
+            return
+        try:
+            game = ctypes.windll.user32.FindWindowW(None, "Melvor2")
+            if game and not ctypes.windll.user32.IsIconic(game) and self.root.state() != "iconic":
+                g = self._frame_rect(game)
+                me = int(self.root.wm_frame(), 16)
+                mine = self._frame_rect(me)
+                if g and mine and (g, mine) != self._dock_last:
+                    # Tk sizes the client area; the frame adds a title bar and borders around it.
+                    extra_h = (mine[3] - mine[1]) - self.root.winfo_height()
+                    width = mine[2] - mine[0]
+                    height = max(g[3] - g[1] - extra_h, 400)
+                    # Tk places the outer window, which includes the invisible resize border.
+                    outer = ctypes.wintypes.RECT()
+                    ctypes.windll.user32.GetWindowRect(me, ctypes.byref(outer))
+                    pad_left, pad_top = mine[0] - outer.left, mine[1] - outer.top
+                    # Stay on the game's monitor. Without room left of the game, slide the game right
+                    # (as far as needed and its monitor allows); the bot works in client coordinates.
+                    work = win32api.GetMonitorInfo(win32api.MonitorFromWindow(game, 2))["Work"]
+                    short = work[0] - (g[0] - width)
+                    if short > 0:
+                        room = work[2] - g[2]
+                        shift = min(short, max(room, 0))
+                        if shift > 0:
+                            gr = ctypes.wintypes.RECT()
+                            ctypes.windll.user32.GetWindowRect(game, ctypes.byref(gr))
+                            ctypes.windll.user32.SetWindowPos(game, 0, gr.left + shift, gr.top, 0, 0,
+                                                              0x0001 | 0x0004 | 0x0010)  # no size, z-order, activate
+                            g = self._frame_rect(game) or g
+                    x = max(g[0] - width, work[0]) - pad_left
+                    y = g[1] - pad_top
+                    self.root.minsize(self.root.minsize()[0], min(600, height))
+                    self.root.geometry(f"{self.root.winfo_width()}x{height}+{x}+{y}")
+                    self.root.update_idletasks()
+                    self._dock_last = (self._frame_rect(game), self._frame_rect(me))
+        except (OSError, tk.TclError) as e:
+            log.debug("dock: %s", e)
+        self.root.after(700, self._dock)
 
     def _hand_on_tabs(self, book: ttk.Notebook) -> None:
         """Pointer cursor over the tabs of `book` (a notebook has no cursor option per tab)."""
@@ -443,10 +565,10 @@ class App:
 
     def _build_journal(self) -> None:
         """What the bot did, sold, bought and received, newest first."""
-        tab = ttk.Frame(self.tabs, padding=(0, 14, 0, 0))
+        tab = ttk.Frame(self.tabs, padding=PAGE_PAD)
         self.tabs.add(tab, text="Journal")
         top = ttk.Frame(tab)
-        top.pack(fill="x", pady=(2, 2))
+        top.pack(fill="x")
         ttk.Label(top, text="What the bot did", style="Section.TLabel").pack(side="left")
         self.v_journal = tk.StringVar(value="All")
         pick = ttk.Combobox(top, textvariable=self.v_journal, values=list(JOURNAL_FILTERS), state="readonly",
@@ -455,7 +577,7 @@ class App:
         pick.bind("<<ComboboxSelected>>", lambda e: self._render_journal())
         ttk.Label(top, text="Show", style="Muted.TLabel").pack(side="right", padx=(0, 8))
         self.journal_sum = ttk.Label(tab, text="", style="Muted.TLabel", justify="left")
-        self.journal_sum.pack(anchor="w", pady=(0, 8))
+        self.journal_sum.pack(anchor="w", pady=(6, 14))
         box = ttk.Frame(tab, style="Card.TFrame", padding=1)
         box.pack(fill="both", expand=True)
         # A text widget instead of a table: long lines wrap under their own text, and only the
@@ -515,7 +637,7 @@ class App:
                                    "Nothing yet. Once the bot runs, what it does, sells, buys and receives shows up here.")
 
     def _build_overview(self) -> None:
-        tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
+        tab = ttk.Frame(self.tabs, padding=PAGE_PAD)
         self.tabs.add(tab, text="Ores")
         ttk.Label(tab, text="Ores for bars (last read)", style="Section.TLabel").pack(anchor="w", pady=(4, 6))
         box = ttk.Frame(tab, style="Card.TFrame", padding=1)
@@ -528,7 +650,7 @@ class App:
         self.ore_tree.pack(fill="both", expand=True)
 
     def _build_shop(self) -> None:
-        tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
+        tab = ttk.Frame(self.tabs, padding=PAGE_PAD)
         self.tabs.add(tab, text="Shop")
         ttk.Label(tab, text="Upgrades in the Shop", style="Section.TLabel").pack(anchor="w", pady=(4, 2))
         ttk.Label(tab, text="Green is within reach. Set what the bot buys itself under Settings, in Bank and buying.",
@@ -546,7 +668,7 @@ class App:
         self.shop_tree.pack(fill="both", expand=True)
 
     def _build_settings(self) -> None:
-        outer = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
+        outer = ttk.Frame(self.tabs, padding=PAGE_PAD)
         self.tabs.add(outer, text="Settings")
         foot = ttk.Frame(outer)
         foot.pack(fill="x", side="bottom", pady=(8, 0))
@@ -768,7 +890,7 @@ class App:
         self.rule_rows: list[dict] = []
 
     def _build_log(self) -> None:
-        tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
+        tab = ttk.Frame(self.tabs, padding=PAGE_PAD)
         self.tabs.add(tab, text="Technical log")
         self.log_text = ScrolledText(tab, height=10, wrap="word", font=("Consolas", 9), relief="solid",
                                      borderwidth=1, background=SURFACE, foreground=TEXT, state="disabled")
