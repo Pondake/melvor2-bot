@@ -630,7 +630,17 @@ class Bot:
         """Gold from the top bar into the journal, with the change since the last line."""
         gold = self.g.read_gold()
         if gold is None or gold == self.gold_seen:
+            if gold is not None:
+                self.gold_pending = None
             return
+        old = self.gold_seen
+        if old and any(abs(gold - old * f) <= old * f * 0.01 for f in (10, 0.1)):
+            # "50.2K" read as "502K" (the dot lost) flipped the journal between 50,200 and 502,000
+            # every look. A tenfold change counts only when it is read twice in a row.
+            if getattr(self, "gold_pending", None) != gold:
+                self.gold_pending = gold
+                return
+        self.gold_pending = None
         change = f" ({gold - self.gold_seen:+,} since the last look)" if self.gold_seen is not None else ""
         self.gold_seen = gold
         self.event("gold", f"{gold:,} GP{change}", gp=gold)
@@ -2417,7 +2427,10 @@ class Bot:
             better = [bar for bar in counts if bar != rule["bar"] and bar in BAR_ORDER
                       and self.ORE_FOR_BAR.get(bar, bar.replace(" Bar", " Ore")) == ore
                       and BAR_ORDER.index(bar) > rank]
+            failed = self.__dict__.setdefault("smelt_failed", {})
             for bar in sorted(better, key=BAR_ORDER.index, reverse=True) + [rule["bar"]]:
+                if time.time() - failed.get(bar, 0.0) < 2 * 3600:
+                    continue  # its second ingredient (Coal) was missing: no new try every errand round
                 log.info("rule: %s ore %d >= %d -> smelt %s", rule["bar"], have[0], rule["min_ore"], bar)
                 if not self.g.smelt(bar):
                     continue
@@ -2426,7 +2439,8 @@ class Bot:
                     # One misread of the status bar made every running bar look stopped, and the
                     # bot then switched to the next rule's bar (ending on one without Coal).
                     if self.g.status().skill != "Smithing" and (time.sleep(1.0) or self.g.status().skill != "Smithing"):
-                        log.info("smelting: %s did not start (another ingredient missing?)", bar)
+                        log.info("smelting: %s did not start (another ingredient missing?) - not again for 2 h", bar)
+                        failed[bar] = time.time()
                         continue
                 self.smelting = True
                 self.event("smelt", f"Smelting {bar} ({have[0]:,} {ore})")
