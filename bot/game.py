@@ -2251,36 +2251,69 @@ class Game:
 
     # --- Thieving (needs HP and food) --------------------------------------------------
 
+    def _eat_header(self) -> tuple[list[Line], Line | None]:
+        """The Thieving header's lines and its Eat button (from the "ENTER" hint under it when the
+        word itself is not read; one OCR pass at UI scale 0.68 often missed it)."""
+        lines = self.read_union(0.25, 0.04, 0.80, 0.13)
+        eat = find(lines, "Eat", 0.8, where=lambda ln: len(ln.text.strip()) <= 4)
+        if not eat:
+            enter = find(lines, "ENTER", 0.8, where=lambda ln: len(ln.text.strip()) <= 6)
+            if enter:
+                eat = Line("Eat", enter.x, enter.y - self.px(28), enter.w, enter.h)
+        return lines, eat
+
     def read_vitals(self) -> Vitals:
-        """HP and the equipped food from the header of the Thieving page (page already open)."""
-        top = self.read(0.40, 0.05, 1.0, 0.15)
-        eat = find(top, "Eat", 0.8, where=lambda ln: len(ln.text.strip()) <= 4)
+        """HP and the equipped food from the header of the Thieving page (page already open).
+
+        At UI scale 0.68 the HP text sits left of 0.40 of the width and one OCR pass missed "+281 HP 349"
+        (green on dark) every time, so the bot equipped food again and again and skipped Thieving with
+        "0 equipped". Everything is placed from the Eat button (or the "ENTER" hint under it) now, and
+        the food line is read at a few scales with a vote."""
+        lines, eat = self._eat_header()
         if not eat:  # page still drawing after a switch
             time.sleep(0.8)
-            top = self.read(0.40, 0.05, 1.0, 0.15)
-            eat = find(top, "Eat", 0.8, where=lambda ln: len(ln.text.strip()) <= 4)
-        h, w = self.img.shape[:2]
+            lines, eat = self._eat_header()
+        img = self.img
+        h, w = img.shape[:2]
         hp = hp_max = heal = count = None
         if eat:
-            x0 = int(w * 0.40)
-            text = self.read_white_text(x0, eat.cy - self.px(22), eat.x - self.px(20) - x0, self.px(44))
+            x0 = max(int(eat.cx - self.px(800)), 0)
+            text = self.read_white_text(x0, eat.cy - self.px(22), int(eat.x - self.px(20) - x0), self.px(44))
             m = re.search(r"(\d+)\s*/\s*(\d+)", text)
             if m and int(m.group(1)) <= int(m.group(2)):
                 hp, hp_max = int(m.group(1)), int(m.group(2))
-        food = next((ln for ln in top if re.search(r"\+\s*\d+\s*HP", ln.text)), None)
-        if food:
-            heal = int(re.search(r"\+\s*(\d+)", food.text).group(1))
-            # "+63 HP [chest] 0": the count sits right of a small chest icon. The soft read first; the
-            # old one (a hard mask) read 146 as 0 a few times, which sent the bot to the bank for nothing.
-            count = self.soft_number(food.x + food.w + self.px(37), food.y - self.px(8), self.px(57),
-                                     food.h + self.px(16), gap=9)
-            if count is None:
-                count = self.read_small_number(food.x + food.w + self.px(37), food.y - self.px(8),
-                                               self.px(57), food.h + self.px(16), light=True)
+            # "+281 HP [chest] 349" right of the button: vote over raw and cleaned reads at three scales
+            # (the chest reads as "@", "a", "8" or "9", so a lone wrong count is outvoted).
+            x1, y1 = int(eat.cx + self.px(130)), int(eat.cy - self.px(20))
+            crop = img[max(y1, 0):y1 + self.px(40), x1:x1 + self.px(210)]
+            heals, counts = [], []
+            if crop.size:
+                clean = np.ascontiguousarray(np.dstack([255 - (crop.max(axis=2) > 150).astype(np.uint8) * 255] * 3))
+                for src in (np.ascontiguousarray(crop), clean):
+                    for scale in (3, 4, 2):
+                        t = " ".join(ln.text for ln in ocr.read(src, None, self.ocr_scale(scale)))
+                        mh = re.search(r"\+\s*(\d+)\s*H\s*[Pp]", t)
+                        if mh:
+                            heals.append(int(mh.group(1)))
+                            mc = re.search(r"\d\s*H\s*[Pp]\s*\W?\s*[a-zA-Z@]?\s*(\d+)\s*$", t)
+                            if mc:
+                                counts.append(int(mc.group(1)))
+            if heals:
+                heal = max(set(heals), key=heals.count)
+            if counts:
+                count = max(set(counts), key=counts.count)
+        if heal is None:  # the old way: the food line anywhere in the header
+            food = next((ln for ln in lines if re.search(r"\+\s*\d+\s*HP", ln.text)), None)
+            if food:
+                heal = int(re.search(r"\+\s*(\d+)", food.text).group(1))
+        if heal is not None and count is None and eat:
+            count = self.soft_number(int(eat.cx + self.px(250)), int(eat.cy - self.px(18)), self.px(90), self.px(36), gap=9)
         return Vitals(hp, hp_max, heal, count)
 
     def eat(self, guarded: bool = True) -> bool:
         btn = find(self.read(0.40, 0.05, 1.0, 0.15), "Eat", 0.8, where=lambda ln: len(ln.text.strip()) <= 4)
+        if not btn:
+            btn = self._eat_header()[1]
         if not btn:
             log.warning("thieving: Eat button not found")
             return False
@@ -2295,7 +2328,7 @@ class Game:
     def read_vitals_here(self) -> Vitals | None:
         """HP and food when the Thieving header is on screen now; None otherwise. No clicks."""
         top = self.read(0.40, 0.05, 1.0, 0.15)
-        if not find(top, "Eat", 0.8, where=lambda ln: len(ln.text.strip()) <= 4):
+        if not find(top, "Eat", 0.8, where=lambda ln: len(ln.text.strip()) <= 4) and not self._eat_header()[1]:
             return None
         return self.read_vitals()
 
@@ -2475,6 +2508,9 @@ class Game:
         eat = None
         if not text:  # Thieving: OCR rarely reads "180 / 180" there as one line; the bar ends left of Eat
             eat = find(self.read(0.40, 0.05, 1.0, 0.15), "Eat", 0.8, where=lambda ln: len(ln.text.strip()) <= 4)
+            if not eat:
+                eat = self._eat_header()[1]
+                img = self.img
             if not eat:
                 return None, None
         page = "combat" if text else "thieving"

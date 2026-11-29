@@ -243,6 +243,10 @@ into bars by rule. No game files are modified.
   `min_success` was 90: only Thug (100%, +9) passed and the bot never left Lowtown; it is 50 now
   (the user prefers xp over food; backup eating covers the failures).
   Only the NPC column is read, without scrolling (a 4th NPC is below the fold).
+- Thieving header at UI 0.68: the HP text sits left of 0.40 of the width and one OCR pass never read
+  "+281 HP 349", so the bot equipped Lobster, Glowfin and Shrimp in turn and skipped Thieving with
+  "0 equipped". `_eat_header` finds Eat (or the "ENTER" hint under it) with `read_union`; HP and the
+  food line are placed from it, the food line read at three scales, raw and cleaned, with a vote.
 - Thieving safety: a header read once gave HP unreadable and food 0 with 298 equipped; the bot then
   sat at 22/180 HP without eating and left with "out of food". Now: HP is read up to three times,
   an unreadable HP after a low one (or three in a row) eats blind, "out of food" needs three zero
