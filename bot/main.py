@@ -2423,7 +2423,9 @@ class Bot:
                     continue
                 if not self.g.dry_run:
                     time.sleep(2.5)
-                    if self.g.status().skill != "Smithing":
+                    # One misread of the status bar made every running bar look stopped, and the
+                    # bot then switched to the next rule's bar (ending on one without Coal).
+                    if self.g.status().skill != "Smithing" and (time.sleep(1.0) or self.g.status().skill != "Smithing"):
                         log.info("smelting: %s did not start (another ingredient missing?)", bar)
                         continue
                 self.smelting = True

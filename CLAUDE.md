@@ -512,6 +512,9 @@ into bars by rule. No game files are modified.
 - Slayer progress "23 / 27" often comes back as "23127": `slayer_task` reads that spot again with
   soft edges, in a band around the line's centre (a merged OCR box can sit half a line high).
 - Recipes that do not start (a second ingredient missing) are left alone for 2 hours.
+- The status bar can come back as one word ("SmithinglCIronBar"): `split_merged_skill` splits it.
+  Without that a running Iron Bar looked stopped, the smithy tried every next rule's bar and ended
+  on one without Coal, so nothing ran and the current activity was stopped every errand round.
 - Recipe pages: the category column reaches about 0.33 of the width; reading only to 0.27 cut
   "Unlocked: 1 / 10" in half, so Fletching was skipped every round ("nothing to make") and the
   helper step "Normal Tree while Fletching < 5" never ended. Recipe names can carry icon scraps
