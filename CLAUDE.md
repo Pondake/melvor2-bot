@@ -51,7 +51,8 @@ into bars by rule. No game files are modified.
   The rail between the columns has two icon buttons (drawn in `_draw_images`, with a `Tip`): fold the
   right notebook away (window narrows to the left column) and a magnet: "Dock left of the
   game" (`_dock`, every 0.7 s) keeps the window as tall as the game and against its left edge, on the
-  game's monitor; without room there it slides the game right. Both are kept in `config.json` > `gui`.
+  game's monitor; without room there it slides the game right. Docked, bringing either window to the
+  front pulls the other right behind it. Both are kept in `config.json` > `gui`.
 
 ## Pitfalls
 

@@ -544,13 +544,27 @@ class App:
     def _dock(self) -> None:
         """Magnet: keep the window as tall as the game and against its left edge. Follows the game
         when it moves or resizes; stays put while the game is minimized or gone."""
+        if getattr(self, "_dock_job", None):
+            self.root.after_cancel(self._dock_job)  # one loop only, also after toggling twice
+            self._dock_job = None
         if not self.v_docked.get():
             return
         try:
-            game = ctypes.windll.user32.FindWindowW(None, "Melvor2")
-            if game and not ctypes.windll.user32.IsIconic(game) and self.root.state() != "iconic":
+            user32 = ctypes.windll.user32
+            game = user32.FindWindowW(None, "Melvor2")
+            if game and not user32.IsIconic(game) and self.root.state() != "iconic":
                 g = self._frame_rect(game)
                 me = int(self.root.wm_frame(), 16)
+                # Docked, the two windows act as one: the one brought to the front pulls the other up
+                # right behind it, and the focus stays where the user clicked.
+                front = user32.GetForegroundWindow()
+                if front != getattr(self, "_front_last", None):
+                    self._front_last = front
+                    flags = 0x0001 | 0x0002 | 0x0010  # no size, no move, no activate
+                    if front == game:
+                        user32.SetWindowPos(me, game, 0, 0, 0, 0, flags)
+                    elif front == me:
+                        user32.SetWindowPos(game, me, 0, 0, 0, 0, flags)
                 mine = self._frame_rect(me)
                 if g and mine and (g, mine) != self._dock_last:
                     # Tk sizes the client area; the frame adds a title bar and borders around it.
@@ -582,7 +596,7 @@ class App:
                     self._dock_last = (self._frame_rect(game), self._frame_rect(me))
         except (OSError, tk.TclError) as e:
             log.debug("dock: %s", e)
-        self.root.after(700, self._dock)
+        self._dock_job = self.root.after(250, self._dock)
 
     def _hand_on_tabs(self, book: ttk.Notebook) -> None:
         """Pointer cursor over the tabs of `book` (a notebook has no cursor option per tab)."""
