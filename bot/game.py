@@ -2146,16 +2146,20 @@ class Game:
         """Unlocked log recipes in list order (= unlock order) with the logs in the bank."""
         if not self.open_skill("Firemaking"):
             return []
-        head = self.read(0.10, 0.06, 0.32, 0.16)
+        # The list's place follows the UI scale (at 0.68 "Choose Recipe" sits at 0.43 of the width, not
+        # under 0.32): find the label anywhere and read the list around it.
+        head = self.read_union(0.08, 0.04, 0.62, 0.16)
+        label = find(head, "Choose Recipe", 0.8)
         if not find(head, "Logs", 0.85, where=lambda ln: len(ln.text.strip()) <= 6):
             # The categories are icons without text, stacked left of the list; logs is the first.
-            label = find(head, "Choose Recipe", 0.8)
             if not label:
                 log.warning("firemaking: recipe list not found")
                 return []
             self.click(Line("logs category", label.cx - self.px(237) - self.px(10), label.cy + self.px(69) - self.px(10),
                             self.px(20), self.px(20)), "firemaking: logs category")
-        lines = self.read_union(0.12, 0.07, 0.32, 0.96)
+        w = self.img.shape[1]
+        x0, x1 = ((label.cx - self.px(280)) / w, (label.cx + self.px(280)) / w) if label else (0.12, 0.32)
+        lines = self.read_union(max(x0, 0.06), 0.07, min(x1, 0.95), 0.96)
         self.firemaking_locked = {int(m.group(1)) for ln in lines
                                   for m in [re.search(r"Firemaking Level\s*(\d+)", ln.text, re.I)] if m}
         logs = []
@@ -3957,10 +3961,11 @@ class Game:
         """Open Smithing > Smelting and return {bar name: (have, need)} for unlocked bars."""
         if not self.open_skill("Smithing"):
             return {}
-        cat = find(self.read(0.10, 0.10, 0.26, 0.95), "Smelting", 0.85)
+        # The category column reaches 0.33 of the width at small UI scales (Smelting at 0.27 at 0.68).
+        cat = find(self.read_union(0.08, 0.08, 0.34, 0.95), "Smelting", 0.85)
         if cat:
             self.click(cat, "smelting category")
-        lines = self.read_union(0.25, 0.15, 0.57, 0.95)  # a single pass sometimes drops a bar
+        lines = self.read_union(0.25, 0.15, 0.62, 0.95)  # a single pass sometimes drops a bar
         log.debug("smelting lines: %s", [ln.text for ln in lines])
         out = {}
         for name in lines:
