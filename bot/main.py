@@ -2438,7 +2438,8 @@ class Bot:
                     time.sleep(2.5)
                     # One misread of the status bar made every running bar look stopped, and the
                     # bot then switched to the next rule's bar (ending on one without Coal).
-                    if self.g.status().skill != "Smithing" and (time.sleep(1.0) or self.g.status().skill != "Smithing"):
+                    if (self.g.status().skill != "Smithing" and not self.g.creating_stop()
+                            and (time.sleep(1.0) or self.g.status().skill != "Smithing")):
                         log.info("smelting: %s did not start (another ingredient missing?) - not again for 2 h", bar)
                         failed[bar] = time.time()
                         continue

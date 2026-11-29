@@ -516,6 +516,9 @@ into bars by rule. No game files are modified.
 - The status bar can come back as one word ("SmithinglCIronBar"): `split_merged_skill` splits it.
   Without that a running Iron Bar looked stopped, the smithy tried every next rule's bar and ended
   on one without Coal, so nothing ran and the current activity was stopped every errand round.
+  The icon can stick to the front too ("zSmithing..."), so the name is looked for anywhere in the
+  word. A smelt also counts as started when the page shows the "Stop" button (`creating_stop`).
+  A bar that still does not start rests 2 h (`smelt_failed`).
 - Recipe pages: the category column reaches about 0.33 of the width; reading only to 0.27 cut
   "Unlocked: 1 / 10" in half, so Fletching was skipped every round ("nothing to make") and the
   helper step "Normal Tree while Fletching < 5" never ended. Recipe names can carry icon scraps

@@ -58,10 +58,11 @@ def similar(a: str, b: str) -> float:
 def split_merged_skill(word: str) -> list[str] | None:
     """OCR can merge the status bar into one word: "SmithinglCIronBar" (skill, separator, icon,
     detail). Split it into ["Smithing", "Iron", "Bar"]; None when the word is not such a merge."""
-    letters = re.sub(r"^[^A-Za-z]+", "", word)
-    for name in SKILLS:
-        if len(letters) > len(name) + 1 and letters[:len(name)].lower() == name.lower():
-            rest = re.sub(r"^[lI|!1]+", "", letters[len(name):])  # the "|" separator
+    for name in sorted(SKILLS, key=len, reverse=True):
+        at = word.lower().find(name.lower())
+        # The icon in front can stick to it too ("zSmithinglCIronBar", "10minutesvzSmithing").
+        if at >= 0 and len(word) > len(name) + 1:
+            rest = re.sub(r"^[lI|!1]+", "", word[at + len(name):])  # the "|" separator
             rest = re.sub(r"^[A-Z](?=[A-Z])", "", rest)  # the detail's icon read as a capital
             rest = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", rest)
             return [name] + rest.split()
@@ -4062,6 +4063,11 @@ class Game:
             if text:
                 return text
         return ""
+
+    def creating_stop(self) -> bool:
+        """Does the open recipe page show the "Creating" panel's "Stop" button (an action runs)?
+        Seen on the page itself, so a misread status bar cannot hide a running smelt."""
+        return any(norm(ln.text) == "stop" for ln in self.read_union(0.55, 0.25, 0.97, 0.85))
 
     def smelt(self, bar: str) -> bool:
         """Select a bar recipe on the (already open) Smelting tab and press Create."""
