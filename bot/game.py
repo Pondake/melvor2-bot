@@ -55,6 +55,16 @@ def similar(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, norm(a), norm(b)).ratio()
 
 
+def same_item(a: str, b: str, cut: float = 0.85) -> bool:
+    """Do two item names name the same item? A close match is not enough when the first word is
+    the tier: "Rune Platebody" and "Iron Platebody" score above 0.85, and the bot made Iron gear
+    every armour check while it looked for Rune (and wrote Iron's level down as Rune's)."""
+    if similar(a, b) < cut:
+        return False
+    wa, wb = norm(a).split(), norm(b).split()
+    return len(wa) < 2 or len(wb) < 2 or similar(wa[0], wb[0]) >= 0.75
+
+
 def split_merged_skill(word: str) -> list[str] | None:
     """OCR can merge the status bar into one word: "SmithinglCIronBar" (skill, separator, icon,
     detail). Split it into ["Smithing", "Iron", "Bar"]; None when the word is not such a merge."""
@@ -1744,7 +1754,7 @@ class Game:
         """A recipe card by name. At small UI scales a long name wraps ("Headless" / "Arrows") and is
         read whole one time and cut the next: a card whose name starts with the other counts too."""
         lines = self._named(self.read_union(0.24, 0.12, 0.62, 0.95))
-        hit = find(lines, name, 0.85)
+        hit = find(lines, name, 0.85, where=lambda ln: same_item(ln.text, name))
         if hit:
             return hit
         key = norm(name)
@@ -1875,7 +1885,7 @@ class Game:
         """Open a skill's category and select the card of `name`; None when it is not there."""
         if not self.open_skill(skill):
             return None
-        recipes = [r for r in self.category_recipes(skill, category) if similar(r.name, name) >= 0.85]
+        recipes = [r for r in self.category_recipes(skill, category) if same_item(r.name, name)]
         if not recipes:
             return None
         card = find(self._named(self.read_union(0.24, 0.12, 0.57, 0.95)), recipes[0].name, 0.85)

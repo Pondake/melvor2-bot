@@ -15,7 +15,7 @@ import re
 import threading
 import time
 
-from .game import GRIDS, SKILLS, Game, Status, Vitals, parse_amount, similar
+from .game import GRIDS, SKILLS, Game, Status, Vitals, parse_amount, same_item, similar
 from .window import GameWindow, GameWindowError
 from . import desktop, steam
 from .paths import RESOURCES, ROOT, use_root
@@ -272,6 +272,11 @@ class Bot:
         self.quest = data.get("quest", {})                 # {quest, step, item, have, need}: last read
         self.recipe_index = data.get("recipe_index", {})   # {"t", "items": {name: [skill, category]}}
         self.gear_req = data.get("gear_req", {})           # {"Mithril Helmet": 20}: level to wear, from the recipe
+        # Requirements read before `same_item` may belong to another tier ("Rune Platebody": 20 was Iron's):
+        # keep only items the recipe index knows by that exact name.
+        known = set(self.recipe_index.get("items", {}))
+        if known:
+            self.gear_req = {k: v for k, v in self.gear_req.items() if k in known}
         self.goals_done = data.get("goals_done", {})       # goal item -> time it was bought
         self.goal_needs: dict[str, dict[str, int]] = {}    # goal item -> {material: still short}
         self.weapon = data.get("weapon", {})
@@ -495,7 +500,7 @@ class Bot:
         idx = self.recipe_index
         items = idx.get("items", {})
         hit = max(items.items(), key=lambda kv: similar(kv[0], item), default=None)
-        if hit and similar(hit[0], item) >= 0.85:
+        if hit and same_item(hit[0], item):
             return tuple(hit[1])
         age = time.time() - idx.get("t", 0)
         if not refresh_ok or (items and age < 6 * 3600):

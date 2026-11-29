@@ -696,6 +696,9 @@ into bars by rule. No game files are modified.
 - Agility picks the course with the most expected xp per second (xp x success / interval) at
   `agility.min_success` (80, was 100: only Climb 1 was ever run); below 100% food goes into the
   Agility slot so auto-eat covers the failed runs.
+- Item names match with `same_item`: a close match plus the same first word (tier). "Rune Platebody"
+  scored 0.85 against "Iron Platebody": the armour check made Iron pieces every round and stored
+  Iron's level as Rune's (`gear_req` keeps only names the recipe index knows exactly).
 - Armour level requirements come from the Smithing recipe (`gear_level`, `gear_req` in the state):
   Steel 30, Mithril 40, Adamant 50 Defence, so the guesses were right. Missing pieces are made
   through the recipe chain (bars smelted from ore first).
