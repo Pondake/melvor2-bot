@@ -1844,7 +1844,7 @@ class Game:
 
         A lone "0" in "You Have" is never read by OCR (Stone Arrowtips 4 / 0 was left out of
         `recipe_inputs`): a row with only its Qty counts as none in the bank."""
-        lines = self.read_union(0.57, 0.08, 0.80, 0.55)
+        lines = self.read_union(0.545, 0.08, 0.80, 0.55)
         tables = sorted((ln for ln in lines if similar(ln.text.strip(), "Qty") >= 0.9), key=lambda ln: ln.cy)
         out_head = next((ln for ln in lines if similar(ln.text.strip(), "Output") >= 0.9
                          and tables and ln.cy > tables[0].cy + self.px(20)), None)
@@ -1875,7 +1875,7 @@ class Game:
 
     def recipe_requirement(self) -> tuple[str, int] | None:
         """Selected recipe panel: the level its item needs to wear ("Requirements: Defence Level 20")."""
-        for ln in self.read_union(0.57, 0.08, 0.80, 0.55):
+        for ln in self.read_union(0.545, 0.08, 0.80, 0.55):
             m = re.search(r"(Defence|Attack|Strength|Ranged|Magic) Level\s*([\dIlO]+)", ln.text)
             if m:
                 digits = m.group(2).replace("I", "1").replace("l", "1").replace("O", "0")

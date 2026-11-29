@@ -272,6 +272,7 @@ class Bot:
         self.quest = data.get("quest", {})                 # {quest, step, item, have, need}: last read
         self.recipe_index = data.get("recipe_index", {})   # {"t", "items": {name: [skill, category]}}
         self.gear_req = data.get("gear_req", {})           # {"Mithril Helmet": 20}: level to wear, from the recipe
+        self.gear_req_skill = data.get("gear_req_skill", {})  # {"Hard Leather Body": "Ranged"}: the skill of that level
         # Requirements read before `same_item` may belong to another tier ("Rune Platebody": 20 was Iron's):
         # keep only items the recipe index knows by that exact name.
         known = set(self.recipe_index.get("items", {}))
@@ -306,7 +307,7 @@ class Bot:
         v = self.vitals
         data = {"food": self.food, "food_read_at": self.food_read_at, "fish_table": self.fish_table,
                 "fish_read_at": self.fish_read_at, "cooking_level": self.cooking_level,
-                "cooking_next": self.cooking_next, "fire_logs": self.fire_logs, "fire_next": self.fire_next, "known_targets": self.known_targets, "shop": self.shop, "ranch": self.ranch, "cards": self.cards, "gear": self.gear, "events": self.events[-400:], "slayer": self.slayer, "gold_seen": self.gold_seen, "plot_prices": self.plot_prices, "cycle": self.cycle_state(), "recipe_raw": self.recipe_raw, "thief_survey": getattr(self, "thief_survey", {}), "auto_eat_short": getattr(self, "auto_eat_short", {}), "too_hard": getattr(self, "too_hard", {}), "item_catalog": getattr(self, "item_catalog", {}), "quest": getattr(self, "quest", {}), "recipe_index": getattr(self, "recipe_index", {}), "gear_req": getattr(self, "gear_req", {}), "goals_done": getattr(self, "goals_done", {}), "weapon": getattr(self, "weapon", {}), "hunt_survey": getattr(self, "hunt_survey", {}), "jars_on": getattr(self, "jars_on", {}), "stance_map": getattr(self, "stance_map", {}), "recipes_made": getattr(self, "recipes_made", {}), "gp_rate": getattr(self, "gp_rate", {}), "game_build": getattr(self, "game_build", None), "bar_extent": dict(self.g.bar_extent),
+                "cooking_next": self.cooking_next, "fire_logs": self.fire_logs, "fire_next": self.fire_next, "known_targets": self.known_targets, "shop": self.shop, "ranch": self.ranch, "cards": self.cards, "gear": self.gear, "events": self.events[-400:], "slayer": self.slayer, "gold_seen": self.gold_seen, "plot_prices": self.plot_prices, "cycle": self.cycle_state(), "recipe_raw": self.recipe_raw, "thief_survey": getattr(self, "thief_survey", {}), "auto_eat_short": getattr(self, "auto_eat_short", {}), "too_hard": getattr(self, "too_hard", {}), "item_catalog": getattr(self, "item_catalog", {}), "quest": getattr(self, "quest", {}), "recipe_index": getattr(self, "recipe_index", {}), "gear_req": getattr(self, "gear_req", {}), "gear_req_skill": getattr(self, "gear_req_skill", {}), "goals_done": getattr(self, "goals_done", {}), "weapon": getattr(self, "weapon", {}), "hunt_survey": getattr(self, "hunt_survey", {}), "jars_on": getattr(self, "jars_on", {}), "stance_map": getattr(self, "stance_map", {}), "recipes_made": getattr(self, "recipes_made", {}), "gp_rate": getattr(self, "gp_rate", {}), "game_build": getattr(self, "game_build", None), "bar_extent": dict(self.g.bar_extent),
                 "learn_queue": getattr(self, "learn_queue", []), "step_runs": getattr(self, "step_runs", {}), "armour_checked": getattr(self, "armour_checked", None), "inventory": self.inventory, "shop_read_at": self.shop_read_at, "catalog": self.catalog, "levels": self.levels,
                 "vitals": [v.hp, v.hp_max, v.food_heal, v.food_count] if v else None}
         try:
@@ -404,7 +405,7 @@ class Bot:
 
     # --- quests -----------------------------------------------------------------------
 
-    QUEST_SKILLS = ["Fletching", "Smithing", "Crafting", "Runecrafting", "Herblore", "Cooking"]
+    QUEST_SKILLS = ["Fletching", "Smithing", "Crafting", "Runecrafting", "Herblore", "Cooking", "Beastcrafting"]
 
     def check_quest(self) -> None:
         """Follow the quest in progress: note its step in the journal, press Give once enough items are
@@ -521,7 +522,7 @@ class Bot:
             log.info("recipes: %d recipes in the index", len(found))
         return self.recipe_location(item, refresh_ok=False)
 
-    def make_item(self, item: str, amount: int, depth: int = 0) -> bool:
+    def make_item(self, item: str, amount: int, depth: int = 0, why: str = "for the quest") -> bool:
         """Make about `amount` of `item`: first what goes into it when that is short and has a recipe
         itself (two levels deep: Stone -> Stone Arrowtips -> Stone Arrows), then the item."""
         loc = self.recipe_location(item)
@@ -539,12 +540,12 @@ class Bot:
             short = qty * makes - have
             if short <= 0:
                 continue
-            if depth >= 2 or not self.make_item(name, short, depth + 1):
+            if depth >= 2 or not self.make_item(name, short, depth + 1, why):
                 log.info("quests: %s needs %d more %s", item, short, name)
                 return False
         made = self.g.make_count(skill, category, recipe.name, makes, io["seconds"] or 3.0)
         if made:
-            self.event("game", f"Made {made * io['output']} {recipe.name} for the quest")
+            self.event("game", f"Made {made * io['output']} {recipe.name} {why}")
         return bool(made)
 
     def learn_items(self) -> None:
@@ -1796,6 +1797,30 @@ class Bot:
             return
         self.task = "checking the armour set"
         changed = []
+        # "Equip To" puts a piece on the loadout that is selected on the Combat page. Steel went onto the
+        # Ranged set that way, where it throws the ranged bonuses away: metal armour only goes on with
+        # the Melee loadout selected, leather on the Ranged one, and the user's choice is put back.
+        before = self.g.loadout() if self.g.open_combat() else None
+        try:
+            if before is None or similar(before, "Melee") >= 0.9 or self.g.set_loadout("Melee"):
+                self._check_melee_armour(acfg, defence, changed)
+            else:
+                log.info("armour: the Melee loadout could not be selected - metal armour left alone")
+            if acfg.get("ranged", True) and before is not None and self.g.open_combat() and self.g.set_loadout("Ranged"):
+                self._check_ranged_armour(changed)
+        finally:
+            if before and self.g.open_combat() and similar(self.g.loadout() or "", before) < 0.9:
+                self.g.set_loadout(before)
+        if acfg.get("sell_old", True):
+            self.sell_old_gear()
+        if not self.g.dry_run:  # a dry run sold and smithed nothing: it is not a check
+            self.armour_checked = {"Defence": defence, "Attack": self.levels.get("Attack"), "t": time.time()}
+            self.save_state()
+        if changed:
+            self.event("gear", "Armour: " + ", ".join(changed))
+
+    def _check_melee_armour(self, acfg: dict, defence: int, changed: list[str]) -> None:
+        """The normal metal sets on the selected (Melee) loadout: best wearable piece, smithed when missing."""
         pieces = [(piece, "Defence", defence) for piece in self.ARMOUR_PIECES]
         weapon = self.weapon_type()
         attack = self.levels.get("Attack")
@@ -1824,7 +1849,7 @@ class Bot:
                         break
                 # Made through the recipe chain: bars are smelted from ore first when they are short
                 # (Mithril and Adamant gear never came because the bars were never there).
-                if acfg.get("smith", True) and (self.make_item(name, 1) or self.g.smith_one(f"{tier} Gear", name)):
+                if acfg.get("smith", True) and (self.make_item(name, 1, why="for the armour") or self.g.smith_one(f"{tier} Gear", name)):
                     if self.g.equip_gear(name):
                         worn_tier = tier
                         changed.append(f"smithed and put on {name}")
@@ -1840,13 +1865,51 @@ class Bot:
                     self.note_stock(f"{tier} {piece}", self.g.last_stack or 0)
                     if gp:
                         self.event("sold", f"{self.g.last_sale[0]} {tier} {piece} for {gp:,} GP (old armour)", gp=gp)
-        if acfg.get("sell_old", True):
-            self.sell_old_gear()
-        if not self.g.dry_run:  # a dry run sold and smithed nothing: it is not a check
-            self.armour_checked = {"Defence": defence, "Attack": attack, "t": time.time()}
-            self.save_state()
-        if changed:
-            self.event("gear", "Armour: " + ", ".join(changed))
+
+    # Ranged armour: Crafting > Leather Armour (Leather, Hard Leather, Studded Leather), and whatever
+    # Beastcrafting or Crafting adds later; the tiers come from the recipe index. Levels are read from
+    # each recipe; until then these guesses (unknown tiers wait for their recipe to be read).
+    RANGED_PIECES = ["Cowl", "Body", "Chaps", "Vambraces", "Boots"]
+    RANGED_GUESS = {"Leather": 1, "Hard Leather": 10, "Studded Leather": 20}
+
+    def ranged_tiers(self) -> list[str]:
+        """Tiers of ranged armour the recipe index knows ("Leather", "Hard Leather" ...), lowest first."""
+        tiers = set()
+        for name, (skill, _cat) in self.recipe_index.get("items", {}).items():
+            words = name.split()
+            if skill in ("Crafting", "Beastcrafting") and len(words) >= 2 and words[-1] in self.RANGED_PIECES:
+                tiers.add(" ".join(words[:-1]))
+        return sorted(tiers, key=lambda t: (self.RANGED_GUESS.get(t, 50), t))
+
+    def _check_ranged_armour(self, changed: list[str]) -> None:
+        """The Ranged loadout (selected): per piece the best leather tier the levels allow, crafted
+        through the recipe chain when missing (hides -> Leather -> the piece)."""
+        items = self.recipe_index.get("items", {})
+        for piece in self.RANGED_PIECES:
+            wearable = []
+            for tier in self.ranged_tiers():
+                name = f"{tier} {piece}"
+                if name not in items:
+                    continue
+                need = self.gear_level(tier, piece)
+                if need <= (self.levels.get(self.gear_req_skill.get(name, "Ranged")) or 1):
+                    wearable.append(tier)
+            for tier in reversed(wearable):  # best wearable first
+                name = f"{tier} {piece}"
+                if not self.g._open_bank():
+                    return
+                info = self.g.gear_panel(name)
+                self.g._clear_bank_search()
+                if info and info["need"] and info["need"][1] > (self.levels.get(info["need"][0]) or 0):
+                    continue
+                if info and info["worn"]:
+                    break
+                if info and info["stack"] and info["can_equip"] and self.g.equip_gear(name):
+                    changed.append(f"put on {name} (Ranged)")
+                    break
+                if self.make_item(name, 1, why="for the Ranged set") and self.g.equip_gear(name):
+                    changed.append(f"crafted and put on {name} (Ranged)")
+                    break
 
     def gear_level(self, tier: str, piece: str) -> int:
         """Level needed to wear `tier piece`, read once from its Smithing recipe ("Requirements: Defence
@@ -1856,12 +1919,13 @@ class Bot:
         req = self.gear_req.get(name)
         if req is not None:
             return req
-        guess = dict(self.ARMOUR_TIERS).get(tier, 99)
+        guess = dict(self.ARMOUR_TIERS).get(tier) or self.RANGED_GUESS.get(tier, 99)
         loc = self.recipe_location(name, refresh_ok=False)
         if loc and self.g.find_recipe_card(loc[0], loc[1], name):
             got = self.g.recipe_requirement()
             if got:
                 self.gear_req[name] = got[1]
+                self.gear_req_skill[name] = got[0]
                 self.save_state()
                 log.info("gear: %s needs %s %d", name, got[0], got[1])
                 return got[1]

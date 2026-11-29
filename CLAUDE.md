@@ -704,6 +704,10 @@ into bars by rule. No game files are modified.
 - Item names match with `same_item`: a close match plus the same first word (tier). "Rune Platebody"
   scored 0.85 against "Iron Platebody": the armour check made Iron pieces every round and stored
   Iron's level as Rune's (`gear_req` keeps only names the recipe index knows exactly).
+- Loadouts: "Equip To" puts gear on the loadout selected on the Combat page, so Steel ended up in the
+  Ranged set (where it loses the ranged bonuses). `check_armour` selects Melee for the metal sets, then
+  Ranged for leather (`_check_ranged_armour`: Crafting > Leather Armour, tiers from the recipe index,
+  Beastcrafting indexed too), and puts the user's loadout back. Ranged weapons are not handled yet.
 - Armour level requirements come from the Smithing recipe (`gear_level`, `gear_req` in the state):
   Steel 30, Mithril 40, Adamant 50 Defence, so the guesses were right. Missing pieces are made
   through the recipe chain (bars smelted from ore first).
