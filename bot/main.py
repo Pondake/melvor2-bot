@@ -2601,7 +2601,7 @@ class Bot:
                 if lit.get("Farming"):
                     log.info("farming: the sidebar shows something is ready")
                     farm_due = True
-                if lit.get("Ranching") and not fighting:
+                if lit.get("Ranching") and not fighting and now >= getattr(self, "ranch_badge_muted_until", 0.0):
                     log.info("ranching: the sidebar shows the animals want something")
                     self.ranch_due = True
         fcfg = self.cfg.get("fishing", {})
@@ -2713,6 +2713,11 @@ class Bot:
                 if rcfg.get("enabled", True):
                     self.task = "tending the animals"
                     did = self.g.tend_ranch()
+                    if getattr(self, "ranch_due", False) and not did:
+                        # The badge stays lit while the overview is out of reach (inside an enclosure,
+                        # no real mouse): it opened Ranching every 30 s for hours. The errand round
+                        # still looks every `errand_minutes`.
+                        self.ranch_badge_muted_until = now + 30 * 60
                     self.ranch_due = False
                     land = self.g.ranch_land()
                     self.land_price = land[0] if land else None

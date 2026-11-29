@@ -363,7 +363,8 @@ into bars by rule. No game files are modified.
 - Farm timers in their last minute show seconds only ("42s"): read too, or ripe crops wait.
 - Sidebar red dots (`Game.badges`): Farming and Ranching. Ranching's dot came from maintenance
   (comfort 75%): `Game.tend_ranch` presses "Repair all" (costs a few Normal Logs) and "Pet All" when
-  animals want pets. Land and animals are never bought (the user does that).
+  animals want pets. Land and animals are never bought (the user does that). A badge visit that
+  does nothing mutes the Ranching badge for 30 min (`ranch_badge_muted_until`).
 - Fireflies in a Jar: Toolbelt items (slot "<Skill> Utility", consumable, e.g. +5% Prayer Points
   in Firemaking, +8 Light for Combat). `Bot.check_fireflies` every 4 h: for each skill in
   `fireflies.skills` whose jar is neither worn nor in the bank, Molten Glass (Smithing > Smelting,
