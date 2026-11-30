@@ -1455,6 +1455,8 @@ class App:
         """A moment the bot can be stopped for an update: no fight or Thieving (HP), nobody playing."""
         if not self.running or not self.bot:
             return True
+        if self.ctl.paused.is_set():
+            return True  # paused: the bot touches nothing, and its last status ("Combat") may be old
         st = self.bot.status
         return not (st and st.skill in ("Combat", "Thieving")) and self.bot.state not in ("yielding", "starting")
 
@@ -1479,7 +1481,8 @@ class App:
         ready = self.updater.ready
         if ready and self.v_self_update.get() and self._update_safe_now():
             log.info("update: installing %s", ready[0])
-            self.pending_update = (ready[0], ready[1], self.running)
+            # A paused bot comes back stopped: starting it again would undo the user's pause.
+            self.pending_update = (ready[0], ready[1], self.running and not self.ctl.paused.is_set())
             self.stop()
 
     def _run_bot(self, bot: Bot) -> None:
