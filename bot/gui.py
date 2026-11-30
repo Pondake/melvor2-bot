@@ -115,7 +115,15 @@ JOURNAL_FILTERS = {  # choice in the journal -> kinds shown (None = all)
     "Skipped and warnings": ("skip", "warn"),
 }
 NO_TARGET = ("Fishing", "Cooking", "Firemaking", "Thieving", "Combat", "Fletching", "Runecrafting", "Crafting", "Herblore",
-             "Hunting")
+             "Hunting", "Smithing")
+OWN_RULES = ("Fishing", "Cooking", "Firemaking", "Thieving", "Combat")  # these pick their own target
+KEYWORDS = {  # target words per skill, offered above the names the bot has seen
+    "Mining": ["smeltable", "best", "best Ore Vein", "least", "random"],
+    "Woodcutting": ["best", "best Tree", "best Bush", "random"],
+    "Astrology": ["least", "best", "random"],
+    "Agility": ["best"],
+    "Hunting": ["best"],
+}
 KNOWN_BARS = ["Copper Bar", "Bronze Bar", "Iron Bar", "Silver Bar", "Steel Bar", "Gold Bar"]
 
 
@@ -313,6 +321,7 @@ class App:
               foreground=[("disabled", GREY)],
               bordercolor=[("disabled", EDGE_DISABLED), ("focus", FOCUS)])
         s.configure("Small.TButton", padding=(10, 5))
+        s.configure("Mode.TButton", padding=(6, 5), font=FONT_BOLD)
         s.configure("Icon.TButton", padding=(9, 8))
         s.configure("Rail.TButton", padding=(7, 7))
         s.configure("RailOn.TButton", padding=(7, 7), background=GREEN_SOFT, bordercolor=GREEN,
@@ -962,8 +971,21 @@ class App:
         ttk.Label(tab, text="Rotation", style="Section.TLabel").pack(anchor="w", pady=(2, 2))
         ttk.Label(tab, text="Untick to skip a step. Target: 'best' = highest unlocked, 'best Tree' or 'best Bush' per "
                             "kind, 'least' = least explored, 'random', 'smeltable' (Mining: the ore for a bar Smithing can make, least in stock first), a name, or 'level 5' (Fletching etc.: train "
-                            "until that level). Each time a random duration between the two numbers; 0 = stay.",
+                            "until that level); type to search what the bot has seen. 'for' runs a random time between the two "
+                            "numbers (0 = stay); 'until' runs until the bank holds that many of the target.",
                   style="Muted.TLabel", wraplength=700, justify="left").pack(anchor="w", pady=(0, 8))
+        tpl = ttk.Frame(tab)
+        tpl.pack(fill="x", pady=(0, 10))
+        ttk.Label(tpl, text="Template").pack(side="left", padx=(0, 8))
+        self.v_template = tk.StringVar(value=self.cfg.get("rotation_template", ""))
+        self.template_pick = ttk.Combobox(tpl, textvariable=self.v_template, width=26, cursor="xterm")
+        self.template_pick.pack(side="left")
+        self.template_pick.bind("<<ComboboxSelected>>", lambda e: self._load_template())
+        button(tpl, "Load", self._load_template, "Small.TButton").pack(side="left", padx=(8, 0))
+        button(tpl, "Save as template", self._save_template, "Small.TButton").pack(side="left", padx=(6, 0))
+        button(tpl, "Delete", self._delete_template, "Small.TButton").pack(side="left", padx=(6, 0))
+        Tip(self.template_pick, "Pick a saved rotation, or type a new name and press Save as template")
+        self._refresh_templates()
         self.rot_frame = ttk.Frame(tab)
         self.rot_frame.pack(fill="x")
         button(tab, "+ Activity", self._add_rotation, "Small.TButton").pack(anchor="w", pady=(6, 10))
@@ -1211,20 +1233,136 @@ class App:
         self.v_min_food.set(cfg.get("thieving", {}).get("min_food", 20))
         self.v_eat_below.set(cfg.get("thieving", {}).get("eat_below", 60))
         self.v_min_success.set(cfg.get("thieving", {}).get("min_success", 50))
-        self.rot_rows = []
-        for a in cfg.get("rotation", []):
-            lo, hi = minutes_range(a)
-            self.rot_rows.append({"skill": tk.StringVar(value=a["skill"]),
-                                  "target": tk.StringVar(value=a.get("target", "" if a["skill"] in NO_TARGET else "best")),
-                                  "lo": tk.StringVar(value=int(lo)), "hi": tk.StringVar(value=int(hi)),
-                                  "on": tk.BooleanVar(value=a.get("enabled", True)),
-                                  # Keys the form has no field for (only_while_below, categories ...) ride along.
-                                  "extra": {k: v for k, v in a.items()
-                                            if k not in ("skill", "target", "minutes", "enabled")}})
+        self.rot_rows = [self._row_from(a) for a in cfg.get("rotation", [])]
         self.rule_rows = [{"bar": tk.StringVar(value=r["bar"]), "min_ore": tk.StringVar(value=r["min_ore"])}
                           for r in cfg.get("smelting", {}).get("rules", [])]
         self._render_rotation()
         self._render_rules()
+
+    @staticmethod
+    def _row_from(a: dict) -> dict:
+        lo, hi = minutes_range(a)
+        return {"skill": tk.StringVar(value=a["skill"]),
+                "target": tk.StringVar(value=a.get("target", "" if a["skill"] in NO_TARGET else "best")),
+                "lo": tk.StringVar(value=int(lo) if not a.get("until") else 20),
+                "hi": tk.StringVar(value=int(hi) if not a.get("until") else 40),
+                "mode": tk.StringVar(value="until" if a.get("until") else "for"),
+                "until": tk.StringVar(value=int(a.get("until") or 1000)),
+                "on": tk.BooleanVar(value=a.get("enabled", True)),
+                # Keys the form has no field for (only_while_below, categories ...) ride along.
+                "extra": {k: v for k, v in a.items() if k not in ("skill", "target", "minutes", "enabled", "until")}}
+
+    def _rows_to_rotation(self) -> list[dict]:
+        """The rotation as the form shows it; raises ValueError with a readable message."""
+        def num(var: tk.StringVar, label: str, lo: int) -> int:
+            try:
+                value = int(str(var.get()).replace(",", "").strip())
+            except ValueError:
+                raise ValueError(f"{label}: enter a whole number.") from None
+            if value < lo:
+                raise ValueError(f"{label}: minimum {lo}.")
+            return value
+
+        rotation = []
+        for i, row in enumerate(self.rot_rows, 1):
+            act = {**row.get("extra", {}), "skill": row["skill"].get()}
+            target = row["target"].get().strip()
+            if act["skill"] not in NO_TARGET:
+                act["target"] = target or "best"
+            elif target and target != "best":
+                act["target"] = target  # e.g. "level 5" for a recipe skill
+            if row["mode"].get() == "until" and act["skill"] not in OWN_RULES:
+                if not act.get("target") or act["target"].split()[0].lower() in ("best", "least", "random", "smeltable"):
+                    raise ValueError(f"Rotation {i}: 'until' needs an item as target (e.g. Coal, Ironsteel Bar).")
+                act["until"] = num(row["until"], f"Rotation {i}, until", 1)
+            else:
+                lo = num(row["lo"], f"Rotation {i}, minutes from", 0)
+                hi = num(row["hi"], f"Rotation {i}, minutes to", 0)
+                if hi < lo:
+                    raise ValueError(f"Rotation {i}: 'to' must be at least 'from'.")
+                if hi:
+                    act["minutes"] = lo if lo == hi else [lo, hi]
+            if not row["on"].get():
+                act["enabled"] = False
+            rotation.append(act)
+        if not rotation:
+            raise ValueError("Rotation: at least one activity.")
+        return rotation
+
+    def _flip_mode(self, row: dict) -> None:
+        row["mode"].set("for" if row["mode"].get() == "until" else "until")
+        self._render_rotation()
+
+    def _target_options(self, skill: str) -> list[str]:
+        """What the bot has seen for a skill: its cards (gathering) or its recipes in category order."""
+        try:
+            st = self.bot.__dict__ if self.bot else json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            st = {}
+        names: list[str] = []
+        names += (st.get("cards") or {}).get(skill, []) or []
+        names += (st.get("known_targets") or {}).get(skill, []) or []
+        index = (st.get("recipe_index") or {}).get("items", {})
+        by_cat = [(cat, name) for name, (sk, cat) in index.items() if sk == skill]
+        names += [name for _, name in by_cat]  # the index keeps the page's order: category by category
+        names = [n for n in dict.fromkeys(n.strip() for n in names) if len(n) >= 3 and re.match(r"[A-Z]", n)]
+        return KEYWORDS.get(skill, []) + names
+
+    @staticmethod
+    def _filter_targets(event, box: ttk.Combobox, options: list[str]) -> None:
+        """Type to narrow the list: every option that contains what was typed."""
+        if event.keysym in ("Up", "Down", "Return", "Escape", "Tab"):
+            return
+        typed = box.get().strip().lower()
+        box.configure(values=[o for o in options if typed in o.lower()] if typed else options)
+
+    # --- rotation templates
+
+    def _refresh_templates(self) -> None:
+        self.template_pick.configure(values=sorted(self.cfg.get("rotation_templates", {})))
+
+    def _save_template(self) -> None:
+        name = self.v_template.get().strip()
+        if not name:
+            messagebox.showinfo("Template", "Type a name for the template first.", parent=self.root)
+            return
+        try:
+            rotation = self._rows_to_rotation()
+        except ValueError as e:
+            messagebox.showerror("Not saved", str(e), parent=self.root)
+            return
+        templates = {**self.cfg.get("rotation_templates", {}), name: rotation}
+        self.cfg = {**self.cfg, "rotation_templates": templates, "rotation_template": name}
+        save_config(self.cfg)
+        self._refresh_templates()
+        self.saved_label.configure(text=f"Template {name} saved")
+        self.saved_note_until = time.time() + 4
+
+    def _load_template(self) -> None:
+        name = self.v_template.get().strip()
+        rotation = self.cfg.get("rotation_templates", {}).get(name)
+        if not rotation:
+            messagebox.showinfo("Template", f"No template called {name!r}.", parent=self.root)
+            return
+        self.rot_rows = [self._row_from(a) for a in rotation]
+        self._render_rotation()
+        self.cfg = {**self.cfg, "rotation_template": name}
+        self.save_settings()  # the loaded rotation takes over at once, also in a running bot
+
+    def _delete_template(self) -> None:
+        name = self.v_template.get().strip()
+        templates = dict(self.cfg.get("rotation_templates", {}))
+        if name not in templates:
+            return
+        if not messagebox.askyesno("Delete template", f"Delete the template {name!r}? The rotation itself stays.",
+                                   parent=self.root):
+            return
+        templates.pop(name)
+        self.cfg = {**self.cfg, "rotation_templates": templates,
+                    "rotation_template": "" if self.cfg.get("rotation_template") == name else self.cfg.get("rotation_template", "")}
+        save_config(self.cfg)
+        self.v_template.set("")
+        self._refresh_templates()
 
     def _render_rotation(self) -> None:
         for w in self.rot_frame.winfo_children():
@@ -1238,15 +1376,32 @@ class App:
                                  width=12, cursor="hand2")
             skill.pack(side="left")
             skill.bind("<<ComboboxSelected>>", lambda e: self._render_rotation())
-            target = ttk.Entry(f, textvariable=row["target"], width=18)
+            options = self._target_options(row["skill"].get())
+            target = ttk.Combobox(f, textvariable=row["target"], values=options, width=22, cursor="xterm")
             target.pack(side="left", padx=(6, 0))
-            if row["skill"].get() in ("Fishing", "Cooking", "Firemaking", "Thieving", "Combat"):  # these choose by their own rules
+            target.bind("<KeyRelease>", lambda e, t=target, o=options: self._filter_targets(e, t, o))
+            if row["skill"].get() in OWN_RULES:  # these choose by their own rules
                 row["target"].set("")
                 target.state(["disabled"])
-            ttk.Spinbox(f, from_=0, to=600, increment=5, textvariable=row["lo"], width=4).pack(side="left", padx=(6, 0))
-            ttk.Label(f, text="to").pack(side="left", padx=4)
-            ttk.Spinbox(f, from_=0, to=600, increment=5, textvariable=row["hi"], width=4).pack(side="left")
-            ttk.Label(f, text="min").pack(side="left", padx=(4, 8))
+            until = row["mode"].get() == "until"
+            mode = button(f, "until" if until else "for", lambda r=row: self._flip_mode(r), "Mode.TButton", width=5)
+            mode.pack(side="left", padx=(6, 0))
+            Tip(mode, "Runs until the bank holds this many of the target (click for a time)" if until
+                else "Runs for a random time between the two numbers (click to run until a count)")
+            # The amount fields sit in a box of one width, so the arrows line up in both modes.
+            amount = ttk.Frame(f, width=200, height=34)
+            amount.pack(side="left", padx=(6, 8))
+            amount.pack_propagate(False)
+            if until:
+                ttk.Spinbox(amount, from_=1, to=10_000_000, increment=100, textvariable=row["until"], width=9).pack(
+                    side="left", pady=2)
+                ttk.Label(amount, text="in the bank").pack(side="left", padx=(6, 0))
+            else:
+                ttk.Spinbox(amount, from_=0, to=600, increment=5, textvariable=row["lo"], width=4).pack(side="left", pady=2)
+                ttk.Label(amount, text="to").pack(side="left", padx=4)
+                ttk.Spinbox(amount, from_=0, to=600, increment=5, textvariable=row["hi"], width=4).pack(side="left", pady=2)
+                ttk.Label(amount, text="min").pack(side="left", padx=(4, 0))
+            set_enabled(mode, row["skill"].get() not in OWN_RULES)
             # Drawn arrows: the arrow characters come out as coloured emoji on some systems.
             up = button(f, "", lambda i=i: self._move_rotation(i, -1), "Icon.TButton",
                         image=(self._images["up"], "disabled", self._images["up_off"]))
@@ -1274,9 +1429,7 @@ class App:
             button(f, "Remove", lambda i=i: self._remove(self.rule_rows, i, self._render_rules), "Small.TButton").pack(side="left")
 
     def _add_rotation(self) -> None:
-        self.rot_rows.append({"skill": tk.StringVar(value="Mining"), "target": tk.StringVar(value="best"),
-                              "lo": tk.StringVar(value=20), "hi": tk.StringVar(value=40),
-                              "on": tk.BooleanVar(value=True), "extra": {}})
+        self.rot_rows.append(self._row_from({"skill": "Mining", "target": "best", "minutes": [20, 40]}))
         self._render_rotation()
 
     def _add_rule(self) -> None:
@@ -1304,25 +1457,7 @@ class App:
             return value
 
         try:
-            rotation = []
-            for i, row in enumerate(self.rot_rows, 1):
-                act = {**row.get("extra", {}), "skill": row["skill"].get()}
-                target = row["target"].get().strip()
-                if act["skill"] not in NO_TARGET:
-                    act["target"] = target or "best"
-                elif target and target != "best":
-                    act["target"] = target  # e.g. "level 5" for a recipe skill
-                lo = num(row["lo"], f"Rotation {i}, minutes from", 0)
-                hi = num(row["hi"], f"Rotation {i}, minutes to", 0)
-                if hi < lo:
-                    raise ValueError(f"Rotation {i}: 'to' must be at least 'from'.")
-                if hi:
-                    act["minutes"] = lo if lo == hi else [lo, hi]
-                if not row["on"].get():
-                    act["enabled"] = False
-                rotation.append(act)
-            if not rotation:
-                raise ValueError("Rotation: at least one activity.")
+            rotation = self._rows_to_rotation()
             rules = []
             for i, row in enumerate(self.rule_rows, 1):
                 bar = row["bar"].get().strip()

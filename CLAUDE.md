@@ -142,6 +142,12 @@ into bars by rule. No game files are modified.
 - Bank guard: with `bank.block_free` or fewer free slots (`Bot.bank_full`) only `SAFE_WHEN_FULL`
   skills run, card skills only on a card done before (`known_targets`, no upgrades) and Cooking
   only food already in stock. A new kind of item is lost when the bank is full.
+- "until" steps (`"until": 1000`, target = the item, or `item`): the step runs until the bank holds that
+  many (`Bot.until_reached`, counts from the item notices), and is skipped while it does; with no new
+  pieces for `until_stall_minutes` (30) it moves on. Sales keep those items up to the goal. Smithing is a
+  recipe skill now: a named target reads only its category (`recipe_location`), and the smelting errand
+  leaves a Smithing step alone. The GUI has a for/until switch per row, target boxes that suggest the
+  cards and recipes the bot has seen (type to filter), and rotation templates (`rotation_templates`).
 - Rotation steps can be switched off (`"enabled": false`, a checkbox per row in the GUI).
 - Firemaking leaves `firemaking.keep` logs of every kind: the game burns until the logs are gone,
   so the bot caps the activity time at (logs - keep) x seconds per log.

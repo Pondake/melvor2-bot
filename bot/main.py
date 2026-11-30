@@ -29,7 +29,7 @@ log = logging.getLogger("bot")
 ALWAYS_OPEN = ["Small Survey Findings"]
 
 # Skills whose page is the recipe frame (categories, recipes, Create); trained up to a goal level.
-RECIPE_SKILLS = ["Fletching", "Runecrafting", "Crafting", "Herblore"]
+RECIPE_SKILLS = ["Fletching", "Runecrafting", "Crafting", "Herblore", "Smithing"]
 SUPPORTED_SKILLS = [*GRIDS, "Fishing", "Cooking", "Firemaking", "Thieving", "Combat", *RECIPE_SKILLS]  # GRIDS: skills whose page is a grid of cards
 # With a full bank a new kind of item is lost. These only add to stacks that exist already
 # (Mining / Woodcutting on a card done before, Firemaking, Cooking a food already in stock) or
@@ -364,6 +364,19 @@ class Bot:
             slot["count"], slot["t"] = max(0, int(count)), time.time()
         if price:
             slot["price"] = price
+
+    @staticmethod
+    def until_item(act: dict) -> str:
+        """The item an "until" step counts: `item`, else its target ("Coal", "Ironsteel Bar")."""
+        return str(act.get("item") or act.get("target") or "").strip()
+
+    def until_reached(self, act: dict) -> tuple[int, int] | None:
+        """(pieces in the bank, goal) when an "until" step has its goal, else None."""
+        goal, item = act.get("until"), self.until_item(act)
+        if not goal or not item:
+            return None
+        have = self.known_count(item)
+        return (have, int(goal)) if have is not None and have >= int(goal) else None
 
     def known_count(self, name: str) -> int | None:
         """Pieces of `name` in the bank as last seen: the stock list, else the Firemaking page."""
@@ -722,6 +735,11 @@ class Bot:
             self.skip_reason = f"low priority: again in {left:.1f} h"
             self.last_reselect = time.time()
             return False
+        done = self.until_reached(act)  # "until": run until the bank holds that many
+        if done:
+            self.skip_reason = f"{done[0]:,} {self.until_item(act)} in the bank, goal {done[1]:,} reached"
+            self.last_reselect = time.time()
+            return False
         cond = act.get("only_while_stock_below")  # ["Normal Log", 300]: keep another skill supplied
         if cond:
             have = self.known_count(cond[0])
@@ -762,8 +780,8 @@ class Bot:
             ok = self.start_recipe_skill(act)
         elif skill in GRIDS:
             target = act.get("target", "best")
-            saving = (self.goal_target(skill, target) if skill in ("Woodcutting", "Mining") and not act.get("only")
-                      else None)
+            saving = (self.goal_target(skill, target)
+                      if skill in ("Woodcutting", "Mining") and not act.get("only") and not act.get("until") else None)
             if saving and not act.get("only_while_stock_below"):
                 log.info("%s: %s for %s", skill, saving, ", ".join(self.goal_needs) or "the seeds of a tree plot")
                 target = saving
@@ -864,6 +882,9 @@ class Bot:
         """Start the clock for the current activity with a fresh (random) duration."""
         lo, hi = minutes_range(self.current)
         self.duration = 0.0
+        self.until_progress = (None, time.time())  # (last count, when it last went up)
+        if self.current.get("until"):
+            hi = 0  # runs until the bank holds the goal; the tick checks the count
         if hi > 0 and len(self.rotation) > 1:
             factor, level = self.level_factor(self.current["skill"])
             # The floor keeps a high skill from getting a token minute; a step set shorter than the
@@ -1115,7 +1136,13 @@ class Bot:
             log.info("%s: already making %s", skill, st.detail or "something")
             self.target_name = st.detail
             return True
-        recipes = self.g.survey_recipes(skill, act.get("categories"))
+        wanted = str(act.get("target", ""))
+        categories = act.get("categories")
+        if wanted and not categories and not re.match(r"level\s*\d", wanted, re.I):
+            loc = self.recipe_location(wanted, refresh_ok=False)
+            if loc and loc[0] == skill:
+                categories = [loc[1]]  # Smithing has 15 categories: read only the one that makes it
+        recipes = self.g.survey_recipes(skill, categories)
         if recipes:  # what each recipe's first ingredient stands at, for Mining (Rune Essence)
             self.recipe_raw[skill] = [(r.category, r.name, r.raw) for r in recipes]
             self.save_state()
@@ -1151,7 +1178,7 @@ class Bot:
                 order += close + [r for r in ranked if r not in close]
         wanted = str(act.get("target", ""))
         order.sort(key=lambda r: similar(r.name, wanted) < 0.8)  # a named recipe goes first
-        if act.get("only") and wanted:  # a supply step: that recipe or nothing
+        if (act.get("only") or act.get("until")) and wanted:  # a supply or until step: that recipe or nothing
             order = [r for r in order if similar(r.name, wanted) >= 0.8]
         # A recipe that did not start lacks an ingredient the bot cannot see (only the first is
         # read): leave it alone for two hours instead of trying it every round.
@@ -2371,6 +2398,8 @@ class Bot:
             cond = act.get("only_while_stock_below")
             if cond:
                 goals[cond[0]] = max(goals.get(cond[0], 0), int(cond[1]))
+            if act.get("until") and self.until_item(act):
+                goals[self.until_item(act)] = max(goals.get(self.until_item(act), 0), int(act["until"]))
         for name, goal in self.cfg.get("goals", {}).items():  # saving for a Shop item: never sell its materials
             if name not in self.goals_done:
                 for mat in goal.get("materials", []):
@@ -2689,6 +2718,19 @@ class Bot:
         # order a restart spent one or two minutes on errands while the turn was already over,
         # and the window showed the next step while the game still did the last one.
         self.task = ""
+        if self.current.get("until") and len(self.rotation) > 1:
+            done = self.until_reached(self.current)
+            if done:
+                self.next_activity(f"{done[0]:,} {self.until_item(self.current)}, goal {done[1]:,} reached")
+                return
+            have = self.known_count(self.until_item(self.current))
+            last, since = getattr(self, "until_progress", (None, now))
+            if have is not None and (last is None or have > last):
+                self.until_progress = (have, now)
+            elif now - since >= self.cfg.get("until_stall_minutes", 30) * 60:
+                # Nothing came in for half an hour (no input left, or the count is not seen): go on.
+                self.next_activity(f"no more {self.until_item(self.current)} for {self.cfg.get('until_stall_minutes', 30)} min")
+                return
         if self.duration and now - self.started_at >= self.duration:
             self.task = "switching to the next activity"
             self.next_activity(f"{self.duration / 60:.0f} min done")
@@ -2725,7 +2767,7 @@ class Bot:
         # a strong monster needs. Those checks wait until the fight is over.
         fighting = self.current["skill"] == "Combat" and st.skill == "Combat"
         smelt_every = self.cfg.get("smelting", {}).get("check_minutes", 10) * 60
-        if not fighting and now - self.last_smelt_check >= smelt_every:
+        if not fighting and self.current["skill"] != "Smithing" and now - self.last_smelt_check >= smelt_every:
             self.last_smelt_check = now
             self.task = "checking the ores for smelting"
             if self.check_smelting():
