@@ -2020,9 +2020,18 @@ class Bot:
             if name in self.goals_done:
                 continue
             card = self.g.shop_item(goal.get("category", "Farming"), name)
+            misses = self.__dict__.setdefault("goal_misses", {})
             if not card:
                 log.info("goals: no card for %s in %s", name, goal.get("category"))
+                # The user may buy it themselves (The Grain Mill was): a card that stays away for three
+                # looks in a row ends the saving, so its materials are no longer kept from sale.
+                misses[name] = misses.get(name, 0) + 1
+                if misses[name] >= 3 and not self.g.dry_run:
+                    self.goals_done[name] = time.time()
+                    self.event("game", f"{name} is no longer in the Shop (bought?): stopped saving for it")
+                    self.save_state()
                 continue
+            misses.pop(name, None)
             mats = goal.get("materials", [])
             costs = card["costs"][-len(mats):] if mats else card["costs"]
             short = {m: need - (have or 0) for m, (have, need) in zip(mats, costs) if need and (have or 0) < need}

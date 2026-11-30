@@ -706,6 +706,8 @@ into bars by rule. No game files are modified.
   `quests.fight_minutes` (4), runs, and restores the loadout. `start_fight` now always clicks its tab
   first: the popup reopens on the last tab, and after Quests "Corrupted Farmlands" was not in the list.
   With the Ranged loadout the melee stance logic is skipped.
+- A goal whose Shop card is not found three looks in a row counts as done (the user bought The Grain
+  Mill by hand): saving stops and its materials may be sold again.
 - Goals (`goals` in config, e.g. "The Grain Mill": Farming, materials Oak Log, Stone, Molten Glass in
   the card's chip order): `Bot.check_goals` (every `goals_minutes`, 30) reads the card's chips via
   `shop_item`; what is short becomes `goal_needs`, which turns the Woodcutting target into "<Log>
