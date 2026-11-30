@@ -3333,7 +3333,9 @@ class Game:
         # (the notices of what came out were still on screen): give it a few seconds. A click can
         # also be lost (the Cooking page stayed up once, nothing in the way): then click again.
         for attempt in range(5):
-            if find(self.read_union(0.05, 0.03, 0.40, 0.13), "Bank Space", 0.8):
+            head = self.read_union(0.05, 0.03, 0.55, 0.13)
+            # In a narrower window the sidebar covers "Bank Space" ("k Space"): its neighbours count too.
+            if any(find(head, word, 0.8) for word in ("Bank Space", "Bank Value", "Sort Items", "Tab Value")):
                 return True
             if self.confirm_item_opened() is None and self.dismiss_popup() is None:
                 if attempt in (1, 3) and not self.on_page("Bank"):

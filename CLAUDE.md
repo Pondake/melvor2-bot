@@ -326,6 +326,8 @@ into bars by rule. No game files are modified.
   pixels divided by 0.866. Measuring in frame pixels and passing them to `px()` lands 13% short:
   the compost Select was missed that way.
 - Recipe counts can read "2K / 2": `_count_below` parses K and M with `parse_amount`.
+- The Bank page counts as open on "Bank Space", "Bank Value" or "Tab Value": in a narrower game window
+  (1956 px) the sidebar covers "Bank Space" (read "k Space") and every bank errand failed.
 - `_open_bank` clicks Bank again when the page did not come up (a lost click left Cooking open
   and the Combat food was never equipped).
 - Firemaking stops at the reserve by looking (`Bot.tend_fire`, every 2 min while burning: the
