@@ -30,19 +30,57 @@ from .window import GameWindow
 
 log = logging.getLogger("bot")
 
-BG, SURFACE, BORDER = "#f4f4f1", "#ffffff", "#d3d3cc"
-TEXT, MUTED = "#1d2125", "#61666e"
-GREEN, GREEN_HOVER, GREEN_PRESS = "#1e874b", "#197a43", "#146437"
-AMBER, RED, GREY, FOCUS = "#c88a00", "#bf3a2b", "#9a9fa6", "#2f6fde"
-HOVER, PRESS = "#ecece6", "#e0e0d8"
-GREEN_SOFT = "#e6f2ea"  # a toggle that is on
+# Colours come from a theme; every colour in this window is one of these tokens. "game" takes the
+# game's own palette (measured from its frames: charcoal panels, black section bars, the dark green
+# of a selected card, the blue of its progress bars, the gold of a selected category); "light" is
+# the original white window.
+THEMES = {
+    "game": {
+        "BG": "#17191a", "SURFACE": "#1e2122", "BORDER": "#353b3e", "TEXT": "#eef0f1", "MUTED": "#9aa1a6",
+        "GREEN": "#1d6b21", "GREEN_HOVER": "#237a28", "GREEN_PRESS": "#144217",
+        "AMBER": "#d4a017", "RED": "#e2584b", "GREY": "#7d8387", "FOCUS": "#3a8ee0",
+        "HOVER": "#272b2d", "PRESS": "#2f3437", "GREEN_SOFT": "#144217", "WARN_TEXT": "#e3b341",
+        "TRACK": "#2b3033", "BAR": "#2f8ad6", "TAB_LINE": "#c2a71a", "EDGE_HOVER": "#4a5256",
+        "EDGE_DISABLED": "#2a2e30", "ON_GREEN": "#ffffff", "GREEN_DISABLED": "#21342a",
+        "GREEN_DISABLED_TEXT": "#7f9486", "DANGER_HOVER": "#3a2423", "DANGER_PRESS": "#4a2927",
+        "SOFT_HOVER": "#1b5420", "SOFT_PRESS": "#226428", "ICON_OFF": "#4b5155", "BOX_EDGE": "#5b6266",
+        "BOX_OFF_EDGE": "#33393c", "POLE": "#6f777b", "POLE_ON": "#7fc488", "LOG_WARN": "#e3b341",
+        "FIELD": "#141617", "SELECT": "#144217", "GOOD_TEXT": "#5cc062", "DARK_TITLE": True,
+    },
+    "light": {
+        "BG": "#f4f4f1", "SURFACE": "#ffffff", "BORDER": "#d3d3cc", "TEXT": "#1d2125", "MUTED": "#61666e",
+        "GREEN": "#1e874b", "GREEN_HOVER": "#197a43", "GREEN_PRESS": "#146437",
+        "AMBER": "#c88a00", "RED": "#bf3a2b", "GREY": "#9a9fa6", "FOCUS": "#2f6fde",
+        "HOVER": "#ecece6", "PRESS": "#e0e0d8", "GREEN_SOFT": "#e6f2ea", "WARN_TEXT": "#8a5a00",
+        "TRACK": "#e6e6df", "BAR": "#1e874b", "TAB_LINE": "#1e874b", "EDGE_HOVER": "#b9b9b1",
+        "EDGE_DISABLED": "#e2e2dc", "ON_GREEN": "#ffffff", "GREEN_DISABLED": "#b9d3c3",
+        "GREEN_DISABLED_TEXT": "#f4f4f1", "DANGER_HOVER": "#fbeae7", "DANGER_PRESS": "#f6dcd8",
+        "SOFT_HOVER": "#dbece1", "SOFT_PRESS": "#cfe5d7", "ICON_OFF": "#c4c6c1", "BOX_EDGE": "#a9aca6",
+        "BOX_OFF_EDGE": "#d9d9d3", "POLE": "#b9b9b1", "POLE_ON": "#9fd0b1", "LOG_WARN": "#9a6700",
+        "FIELD": "#ffffff", "SELECT": "#cfe5d7", "GOOD_TEXT": "#1e874b", "DARK_TITLE": False,
+    },
+}
+THEME_NAMES = {"game": "Game (dark, the game's colours)", "light": "Light"}
+
+
+def apply_theme(name: str) -> None:
+    """Set the colour tokens (module globals) before the window is built."""
+    globals().update(THEMES.get(name, THEMES["game"]))
+    STATES.update({
+        "stopped": (GREY, "Stopped"), "starting": (GREEN, "Starting…"), "running": (GREEN, "Running"),
+        "paused": (AMBER, "Paused"), "yielding": (AMBER, "You are playing"),
+        "waiting": (RED, "Waiting for the game"), "error": (RED, "Error"),
+        "stopping": (GREY, "Stopping after this step…"),
+    })
+
+
+globals().update(THEMES["game"])
 FONT = ("Segoe UI", 10)
 FONT_SMALL = ("Segoe UI", 9)
 FONT_BOLD = ("Segoe UI Semibold", 10)
 FONT_TITLE = ("Segoe UI Semibold", 16)
 FONT_SECTION = ("Segoe UI Semibold", 11)
 FONT_NOW = ("Segoe UI Semibold", 17)
-WARN_TEXT = "#8a5a00"  # amber dark enough to read as text on white
 
 STATES = {  # state -> (light colour, label)
     "stopped": (GREY, "Stopped"),
@@ -246,8 +284,8 @@ class App:
         s.configure("Panel.TFrame", background=SURFACE)
         s.configure("Now.TLabel", background=SURFACE, font=FONT_NOW)
         s.configure("TSeparator", background=BORDER)
-        s.configure("Now.Horizontal.TProgressbar", troughcolor="#e6e6df", background=GREEN, bordercolor="#e6e6df",
-                    lightcolor=GREEN, darkcolor=GREEN, thickness=10)
+        s.configure("Now.Horizontal.TProgressbar", troughcolor=TRACK, background=BAR, bordercolor=TRACK,
+                    lightcolor=BAR, darkcolor=BAR, thickness=10)
 
         # Buttons: always a visible border or fill (no ghost buttons), hover + focus ring.
         s.configure("TButton", padding=(14, 8), background=SURFACE, bordercolor=BORDER,
@@ -257,32 +295,32 @@ class App:
               lightcolor=[("disabled", BG), ("pressed", PRESS), ("active", HOVER)],
               darkcolor=[("disabled", BG), ("pressed", PRESS), ("active", HOVER)],
               foreground=[("disabled", GREY)],
-              bordercolor=[("disabled", "#e2e2dc"), ("focus", FOCUS), ("active", "#b9b9b1")])
+              bordercolor=[("disabled", EDGE_DISABLED), ("focus", FOCUS), ("active", EDGE_HOVER)])
         s.configure("Big.TButton", padding=(18, 11), font=FONT_BOLD)
         s.configure("Primary.TButton", padding=(18, 11), font=FONT_BOLD, background=GREEN,
-                    foreground="#ffffff", bordercolor=GREEN, lightcolor=GREEN, darkcolor=GREEN)
+                    foreground=ON_GREEN, bordercolor=GREEN, lightcolor=GREEN, darkcolor=GREEN)
         s.map("Primary.TButton",
-              background=[("disabled", "#b9d3c3"), ("pressed", GREEN_PRESS), ("active", GREEN_HOVER)],
-              lightcolor=[("disabled", "#b9d3c3"), ("pressed", GREEN_PRESS), ("active", GREEN_HOVER)],
-              darkcolor=[("disabled", "#b9d3c3"), ("pressed", GREEN_PRESS), ("active", GREEN_HOVER)],
-              foreground=[("disabled", "#f4f4f1")],
-              bordercolor=[("disabled", "#b9d3c3"), ("focus", FOCUS)])
+              background=[("disabled", GREEN_DISABLED), ("pressed", GREEN_PRESS), ("active", GREEN_HOVER)],
+              lightcolor=[("disabled", GREEN_DISABLED), ("pressed", GREEN_PRESS), ("active", GREEN_HOVER)],
+              darkcolor=[("disabled", GREEN_DISABLED), ("pressed", GREEN_PRESS), ("active", GREEN_HOVER)],
+              foreground=[("disabled", GREEN_DISABLED_TEXT)],
+              bordercolor=[("disabled", GREEN_DISABLED), ("focus", FOCUS)])
         s.configure("Danger.TButton", padding=(18, 11), font=FONT_BOLD, foreground=RED, bordercolor=RED)
         s.map("Danger.TButton",
-              background=[("disabled", BG), ("pressed", "#f6dcd8"), ("active", "#fbeae7")],
-              lightcolor=[("disabled", BG), ("pressed", "#f6dcd8"), ("active", "#fbeae7")],
-              darkcolor=[("disabled", BG), ("pressed", "#f6dcd8"), ("active", "#fbeae7")],
+              background=[("disabled", BG), ("pressed", DANGER_PRESS), ("active", DANGER_HOVER)],
+              lightcolor=[("disabled", BG), ("pressed", DANGER_PRESS), ("active", DANGER_HOVER)],
+              darkcolor=[("disabled", BG), ("pressed", DANGER_PRESS), ("active", DANGER_HOVER)],
               foreground=[("disabled", GREY)],
-              bordercolor=[("disabled", "#e2e2dc"), ("focus", FOCUS)])
+              bordercolor=[("disabled", EDGE_DISABLED), ("focus", FOCUS)])
         s.configure("Small.TButton", padding=(10, 5))
         s.configure("Icon.TButton", padding=(9, 8))
         s.configure("Rail.TButton", padding=(7, 7))
         s.configure("RailOn.TButton", padding=(7, 7), background=GREEN_SOFT, bordercolor=GREEN,
                     lightcolor=GREEN_SOFT, darkcolor=GREEN_SOFT)
         s.map("RailOn.TButton",
-              background=[("pressed", "#cfe5d7"), ("active", "#dbece1")],
-              lightcolor=[("pressed", "#cfe5d7"), ("active", "#dbece1")],
-              darkcolor=[("pressed", "#cfe5d7"), ("active", "#dbece1")],
+              background=[("pressed", SOFT_PRESS), ("active", SOFT_HOVER)],
+              lightcolor=[("pressed", SOFT_PRESS), ("active", SOFT_HOVER)],
+              darkcolor=[("pressed", SOFT_PRESS), ("active", SOFT_HOVER)],
               bordercolor=[("focus", FOCUS)])
 
         self._images = self._draw_images()  # kept on self: Tk drops an image nobody refers to
@@ -310,14 +348,38 @@ class App:
         s.configure("TNotebook.Tab", padding=(13, 9, 13, 10), background=BG, foreground=MUTED, focuscolor=FOCUS,
                     font=FONT_BOLD)
         s.map("TNotebook.Tab", foreground=[("selected", TEXT), ("active", TEXT)], expand=[("selected", (0, 0, 0, 0))])
-        s.configure("TCombobox", padding=4, arrowsize=14)
-        s.map("TCombobox", fieldbackground=[("readonly", SURFACE)], background=[("active", HOVER)],
-              bordercolor=[("focus", FOCUS), ("active", "#b9b9b1")])
-        s.configure("TSpinbox", padding=4, arrowsize=12)
-        s.map("TSpinbox", bordercolor=[("focus", FOCUS)], background=[("active", HOVER)])
-        s.configure("TEntry", padding=4)
-        s.map("TEntry", bordercolor=[("focus", FOCUS)])
-        s.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, rowheight=28, borderwidth=0)
+        # The settings tabs sit inside a page: a little less air per tab, or the row got squeezed
+        # and the last letter of each label was cut ("Genera").
+        s.layout("Sub.TNotebook.Tab", s.layout("TNotebook.Tab"))
+        s.configure("Sub.TNotebook", background=BG, borderwidth=0, tabmargins=(0, 0, 0, 0))
+        s.configure("Sub.TNotebook.Tab", padding=(10, 8, 10, 9), background=BG, foreground=MUTED,
+                    focuscolor=FOCUS, font=FONT_BOLD)
+        s.map("Sub.TNotebook.Tab", foreground=[("selected", TEXT), ("active", TEXT)],
+              expand=[("selected", (0, 0, 0, 0))])
+        field = dict(fieldbackground=FIELD, foreground=TEXT, insertcolor=TEXT, arrowcolor=TEXT,
+                     selectbackground=SELECT, selectforeground=TEXT, background=SURFACE)
+        s.configure("TCombobox", padding=4, arrowsize=14, **field)
+        s.map("TCombobox", fieldbackground=[("readonly", FIELD), ("disabled", BG)], background=[("active", HOVER)],
+              foreground=[("disabled", GREY), ("readonly", TEXT)],
+              bordercolor=[("focus", FOCUS), ("active", EDGE_HOVER)])
+        s.configure("TSpinbox", padding=4, arrowsize=12, **field)
+        s.map("TSpinbox", bordercolor=[("focus", FOCUS)], background=[("active", HOVER)],
+              fieldbackground=[("disabled", BG)], foreground=[("disabled", GREY)])
+        s.configure("TEntry", padding=4, **{k: v for k, v in field.items() if k != "arrowcolor"})
+        s.map("TEntry", bordercolor=[("focus", FOCUS)], fieldbackground=[("disabled", BG)],
+              foreground=[("disabled", GREY)])
+        for orient in ("Vertical", "Horizontal"):
+            s.configure(f"{orient}.TScrollbar", background=SURFACE, troughcolor=BG, bordercolor=BORDER,
+                        arrowcolor=MUTED, lightcolor=SURFACE, darkcolor=SURFACE)
+            s.map(f"{orient}.TScrollbar", background=[("active", HOVER), ("pressed", PRESS)])
+        # The Combobox list is a plain Tk listbox: colour it through the option database.
+        self.root.option_add("*TCombobox*Listbox.background", SURFACE)
+        self.root.option_add("*TCombobox*Listbox.foreground", TEXT)
+        self.root.option_add("*TCombobox*Listbox.selectBackground", SELECT)
+        self.root.option_add("*TCombobox*Listbox.selectForeground", TEXT)
+        s.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, foreground=TEXT, rowheight=28,
+                    borderwidth=0)
+        s.map("Treeview", background=[("selected", SELECT)], foreground=[("selected", TEXT)])
         s.configure("Treeview.Heading", font=FONT_BOLD, background=SURFACE, foreground=MUTED, relief="flat",
                     padding=(6, 6))
         s.map("Treeview.Heading", background=[("active", SURFACE)])
@@ -368,25 +430,33 @@ class App:
             d.arc((3 * k, 2 * k, 19 * k, 18 * k), start=180, end=360, fill=colour, width=band)
             d.rectangle((3 * k, 10 * k, 3 * k + band, 15 * k), fill=colour)
             d.rectangle((19 * k - band, 10 * k, 19 * k, 15 * k), fill=colour)
-            pole = "#b9b9b1" if colour == TEXT else "#9fd0b1"
+            pole = POLE if colour == TEXT else POLE_ON
             d.rectangle((3 * k, 15.5 * k, 3 * k + band, 20 * k), fill=pole)
             d.rectangle((19 * k - band, 15.5 * k, 19 * k, 20 * k), fill=pole)
             return ImageTk.PhotoImage(im.resize((n, n), Image.LANCZOS))
 
         return {
             "fold": panel(False), "unfold": panel(True), "magnet": magnet(TEXT), "magnet_on": magnet(GREEN),
-            "up": arrow(True, TEXT), "up_off": arrow(True, "#c4c6c1"),
-            "down": arrow(False, TEXT), "down_off": arrow(False, "#c4c6c1"),
-            "box": box(SURFACE, "#a9aca6", None), "box_hover": box(SURFACE, GREEN, None),
-            "box_on": box(GREEN, GREEN, "#ffffff"), "box_off": box(BG, "#d9d9d3", None),
-            "box_on_off": box("#b9d3c3", "#b9d3c3", "#ffffff"),
-            "tab": tab(BG, BORDER, 1), "tab_hover": tab(HOVER, "#b9b9b1", 1), "tab_on": tab(BG, GREEN, 3),
+            "up": arrow(True, TEXT), "up_off": arrow(True, ICON_OFF),
+            "down": arrow(False, TEXT), "down_off": arrow(False, ICON_OFF),
+            "box": box(SURFACE, BOX_EDGE, None), "box_hover": box(SURFACE, GREEN, None),
+            "box_on": box(GREEN, GREEN, ON_GREEN), "box_off": box(BG, BOX_OFF_EDGE, None),
+            "box_on_off": box(GREEN_DISABLED, GREEN_DISABLED, ON_GREEN),
+            "tab": tab(BG, BORDER, 1), "tab_hover": tab(HOVER, EDGE_HOVER, 1), "tab_on": tab(BG, TAB_LINE, 3),
         }
 
     def _icon(self) -> None:
         """Own window and taskbar icon instead of the Tk feather / Python logo."""
         self._icon_image = ImageTk.PhotoImage(autostart.icon_image(64))
         self.root.iconphoto(True, self._icon_image)
+        if DARK_TITLE:  # a dark title bar to go with the dark window (Windows 10 20H1 and later)
+            try:
+                self.root.update_idletasks()
+                on = ctypes.c_int(1)
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(int(self.root.wm_frame(), 16), 20, ctypes.byref(on),
+                                                           ctypes.sizeof(on))
+            except (OSError, ValueError, tk.TclError):
+                pass
 
     # --- layout ----------------------------------------------------------------------
 
@@ -684,11 +754,12 @@ class App:
         self.recent_box = ttk.Frame(parent, style="Card.TFrame", padding=1)
         self.recent = tk.Text(self.recent_box, wrap="word", font=FONT_SMALL, relief="flat", borderwidth=0,
                               highlightthickness=0, background=SURFACE, foreground=TEXT, state="disabled",
+                              selectbackground=SELECT, selectforeground=TEXT, insertbackground=TEXT,
                               cursor="arrow", padx=14, pady=10, spacing1=2, spacing3=2, tabs=(46,))
         self.recent.tag_configure("row", lmargin2=46)
         self.recent.tag_configure("time", foreground=MUTED)
         self.recent.tag_configure("head", font=FONT_BOLD, foreground=MUTED, spacing3=6)
-        self.recent.tag_configure("good", foreground=GREEN)
+        self.recent.tag_configure("good", foreground=GOOD_TEXT)
         self.recent.tag_configure("warn", foreground=WARN_TEXT)
         self.recent.tag_configure("quiet", foreground=MUTED)
         self.recent.pack(fill="both", expand=True)
@@ -752,11 +823,12 @@ class App:
         # kind of a line carries colour.
         self.journal = tk.Text(box, wrap="word", font=FONT, relief="flat", borderwidth=0, highlightthickness=0,
                                background=SURFACE, foreground=TEXT, state="disabled", cursor="arrow",
+                               selectbackground=SELECT, selectforeground=TEXT, insertbackground=TEXT,
                                padx=16, pady=10, spacing1=4, spacing3=4, tabs=(62, 176))
         self.journal.tag_configure("row", lmargin2=176)
         self.journal.tag_configure("time", foreground=MUTED)
         self.journal.tag_configure("kind", font=FONT_BOLD)
-        self.journal.tag_configure("good", foreground=GREEN)
+        self.journal.tag_configure("good", foreground=GOOD_TEXT)
         self.journal.tag_configure("warn", foreground=WARN_TEXT)
         self.journal.tag_configure("quiet", foreground=MUTED)
         self.journal.tag_configure("day", font=FONT_BOLD, foreground=MUTED, spacing1=12, spacing3=6)
@@ -814,7 +886,7 @@ class App:
         for col, text, width in (("bar", "Bar", 170), ("ore", "Ore in bank", 120), ("rule", "Smelt from", 120)):
             self.ore_tree.heading(col, text=text, anchor="w")
             self.ore_tree.column(col, width=width, anchor="w")
-        self.ore_tree.tag_configure("ready", foreground=GREEN)
+        self.ore_tree.tag_configure("ready", foreground=GOOD_TEXT)
         self.ore_tree.pack(fill="both", expand=True)
 
     def _build_shop(self) -> None:
@@ -829,7 +901,7 @@ class App:
         for col, text, width in (("cat", "Category", 110), ("name", "Upgrade", 190), ("need", "Still missing (estimate)", 330)):
             self.shop_tree.heading(col, text=text, anchor="w")
             self.shop_tree.column(col, width=width, anchor="w")
-        self.shop_tree.tag_configure("ready", foreground=GREEN)
+        self.shop_tree.tag_configure("ready", foreground=GOOD_TEXT)
         bar = ttk.Scrollbar(box, orient="vertical", command=self.shop_tree.yview, cursor="hand2")
         self.shop_tree.configure(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
@@ -845,7 +917,7 @@ class App:
         self.saved_label = ttk.Label(foot, text="", style="Muted.TLabel")
         self.saved_label.pack(side="left", padx=(12, 0))
         # One sub-tab per subject, so a page fits without scrolling on a normal window.
-        self.set_tabs = ttk.Notebook(outer)
+        self.set_tabs = ttk.Notebook(outer, style="Sub.TNotebook")
         self.set_tabs.pack(fill="both", expand=True)
         self._hand_on_tabs(self.set_tabs)
         # Wheel scrolls the page; it must not silently change spinbox/combobox values.
@@ -933,6 +1005,14 @@ class App:
                       "your character when there is only one.")
         self.v_self_update = tk.BooleanVar(value=True)
         check(gen, 17, "Update automatically from GitHub releases", self.v_self_update)
+        ttk.Label(gen, text="Colours", style="Card.TLabel").grid(row=20, column=0, sticky="w", pady=(10, 3), padx=(0, 12))
+        self.v_theme = tk.StringVar(value=THEME_NAMES.get(self.cfg.get("gui", {}).get("theme", "game"), THEME_NAMES["game"]))
+        theme_pick = ttk.Combobox(gen, textvariable=self.v_theme, values=list(THEME_NAMES.values()), state="readonly",
+                                  width=30, cursor="hand2")
+        theme_pick.grid(row=20, column=1, sticky="w", pady=(10, 3))
+        theme_pick.bind("<<ComboboxSelected>>", lambda e: self._pick_theme())
+        self.theme_note = ttk.Label(gen, text="", style="CardNote.TLabel", wraplength=660, justify="left")
+        self.theme_note.grid(row=21, column=0, columnspan=2, sticky="w", pady=(0, 6), padx=(24, 0))
         self.update_note = ttk.Label(gen, text="", style="CardNote.TLabel", wraplength=660, justify="left")
         self.update_note.grid(row=18, column=0, columnspan=2, sticky="w", pady=(0, 6), padx=(24, 0))
         self.btn_update = button(gen, "Check for updates", self.update_button, "Small.TButton")
@@ -1062,10 +1142,15 @@ class App:
     def _build_log(self) -> None:
         tab = ttk.Frame(self.tabs, padding=PAGE_PAD)
         self.tabs.add(tab, text="Technical log")
-        self.log_text = ScrolledText(tab, height=10, wrap="word", font=("Consolas", 9), relief="solid",
-                                     borderwidth=1, background=SURFACE, foreground=TEXT, state="disabled")
+        self.log_text = ScrolledText(tab, height=10, wrap="word", font=("Consolas", 9), relief="flat",
+                                     borderwidth=0, highlightthickness=1, highlightbackground=BORDER,
+                                     highlightcolor=BORDER, background=SURFACE, foreground=TEXT,
+                                     selectbackground=SELECT, selectforeground=TEXT, insertbackground=TEXT,
+                                     state="disabled", padx=10, pady=8)
+        self.log_text.vbar.configure(background=SURFACE, troughcolor=BG, activebackground=HOVER,
+                                     highlightthickness=0, borderwidth=0)
         self.log_text.pack(fill="both", expand=True)
-        self.log_text.tag_configure("warn", foreground="#9a6700")
+        self.log_text.tag_configure("warn", foreground=LOG_WARN)
         self.log_text.tag_configure("err", foreground=RED)
         foot = ttk.Frame(tab)
         foot.pack(fill="x", pady=(8, 0))
@@ -1331,6 +1416,16 @@ class App:
             self.updated_from = ""
         self.thread = threading.Thread(target=self._run_bot, args=(self.bot,), daemon=True)
         self.thread.start()
+
+    def _pick_theme(self) -> None:
+        """Keep the chosen colours; the window is built with them at its next start."""
+        name = next((k for k, v in THEME_NAMES.items() if v == self.v_theme.get()), "game")
+        self.cfg = {**self.cfg, "gui": {**self.cfg.get("gui", {}), "theme": name}}
+        try:
+            save_config(self.cfg)
+        except OSError as e:
+            log.warning("could not save the colours: %s", e)
+        self.theme_note.configure(text="Saved. The window uses these colours from its next start.")
 
     def update_button(self) -> None:
         """Install the downloaded version now, or look for one now."""
@@ -1660,6 +1755,10 @@ def main() -> None:
             return
         install.register_version()
         update.cleanup()
+    try:
+        apply_theme(load_config().get("gui", {}).get("theme", "game"))
+    except Exception:  # noqa: BLE001 - a bad config never keeps the window from opening
+        apply_theme("game")
     root = tk.Tk()
     app = App(root)
     if "--updated-from" in argv:

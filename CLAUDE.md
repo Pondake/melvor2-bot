@@ -43,7 +43,10 @@ into bars by rule. No game files are modified.
 - `bot/game.py`: game actions built on OCR text: status bar, page navigation, card grids,
   fishing, smelting.
 - `bot/main.py`: `Bot` loop (rotation, rules), `Controls`, `Hotkeys`, CLI.
-- `bot/gui.py`: tkinter control window. Everything is English, the window texts too. Two columns:
+- `bot/gui.py`: tkinter control window. Colours are tokens from `THEMES` ("game": the game's own palette,
+  the default, with a dark title bar; "light": the original white). `apply_theme` runs in `main()` before
+  the window is built, so a change in Settings > General applies at the next start. No colour literals
+  outside `THEMES`. Everything is English, the window texts too. Two columns:
   controls and the status box left, a notebook right (journal, shop, ores, settings in sub-tabs,
   technical log). Checkboxes, tabs and the order arrows are drawn with PIL in `_draw_images`
   (the clam defaults looked dated, arrow characters came out as coloured emoji). Minimum size
