@@ -739,6 +739,10 @@ into bars by rule. No game files are modified.
   Ranged set (where it loses the ranged bonuses). `check_armour` selects Melee for the metal sets, then
   Ranged for leather (`_check_ranged_armour`: Crafting > Leather Armour, tiers from the recipe index,
   Beastcrafting indexed too), and puts the user's loadout back. Ranged weapons are not handled yet.
+- Upgraded gear ("Mithril Boots (u)", made in the bank's Upgrade Item block: 5,000 GP, one piece and
+  some bars): per tier the armour check wears the (u) piece first. When the normal piece is worn it
+  smiths a spare (the worn one is not in the bank), upgrades it (`upgrade_gear`, `armour.upgrade`) and
+  puts the (u) on; a failed try rests a day. `same_gear` keeps "X" and "X (u)" apart (they score 0.93).
 - Gear ahead (`armour.ahead_levels`, 3): within 3 levels of the next tier's requirement the armour check
   smiths that tier's pieces (and the weapon) so they wait in the bank; the check also runs when level + 3
   reaches a new tier. Better pieces are never sold as old armour.

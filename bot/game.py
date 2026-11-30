@@ -65,6 +65,17 @@ def same_item(a: str, b: str, cut: float = 0.85) -> bool:
     return len(wa) < 2 or len(wb) < 2 or similar(wa[0], wb[0]) >= 0.75
 
 
+def upgraded(name: str) -> bool:
+    """Is this the upgraded version of an item ("Mithril Boots (u)")? OCR can drop the closing bracket."""
+    return bool(re.search(r"\(\s*u\s*\)?\s*$", name.strip(), re.I))
+
+
+def same_gear(a: str, b: str, cut: float = 0.85) -> bool:
+    """Same piece of gear, and both upgraded or both not: "Mithril Boots" and "Mithril Boots (u)" score
+    0.93 as text, and the bot would put the normal pair on over the upgraded one."""
+    return upgraded(a) == upgraded(b) and similar(a, b) >= cut
+
+
 def split_merged_skill(word: str) -> list[str] | None:
     """OCR can merge the status bar into one word: "SmithinglCIronBar" (skill, separator, icon,
     detail). Split it into ["Smithing", "Iron", "Bar"]; None when the word is not such a merge."""
@@ -3482,7 +3493,7 @@ class Game:
                 # The title line also holds the price ("Sardine [coin] 22") and can start with the
                 # icon read as letters ("o Trout 66"): compare the bare name.
                 titles = [self.item_title(ln.text) for ln in panel if ln.cy < self.px(200) and ln.h >= self.px(15)]
-                if any(similar(t, name) >= 0.9 for t in titles):
+                if any(same_gear(t, name, 0.9) for t in titles):
                     return panel
                 self.bank_seen.append(" / ".join(t for t in titles if t)[:60] or "?")
         return None
@@ -3530,7 +3541,7 @@ class Game:
             near = [ln] + [o for o in panel if 0 < o.cy - ln.cy < self.px(45) and abs(o.x - ln.x) < self.px(120)]
             for o in near:
                 text = re.sub(r"\s*\(\d+\)\s*$", "", re.sub(r"^.*Will Replace\W*", "", o.text)).strip()
-                if text and similar(text, name) >= 0.85:
+                if text and same_gear(text, name):
                     return True
         return False
 

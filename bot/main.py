@@ -1877,12 +1877,26 @@ class Bot:
                 name = f"{tier} {piece}"
                 if not self.g._open_bank():
                     return
+                # The upgraded piece of a tier ("Mithril Boots (u)", made in the bank's Upgrade Item
+                # block) beats the normal one: wear it when there is one.
+                up = self.g.gear_panel(f"{name} (u)")
+                self.g._clear_bank_search()
+                if up and not (up["need"] and up["need"][1] > level):
+                    if up["worn"]:
+                        worn_tier = tier
+                        break
+                    if up["stack"] and up["can_equip"] and self.g.equip_gear(f"{name} (u)"):
+                        worn_tier = tier
+                        changed.append(f"put on {name} (u)")
+                        break
                 info = self.g.gear_panel(name)
                 self.g._clear_bank_search()
                 if info and info["need"] and info["need"][1] > level:
                     continue  # the guess was too low: this tier needs more
                 if info and info["worn"]:
                     worn_tier = tier
+                    if self.upgrade_gear(name, info, acfg):
+                        changed.append(f"upgraded {name} and put it on")
                     break
                 if info and info["stack"] and info["can_equip"]:
                     if self.g.equip_gear(name):
@@ -1928,6 +1942,32 @@ class Bot:
                                 or self.g.smith_one(f"{tier} Gear", name)):
                             changed.append(f"smithed {name} ahead (worn from {stat} {need})")
                     break
+
+    def upgrade_gear(self, name: str, info: dict, acfg: dict) -> bool:
+        """The normal piece is worn: upgrade one into "<name> (u)" and put that on. The upgrade takes a
+        piece from the bank (the worn one is not there), so a spare is smithed first; the rest of the
+        cost (gold, bars) the game checks, and a failed try rests a day."""
+        if not acfg.get("upgrade", True):
+            return False
+        failed = self.__dict__.setdefault("upgrade_failed", {})
+        if time.time() - failed.get(name, 0) < 86400:
+            return False
+        if not info["stack"]:
+            tier = name.split()[0]
+            if not (self.make_item(name, 1, why="to upgrade") or self.g.smith_one(f"{tier} Gear", name)):
+                failed[name] = time.time()
+                return False
+        if (self.gold or 0) and (self.gold or 0) < self.keep_gold():
+            return False
+        target = f"{name} (u)"
+        if self.g.upgrade_item(name, target) and not self.g.dry_run:
+            time.sleep(1.0)
+            if self.g.equip_gear(target):
+                self.event("gear", f"Upgraded {name} into {target} and put it on")
+                return True
+        log.info("armour: %s could not be upgraded now (cost not covered, or no upgrade) - again in a day", name)
+        failed[name] = time.time()
+        return False
 
     # Ranged armour: Crafting > Leather Armour (Leather, Hard Leather, Studded Leather), and whatever
     # Beastcrafting or Crafting adds later; the tiers come from the recipe index. Levels are read from
