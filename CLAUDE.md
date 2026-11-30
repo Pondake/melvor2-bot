@@ -728,6 +728,9 @@ into bars by rule. No game files are modified.
   Ranged set (where it loses the ranged bonuses). `check_armour` selects Melee for the metal sets, then
   Ranged for leather (`_check_ranged_armour`: Crafting > Leather Armour, tiers from the recipe index,
   Beastcrafting indexed too), and puts the user's loadout back. Ranged weapons are not handled yet.
+- Gear ahead (`armour.ahead_levels`, 3): within 3 levels of the next tier's requirement the armour check
+  smiths that tier's pieces (and the weapon) so they wait in the bank; the check also runs when level + 3
+  reaches a new tier. Better pieces are never sold as old armour.
 - Armour level requirements come from the Smithing recipe (`gear_level`, `gear_req` in the state):
   Steel 30, Mithril 40, Adamant 50 Defence, so the guesses were right. Missing pieces are made
   through the recipe chain (bars smelted from ore first).

@@ -1868,6 +1868,27 @@ class Bot:
                     self.note_stock(f"{tier} {piece}", self.g.last_stack or 0)
                     if gp:
                         self.event("sold", f"{self.g.last_sale[0]} {tier} {piece} for {gp:,} GP (old armour)", gp=gp)
+            # Ahead of the next tier: within `ahead_levels` (3) of its level, smith the piece now so it
+            # is in the bank on the level-up, when the tier check puts it on. Better pieces are never
+            # sold as old armour, so it waits there.
+            ahead = acfg.get("ahead_levels", 3)
+            if ahead and acfg.get("smith", True):
+                for tier, _ in self.ARMOUR_TIERS:
+                    if stat == "Attack" and tier == "Stone":
+                        continue
+                    need = self.gear_level(tier, piece)
+                    if not level < need <= level + ahead:
+                        continue
+                    name = f"{tier} {piece}"
+                    if not self.g._open_bank():
+                        return
+                    info = self.g.gear_panel(name)
+                    self.g._clear_bank_search()
+                    if not (info and (info["stack"] or info["worn"])):
+                        if (self.make_item(name, 1, why=f"ahead of {stat} {need}")
+                                or self.g.smith_one(f"{tier} Gear", name)):
+                            changed.append(f"smithed {name} ahead (worn from {stat} {need})")
+                    break
 
     # Ranged armour: Crafting > Leather Armour (Leather, Hard Leather, Studded Leather), and whatever
     # Beastcrafting or Crafting adds later; the tiers come from the recipe index. Levels are read from
@@ -2796,7 +2817,11 @@ class Bot:
             def tiers(stats: dict) -> tuple:  # tier reached per stat: a new one (10, 20 ...) triggers a check
                 return tuple(sum(1 for _, lvl in self.ARMOUR_TIERS if lvl <= (stats.get(s) or 0))
                              for s in ("Defence", "Attack"))
-            tier, old_tier = tiers(self.levels), tiers(last)
+            ahead = acfg.get("ahead_levels", 3)
+            soon = {s: (self.levels.get(s) or 0) + ahead for s in ("Defence", "Attack")}
+            soon_last = {s: (last.get(s) or 0) + ahead for s in ("Defence", "Attack")}
+            # A new tier, or one coming within `ahead_levels`: then the next pieces are smithed ahead.
+            tier, old_tier = tiers(self.levels) + tiers(soon), tiers(last) + tiers(soon_last)
             # A check takes about three minutes of bank work: only when Defence reaches a new tier
             # (10, 20, 30 ...) or every few hours, not on every level.
             if (acfg.get("enabled", True) and self.current["skill"] not in ("Thieving", "Combat")
