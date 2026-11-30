@@ -1130,13 +1130,25 @@ class Bot:
         # (cheap, few new item types in the bank), highest recipe first. Only the first ingredient
         # is read, so a recipe can still fail on a second one: check that the game really
         # started, else try the next.
-        # Within the first category that has something to make: the recipe made longest ago first
-        # (variation: Runecrafting made only Mind Runes), and among those the most xp per make.
+        # Within a category: the most xp per make among recipes with input for a real run. "Made
+        # longest ago first" picked Oak Bow (8 logs: 4 makes, +16) over Willow Bow (420 logs, +33).
+        # A recipe with input for fewer than `recipes.min_makes` (100) counts for that share of its
+        # xp; recipes within 15% of the best take turns (made longest ago first), so Runecrafting
+        # still varies its runes.
         made = self.recipes_made.setdefault(skill, {})
+        enough = self.cfg.get("recipes", {}).get("min_makes", 100)
+
+        def score(r) -> float:
+            makes = r.raw // max(r.need, 1)
+            return (r.xp or 1) * min(1.0, makes / max(enough, 1))
+
         order = []
         for category in dict.fromkeys(r.category for r in recipes):
-            order += sorted((r for r in ready if r.category == category),
-                            key=lambda r: (made.get(r.name, 0), -(r.xp or 0)))
+            ranked = sorted((r for r in ready if r.category == category), key=lambda r: -score(r))
+            if ranked:
+                top = score(ranked[0])
+                close = sorted((r for r in ranked if score(r) >= 0.85 * top), key=lambda r: made.get(r.name, 0))
+                order += close + [r for r in ranked if r not in close]
         wanted = str(act.get("target", ""))
         order.sort(key=lambda r: similar(r.name, wanted) < 0.8)  # a named recipe goes first
         if act.get("only") and wanted:  # a supply step: that recipe or nothing

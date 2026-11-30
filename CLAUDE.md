@@ -414,7 +414,10 @@ into bars by rule. No game files are modified.
   and takes nothing found as 0 (new constellations at 0 knowledge were left out of "least").
   Astrology's five cards fill the width: the 70% side-panel split applies only to grids without a
   `stat` (Iridan, the fifth card, was taken for the panel).
-- Recipe skills rotate: within the first category that has something to make, the recipe started
+- Recipe choice: per category the most xp per make, scaled down for recipes with input for fewer than
+  `recipes.min_makes` (100) makes; recipes within 15% of the best take turns (oldest first). Before, the
+  oldest-first rule made Oak Bow (4 makes) over Willow Bow (420 logs, twice the xp).
+- (Older:) Recipe skills rotated: within the first category that has something to make, the recipe started
   longest ago goes first (`recipes_made`), then the most xp per make (`Recipe.xp`, the "+3" badge
   right of the card name; OCR reads the bar icon in front as "111"/"III"). Before, the highest
   recipe in reading order always won and Runecrafting made only Mind Runes.
