@@ -66,6 +66,14 @@ def minutes_range(act: dict) -> tuple[float, float]:
 
 
 def save_config(cfg: dict, path: pathlib.Path = CONFIG_PATH) -> None:
+    # The copy before each save stays as config.prev.json: a lost template could be found back there.
+    if path.exists():
+        try:
+            path.with_name(path.stem + ".prev.json").write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+        except OSError:
+            pass
+    logging.getLogger("bot").info("settings saved (rotation templates: %s)",
+                                  ", ".join(cfg.get("rotation_templates", {})) or "none")
     path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
 
 
