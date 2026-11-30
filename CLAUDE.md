@@ -344,6 +344,9 @@ into bars by rule. No game files are modified.
   mute made the bot miss ripe potatoes by seconds. `_note_timers`
   reads the growing plots' time left on each tab (loose OCR, "h0h 21m 5": minutes are the anchor)
   into `next_ready`; the bot comes back then (`farm_ready_at`) and mutes the badge only until then.
+- Tree seeds drop while cutting that tree (Oak Tree Seeds from Oak Trees; quests and the Woodcutting
+  Mastery Guild give some). A tree plot with "Not enough Seeds" puts its product in `Game.seedless_crops`,
+  and Woodcutting tree steps (not bush steps) cut that tree until the plot can be planted.
 - Seeds are not for sale: the Shop's Farming category has Farmhands, Pest Control, the Grain Mill,
   Wine and Scarecrows; Items & Materials only sand and water. Herb seeds come as drops (Hunting,
   Thieving, Combat, Bird Nests).

@@ -762,9 +762,10 @@ class Bot:
             ok = self.start_recipe_skill(act)
         elif skill in GRIDS:
             target = act.get("target", "best")
-            saving = self.goal_target(skill) if skill in ("Woodcutting", "Mining") and not act.get("only") else None
+            saving = (self.goal_target(skill, target) if skill in ("Woodcutting", "Mining") and not act.get("only")
+                      else None)
             if saving and not act.get("only_while_stock_below"):
-                log.info("%s: %s for a goal (%s)", skill, saving, ", ".join(self.goal_needs))
+                log.info("%s: %s for %s", skill, saving, ", ".join(self.goal_needs) or "the seeds of a tree plot")
                 target = saving
             elif skill == "Mining" and target.split()[:1] == ["smeltable"]:
                 target = self.smeltable_ore() or "best Ore Vein"
@@ -2061,8 +2062,14 @@ class Bot:
         if made and not self.g.dry_run:
             self.event("activity", f"Smelted about {made} Molten Glass for a goal")
 
-    def goal_target(self, skill: str) -> str | None:
+    def goal_target(self, skill: str, target: str = "") -> str | None:
         """A card target for Woodcutting or Mining that brings in a material a goal still needs."""
+        if skill == "Woodcutting" and "Bush" not in target:  # bush steps gather their own things
+            # A tree plot without seeds: its seeds drop while cutting that tree (Oak Tree Seeds come
+            # from Oak Trees; quests and the Woodcutting Mastery Guild hand out a few too).
+            tree = next((c for c in sorted(self.g.seedless_crops) if c.endswith(" Tree")), None)
+            if tree:
+                return tree
         wanted = [m for short in self.goal_needs.values() for m in short]
         for m in wanted:
             if skill == "Woodcutting" and m.endswith(" Log"):

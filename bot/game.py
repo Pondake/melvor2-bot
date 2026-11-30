@@ -329,6 +329,7 @@ class Game:
         self.stuck_count = 0  # skill pages that would not open in a row (something covers the game)
         self.real_ok = None  # callable: may the real mouse be used right now? (set by the bot)
         self.seedless_tabs: set[str] = set()  # Farming tabs whose plots lacked seeds on the last visit
+        self.seedless_crops: set[str] = set()  # products of those plots ("Oak Tree"), from the last visit
         self.bar_extent: dict[str, tuple] = {}  # page -> (left, right, frame width, row) of the own HP bar
         self.img: np.ndarray | None = None
         self._scale = 0.0
@@ -1373,6 +1374,7 @@ class Game:
         self.next_ready: float | None = None  # seconds until the first growing plot is done
         if not self.open_skill("Farming"):
             return done
+        self.seedless_crops = set()
         for n, tab in enumerate(self.FARM_TABS):
             # The tab row sits at 0.07-0.09 of the height at UI scale 0.68: a band from 0.08 found no tab
             # at all, so only the tab the page opened on was tended (ripe herbs waited for hours).
@@ -1590,6 +1592,12 @@ class Game:
                                   or similar(ln.text.strip(), "Begin Compost") >= 0.85]
             todo = [btn for btn in plants if not blocked(btn)]
             skipped = len(plants) - len(todo)
+            for btn in plants:  # what those plots wait for: a tree plot's seeds come from cutting that tree
+                if blocked(btn):
+                    label = next((cur for hd, cur in self._plot_headers(lines)
+                                  if hd.x <= btn.cx <= hd.x + self.px(390) and hd.cy < btn.cy), "")
+                    if label:
+                        self.seedless_crops.add(label)
             if not todo:
                 break
             # Compost chosen for the plot (Fertiliser: +30% crop) is applied first; "Apply Compost"
