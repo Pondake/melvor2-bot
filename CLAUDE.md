@@ -665,6 +665,8 @@ into bars by rule. No game files are modified.
   Sardine 334 and Beef 629 waited; it gave up after three. Now up to six are tried, and a food the
   bank search does not find (`Game.bank_missing`) is passed over for an hour. The game's own
   "Select Food" picker (sorted by Healing, with stock) does not open on a posted click.
+- Combat HP: a max HP that differs from the one seen before is a misread ("3/90" at 390) until it comes
+  back three times; running needs three low reads ("171/390" read as "1/390" made the bot flee a fight).
 - `eat_up` eats to 60% of max HP before Thieving or Combat starts (HP sat at 6 of 320 after a fight).
 - `sell_old_gear` only sells a piece when a better piece of the same kind is in the bank (or is the
   remembered worn weapon). "Allowed to wear Steel" alone sold Iron Boots, Platebody and a spare

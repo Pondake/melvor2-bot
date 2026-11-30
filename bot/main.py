@@ -1444,6 +1444,17 @@ class Bot:
         # line), so the old "below a quarter" rule would run from every fight.
         danger = max_hit if max_hit else v.hp_max * 0.15
         if v.hp is not None and v.hp <= danger and not self.g.dry_run:
+            # One read is not enough to run on: "171/390" came back as "1/390" and the bot left a fight
+            # it was winning. Two more looks; the best of them decides.
+            looks = [v.hp]
+            for _ in range(2):
+                time.sleep(0.6)
+                again = self.g.combat_vitals()
+                if again.hp is not None:
+                    looks.append(again.hp)
+            if max(looks) > danger:
+                log.info("combat: HP read %d, then %s - not running", v.hp, looks[1:])
+                return False
             # Still this low after eating: the food cannot keep up with this monster.
             log.warning("combat: HP %d/%d after eating - running", v.hp, v.hp_max)
             self.event("warn", f"Ran from {self.target_name or 'the fight'}: HP {v.hp} of {v.hp_max} after eating")

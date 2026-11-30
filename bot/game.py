@@ -2592,6 +2592,19 @@ class Game:
                 if m and int(m.group(1)) <= int(m.group(2)) and int(m.group(2)) != 99:
                     hp, hp_max = int(m.group(1)), int(m.group(2))
                     break
+        # A max that differs from the one seen before is a misread ("3/90" in a fight at 390 max HP),
+        # unless the same new max comes back three times (Hitpoints went up).
+        seen = getattr(self, "hp_max_seen", None)
+        if hp_max is not None and seen and hp_max != seen:
+            streak = getattr(self, "hp_max_new", (None, 0))
+            streak = (hp_max, streak[1] + 1) if streak[0] == hp_max else (hp_max, 1)
+            self.hp_max_new = streak
+            if streak[1] >= 3:
+                self.hp_max_seen = hp_max
+            else:
+                hp = hp_max = None
+        elif hp_max is not None:
+            self.hp_max_seen, self.hp_max_new = hp_max, (None, 0)
         fill = self.hp_fill("combat")
         if hp is not None and hp_max and fill is not None and hp / hp_max < fill - 0.25:
             # At UI scale 0.68 "336 / 340" came back as "3/340", "1/340", "37/340" while the bar was
