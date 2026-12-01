@@ -1930,6 +1930,10 @@ class Bot:
                         worn_tier = tier
                         changed.append(f"put on {name}")
                         break
+                if info and info["stack"]:
+                    log.info("armour: %s in the bank (%d) but not put on (Equip line: %s, slot holds: %s)",
+                             name, info["stack"], info["can_equip"], info.get("replaces") or "?")
+                    break  # making another would not help
                 # Made through the recipe chain: bars are smelted from ore first when they are short
                 # (Mithril and Adamant gear never came because the bars were never there).
                 if acfg.get("smith", True) and (self.make_item(name, 1, why="for the armour") or self.g.smith_one(f"{tier} Gear", name)):
@@ -2053,8 +2057,15 @@ class Bot:
                 if info and info["stack"] and info["can_equip"] and self.g.equip_gear(name):
                     changed.append(f"put on {name} (Ranged)")
                     break
-                if self.make_item(name, 1, why="for the Ranged set") and self.g.equip_gear(name):
-                    changed.append(f"crafted and put on {name} (Ranged)")
+                if info and info["stack"]:
+                    # In the bank but not put on: making another changes nothing (five Leather pieces were
+                    # crafted on every check while 72 Leather Cowls sat in the bank). Say why, and stop.
+                    log.info("armour: %s in the bank (%d) but not put on (Equip line: %s, slot holds: %s)",
+                             name, info["stack"], info["can_equip"], info.get("replaces") or "?")
+                    break
+                if self.make_item(name, 1, why="for the Ranged set"):
+                    if self.g.equip_gear(name):
+                        changed.append(f"crafted and put on {name} (Ranged)")
                     break
 
     def gear_level(self, tier: str, piece: str) -> int:
