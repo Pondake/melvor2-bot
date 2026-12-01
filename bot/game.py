@@ -65,6 +65,11 @@ def same_item(a: str, b: str, cut: float = 0.85) -> bool:
     return len(wa) < 2 or len(wb) < 2 or similar(wa[0], wb[0]) >= 0.75
 
 
+# Left edge of the bank's item panel (Selected Item), as a share of the width. At 2140 px wide the panel
+# starts at 0.69: from 0.72 its headers ("Combat" under Equip Food) were cut and no food went on.
+BANK_PANEL_X = 0.685
+
+
 def upgraded(name: str) -> bool:
     """Is this the upgraded version of an item ("Mithril Boots (u)")? OCR can drop the closing bracket."""
     return bool(re.search(r"\(\s*u\s*\)?\s*$", name.strip(), re.I))
@@ -3116,7 +3121,7 @@ class Game:
                 return any("x " in ln.text and similar(ln.text.split("x ", 1)[1], target) >= 0.9 for ln in lines
                            if "Fireflies" in ln.text or target.split()[0] in ln.text)
 
-            lines = self.read_union(0.72, 0.06, 1.0, 0.90)
+            lines = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)
             if not shows_target(lines):
                 if not any(ln.text.strip() == "Select" for ln in lines):
                     pick = find(lines, "Select Upgrade", 0.7)
@@ -3124,7 +3129,7 @@ class Game:
                         log.info("bank: %s has no upgrades", base)
                         return False
                     self.click(pick, "list the upgrades", settle=0.8)
-                    lines = self.read_union(0.72, 0.06, 1.0, 0.90)
+                    lines = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)
                 row = next((ln for ln in lines if similar(ln.text.strip(), target) >= 0.9 and ln.cy > self.px(250)), None)
                 buttons = [ln for ln in lines if ln.text.strip() == "Select"]
                 if not row or not buttons:
@@ -3132,7 +3137,7 @@ class Game:
                     return False
                 btn = min(buttons, key=lambda b: abs(b.cy - row.cy - self.px(17)))
                 self.click(btn, f"choose {target}", settle=0.8)
-                lines = self.read_union(0.72, 0.06, 1.0, 0.90)
+                lines = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)
                 if not shows_target(lines):
                     log.info("bank: could not choose %s", target)
                     return False
@@ -3507,7 +3512,7 @@ class Game:
                     break
                 cell = Line(f"bank item {i + 1}", cx - self.px(12), row_y - self.px(12), self.px(24), self.px(24))
                 self.click(cell, "select bank item", settle=0.6)
-                panel = self.read_union(0.72, 0.06, 1.0, 0.90)
+                panel = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)
                 # The title line also holds the price ("Sardine [coin] 22") and can start with the
                 # icon read as letters ("o Trout 66"): compare the bare name.
                 titles = [self.item_title(ln.text) for ln in panel if ln.cy < self.px(200) and ln.h >= self.px(15)]
@@ -3565,7 +3570,7 @@ class Game:
 
     def _sell_rows(self) -> tuple[list[Line], tuple[int, int] | None]:
         """Lines of the Sell block of the selected item and its "Sell N for X GP" as (N, X)."""
-        lines = self.read_union(0.72, 0.06, 1.0, 0.95)
+        lines = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.95)
         # The block header, not the button: with Disable Press and Hold the button reads "Sell Items",
         # which beat a header read with its icon ("(9 Sell Item"). The header is the upper one.
         heads = [ln for ln in lines if re.search(r"Sell Item", ln.text) and not re.search(r"Sell Items\s*$", ln.text.strip())]
@@ -3697,7 +3702,7 @@ class Game:
                     break
                 self.click(Line(f"bank item {i + 1}", cx - self.px(12), row_y - self.px(12), self.px(24), self.px(24)),
                            "select bank item", settle=0.6)
-                panel = self.read_union(0.72, 0.06, 1.0, 0.97)
+                panel = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.97)
                 # The panel's own tabs ("Selected Item", "Bank Settings") sit just above the item title.
                 heads = [ln for ln in panel if ln.cy < self.px(200) and ln.h >= self.px(15)
                          and re.match(r"[A-Za-z']{3,}", ln.text.strip())
@@ -3760,7 +3765,7 @@ class Game:
                 return False
             self.click(info["equip_line"], f"equip {name}", action=True)
             time.sleep(0.8)
-            again = self.read_union(0.72, 0.06, 1.0, 0.90)
+            again = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)
             if self.dry_run or self.worn_in_panel(again, name):
                 return True
             # A Toolbelt item without a placeholder leaves the bank when its last piece goes on:
@@ -4073,7 +4078,7 @@ class Game:
                 return 0
             ln = min(every, key=lambda ln: ln.cy)  # "All but 1 | All": the right end is All
             self.click(Line("All", ln.x + ln.w - self.px(26), ln.y, self.px(22), ln.h), f"open all {name}", settle=0.5)
-            rows = block(self.read_union(0.72, 0.06, 1.0, 0.90))
+            rows = block(self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90))
             hold = [ln for ln in rows if "hold to open" in ln.text.lower()]
             button = next((ln for ln in rows if is_action_button(ln.text, "Open")), None)  # the click-only form
             count = None  # "Open 12 Bird Nests"; OCR reads a zero as "O"

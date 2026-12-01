@@ -105,6 +105,8 @@ into bars by rule. No game files are modified.
 - Food chain: Fishing gives raw fish, Cooking turns it into food (`survey_cooking` reads raw
   count, healing and cooked stock per recipe; the bot cooks the best-healing recipe it has
   ingredients for), Thieving spends it. `Bot.food` is the stock the GUI shows.
+- The bank's item panel is read from `BANK_PANEL_X` (0.685): at 2140 px wide it starts at 0.69, and from
+  0.72 the slot headers ("Combat" under Equip Food, "Equip Item") were cut: no food or gear went on.
 - Food is equipped per activity (Combat / Agility / Thieving) in the Bank: search the item,
   select it, press "Equip" under that activity (`equip_food`). The same panel holds the Sell
   controls: only ever click the "Equip" line found under the slot header and above "Sell Item".
