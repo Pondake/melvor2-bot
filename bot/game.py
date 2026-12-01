@@ -423,7 +423,9 @@ class Game:
         img = self.snap() if fresh or self.img is None else self.img
         h, w = img.shape[:2]
         region = (int(rx0 * w), int(ry0 * h), int((rx1 - rx0) * w), int((ry1 - ry0) * h))
-        return ocr.read(img, region, self.ocr_scale(scale))
+        lines = ocr.read(img, region, self.ocr_scale(scale))
+        self.img = img  # see read_union: a scale measurement may have dropped it
+        return lines
 
     def read_union(self, rx0=0.0, ry0=0.0, rx1=1.0, ry1=1.0) -> list[Line]:
         """Thorough read for pages where a missed line matters (card grids).
@@ -449,6 +451,9 @@ class Game:
                 merged.append(ln)
             elif len(re.findall(r"[A-Za-z0-9]", ln.text)) > len(re.findall(r"[A-Za-z0-9]", same.text)):
                 merged[merged.index(same)] = ln  # the fuller read of the same line
+        # A scale measurement during the reads drops `self.img` (the frame has the old size); the lines
+        # belong to `img`, so that is the frame in hand ("'NoneType' has no attribute 'shape'" once).
+        self.img = img
         # The bands overlap past the region's edge: drop what lies outside (a bank counter above an
         # HP band once passed for the HP).
         return [ln for ln in merged if y <= ln.cy <= y + rh and x <= ln.cx <= x + rw]
