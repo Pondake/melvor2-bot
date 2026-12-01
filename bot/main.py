@@ -2510,6 +2510,14 @@ class Bot:
         if scfg.get("old_food", True) and self.food:
             foods = sorted(((heals, name, stock) for name, (stock, heals) in self.food.items() if stock), reverse=True)
             best = {name for _, name, _ in foods[:scfg.get("keep_best_foods", 2)]}
+            # Keep food, best first, until `sell.keep_food_pieces` (500) are kept: 242 Mackerel were sold
+            # while Combat and Thieving were skipped for want of food.
+            kept = 0
+            for heals, name, stock in foods:
+                if kept >= scfg.get("keep_food_pieces", 500):
+                    break
+                best.add(name)
+                kept += stock
             names += [name for heals, name, stock in foods if name not in best and heals not in self.equipped_heals]
         for name in names:
             known = self.stock(name, 86400)
