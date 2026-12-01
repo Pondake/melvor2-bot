@@ -1315,7 +1315,7 @@ class Game:
         return True
     # --- Farming -------------------------------------------------------------------
 
-    FARM_TABS = ("Allotments", "Herbs", "Trees", "Flowers", "Compost Bins")
+    FARM_TABS = ("Allotments", "Herbs", "Trees", "Flowers", "Orchard", "Mill Farm", "Compost Bins")
 
     def badges(self, skills: tuple[str, ...] = ("Farming", "Ranching")) -> dict[str, bool | None]:
         """Which sidebar rows show the red dot (something wants attention)? None: row not visible.
@@ -1389,7 +1389,7 @@ class Game:
         for n, tab in enumerate(self.FARM_TABS):
             # The tab row sits at 0.07-0.09 of the height at UI scale 0.68: a band from 0.08 found no tab
             # at all, so only the tab the page opened on was tended (ripe herbs waited for hours).
-            head = find(self.read_union(0.08, 0.04, 0.85, 0.14), tab, 0.85)
+            head = find(self.read_union(0.08, 0.04, 0.85, 0.24), tab, 0.85)
             if head:
                 self.click(head, f"farming tab {tab}", settle=0.6)
             elif n:
@@ -1683,7 +1683,7 @@ class Game:
         """Farming page, tab `tab`: hold "Hold to Buy Plot" on the plot that is for sale."""
         if not self.open_skill("Farming"):
             return False
-        head = find(self.read_union(0.08, 0.04, 0.85, 0.14), tab, 0.85)
+        head = find(self.read_union(0.08, 0.04, 0.85, 0.24), tab, 0.85)
         if head:
             self.click(head, f"farming tab {tab}", settle=0.6)
         btn = next((ln for ln in self.read_union(0.10, 0.10, 0.95, 0.95) if is_action_button(ln.text, "Buy Plot")), None)

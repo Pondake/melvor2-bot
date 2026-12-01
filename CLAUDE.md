@@ -228,8 +228,8 @@ into bars by rule. No game files are modified.
   looks for it (one OCR of the sidebar strip, about 0.6 s) twice a minute, and the farm is tended
   then; otherwise only every `farming.check_minutes` (60) for watering and plot prices. The other
   errands (bank items, gear, ranch, shop) run on `errand_minutes` (10), apart from the farm.
-- Farming has tabs (`FARM_TABS`: Allotments, Herbs, Trees, Flowers, Compost Bins), read in a band from
-  0.04 to 0.14 of the height (at UI 0.68 a band from 0.08 found none, and herbs stayed unharvested). `tend_farm` visits each:
+- Farming has tabs (`FARM_TABS`: Allotments, Herbs, Trees, Flowers, Orchard, Mill Farm (from The Grain
+  Mill), Compost Bins) in two rows, read in a band from 0.04 to 0.24 of the height (at UI 0.68 a band from 0.08 found none, and herbs stayed unharvested). `tend_farm` visits each:
   harvest, plant ("Plant" or "Begin Compost"), water, and the price of the next plot for sale
   ("Purchase to Unlock"). Those plots are upgrades like the Shop's: `read_shop` adds them to the
   list ("Allotment plot", "Herb plot") and `buy_plot(tab)` buys one.
