@@ -3727,11 +3727,21 @@ class Game:
             for o in block)), None)
         offer = next((m for m in (re.search(r"sell\s+(\d+)\s+for", ln.text, re.I)
                                   for ln in panel if sell and ln.cy > sell.cy) if m), None)
+        # What is in that slot now ("Will Replace: Mithril Boots (u)"), and whether an upgrade exists.
+        replaces = next((re.sub(r"\s*\(\d+\)\s*$", "", re.sub(r"^.*Will Replace\W*", "", ln.text)).strip()
+                         for ln in block if "will replace" in ln.text.lower()), "")
+        if replaces == "":
+            line = next((ln for ln in block if "will replace" in ln.text.lower()), None)
+            under = [o for o in block if line and 0 < o.cy - line.cy < self.px(45) and abs(o.x - line.x) < self.px(120)]
+            replaces = self.item_title(under[0].text) if under else ""
+        upgradable = any(re.search(r"Upgrades into|Upgrade Item|Select Upgrade", ln.text) for ln in panel)
         return {"stack": int(offer.group(1)) if offer else 0, "worn": self.worn_in_panel(panel, name),
-                "need": need, "can_equip": equip is not None, "equip_line": equip}
+                "need": need, "can_equip": equip is not None, "equip_line": equip, "replaces": replaces,
+                "upgradable": upgradable}
 
-    def equip_gear(self, name: str) -> bool:
-        """Bank: put on `name` (Combat loadout) when it is in the bank and the level allows it."""
+    def equip_gear(self, name: str, keep=None) -> bool:
+        """Bank: put on `name` (Combat loadout) when it is in the bank and the level allows it.
+        `keep(worn)` True: what the slot holds now is better, so nothing is put on."""
         if not self._open_bank():
             return False
         try:
@@ -3739,6 +3749,9 @@ class Game:
             if not info or info["worn"]:
                 return bool(info and info["worn"])
             if not info["stack"] or not info["can_equip"]:
+                return False
+            if keep and info.get("replaces") and keep(info["replaces"]):
+                log.info("bank: %s not put on - %s is better", name, info["replaces"])
                 return False
             self.click(info["equip_line"], f"equip {name}", action=True)
             time.sleep(0.8)

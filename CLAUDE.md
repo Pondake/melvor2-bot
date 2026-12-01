@@ -745,6 +745,10 @@ into bars by rule. No game files are modified.
   some bars): per tier the armour check wears the (u) piece first. When the normal piece is worn it
   smiths a spare (the worn one is not in the bank), upgrades it (`upgrade_gear`, `armour.upgrade`) and
   puts the (u) on; a failed try rests a day. `same_gear` keeps "X" and "X (u)" apart (they score 0.93).
+- Never over a better piece: `gear_panel` returns what the slot holds ("Will Replace: ...") and whether the
+  item can be upgraded; the armour check and `equip_gear(keep=...)` leave a higher tier, an upgraded (u)
+  piece or unknown gear on (`gear_rank`). A piece made but not put on ends that slot's check (one night it
+  smithed Steel, Iron, Copper and Stone Gloves in a row). No spare is smithed for a piece without upgrade.
 - Gear ahead (`armour.ahead_levels`, 3): within 3 levels of the next tier's requirement the armour check
   smiths that tier's pieces (and the weapon) so they wait in the bank; the check also runs when level + 3
   reaches a new tier. Better pieces are never sold as old armour.

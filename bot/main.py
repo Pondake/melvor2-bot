@@ -1904,7 +1904,7 @@ class Bot:
                     if up["worn"]:
                         worn_tier = tier
                         break
-                    if up["stack"] and up["can_equip"] and self.g.equip_gear(f"{name} (u)"):
+                    if up["stack"] and up["can_equip"] and self.g.equip_gear(f"{name} (u)", keep=lambda w, n=f"{name} (u)": self.gear_rank(w) >= self.gear_rank(n)):
                         worn_tier = tier
                         changed.append(f"put on {name} (u)")
                         break
@@ -1917,18 +1917,30 @@ class Bot:
                     if self.upgrade_gear(name, info, acfg):
                         changed.append(f"upgraded {name} and put it on")
                     break
+                # Never over a better piece: the slot may hold a higher tier or an upgraded one the user
+                # put on (Steel Boots went on over Mithril Boots (u) at a Defence level the bot thought
+                # too low for Mithril).
+                worn_now = (info or up or {}).get("replaces", "")
+                if worn_now and self.gear_rank(worn_now) >= self.gear_rank(name):
+                    log.info("armour: %s stays on (better than or as good as %s)", worn_now, name)
+                    worn_tier = worn_now.split()[0]
+                    break
                 if info and info["stack"] and info["can_equip"]:
-                    if self.g.equip_gear(name):
+                    if self.g.equip_gear(name, keep=lambda w, n=name: self.gear_rank(w) >= self.gear_rank(n)):
                         worn_tier = tier
                         changed.append(f"put on {name}")
                         break
                 # Made through the recipe chain: bars are smelted from ore first when they are short
                 # (Mithril and Adamant gear never came because the bars were never there).
                 if acfg.get("smith", True) and (self.make_item(name, 1, why="for the armour") or self.g.smith_one(f"{tier} Gear", name)):
-                    if self.g.equip_gear(name):
+                    if self.g.equip_gear(name, keep=lambda w, n=name: self.gear_rank(w) >= self.gear_rank(n)):
                         worn_tier = tier
                         changed.append(f"smithed and put on {name}")
-                        break
+                    else:
+                        # Made but not put on: stop here. Going down the tiers smithed Steel, Iron,
+                        # Copper and Stone Gloves in a row, none of them put on.
+                        log.info("armour: %s made but not put on - stopping for %s", name, piece)
+                    break
             if worn_tier and acfg.get("sell_old", True):
                 for tier, _ in self.ARMOUR_TIERS:
                     if tier == worn_tier:
@@ -1962,6 +1974,15 @@ class Bot:
                             changed.append(f"smithed {name} ahead (worn from {stat} {need})")
                     break
 
+    def gear_rank(self, name: str) -> float:
+        """Order of a piece among the normal tiers: Stone 0, Copper 1 ... an upgraded (u) piece half a step
+        above its tier; unknown gear ranks high (it came from elsewhere and is left alone)."""
+        from .game import upgraded
+        tiers = [t for t, _ in self.ARMOUR_TIERS]
+        first = name.split()[0] if name.split() else ""
+        rank = tiers.index(first) if first in tiers else len(tiers)
+        return rank + (0.5 if upgraded(name) else 0)
+
     def upgrade_gear(self, name: str, info: dict, acfg: dict) -> bool:
         """The normal piece is worn: upgrade one into "<name> (u)" and put that on. The upgrade takes a
         piece from the bank (the worn one is not there), so a spare is smithed first; the rest of the
@@ -1970,6 +1991,9 @@ class Bot:
             return False
         failed = self.__dict__.setdefault("upgrade_failed", {})
         if time.time() - failed.get(name, 0) < 86400:
+            return False
+        if not info.get("upgradable"):
+            failed[name] = time.time()  # no Upgrade Item block on its panel: nothing to smith a spare for
             return False
         if not info["stack"]:
             tier = name.split()[0]
