@@ -2699,6 +2699,7 @@ class Bot:
                             self.note_stock("Coal", 0)
                         continue
                 self.smelting = True
+                self.smelt_since = time.time()
                 self.event("smelt", f"Smelting {bar} ({have[0]:,} {ore})")
                 return True
         return False
@@ -2797,10 +2798,19 @@ class Bot:
             # gear (Steel Boots) left running would use every bar and hold the rotation for hours.
             log.info("smelting %s is running: letting it finish", st.detail or "bars")
             self.smelting = True
+            self.smelt_since = time.time()
         if self.smelting:
             if st.skill == "Smithing":
-                return
-            log.info("smelting finished")
+                # A big pile (3,000 Iron Ore) smelts for two hours, and meanwhile nothing else ran, not
+                # even the farm. After `smelting.max_minutes` the rotation takes over again, and the
+                # next smelt waits an hour.
+                cap = self.cfg.get("smelting", {}).get("max_minutes", 20) * 60
+                if now - getattr(self, "smelt_since", now) < cap:
+                    return
+                log.info("smelting for %d min: back to the rotation, next smelt in an hour", cap // 60)
+                self.last_smelt_check = now + 3600 - self.cfg.get("smelting", {}).get("check_minutes", 10) * 60
+            else:
+                log.info("smelting finished")
             self.smelting = False
             self.try_start()
             return

@@ -538,6 +538,8 @@ into bars by rule. No game files are modified.
   Silver bars. It also fetches Rune Essence while Runecrafting is in the rotation and has
   less than `runecrafting.essence_goal` (200); the stock is the first ingredient of the rune
   recipes as the last Runecrafting turn read it (`Bot.recipe_raw`). `ORE_FOR_BAR` maps the bars whose ore name differs (Steel needs Coal too, not read).
+- A smelt holds the rotation (and the errands) at most `smelting.max_minutes` (20); then the activity
+  starts again and the next smelt check waits an hour. 3,000 Iron Ore once smelted for two hours.
 - Smelting prefers the best bar an ore makes (`BAR_ORDER`): a rule for Iron Bar first tries Steel
   Bar (Iron Ore + Coal) and falls back when it does not start. Recipe card counts are read soft
   first (`_count_below`): the hard-mask reads made "93 / 1" into "9331" and smelted far too early.
