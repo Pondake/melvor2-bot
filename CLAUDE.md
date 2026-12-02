@@ -150,6 +150,16 @@ into bars by rule. No game files are modified.
   recipe skill now: a named target reads only its category (`recipe_location`), and the smelting errand
   leaves a Smithing step alone. The GUI has a for/until switch per row, target boxes that suggest the
   cards and recipes the bot has seen (type to filter), and rotation templates (`rotation_templates`).
+- Gear smithing never spends a bar a rotation step gathers (`bar_reserved`: a "Smithing: Mithril Bar" or an
+  until step on it); a "Mithril stock" rotation once saw its bars become a Mithril Platebody. An upgraded
+  (u) piece counts as owned when smithing ahead. Ironsteel Bar is in `BAR_ORDER` (from Iron Ore).
+- Smelting rules: "from N ore" plus an optional "until N bars" (`until`, counted in the bank).
+- Window: the rotation list has a drag handle per row (drop line in the tab colour; arrow keys on the
+  focused handle move a row), target options are read once per render (`_options_cache`), templates
+  have Duplicate, an until step shows "have of goal" with a bar, status names are matched to known
+  names (`_known_name`: "NorrnalTree"), and Farming/Ranching are small tables (`FactTable`).
+- v0.11.8 (2026-12-02): Thieving's Start turns into Stop while active; Shop categories follow the old
+  sidebar order; Astrology's selection screen got star-map previews (check `Astrology: Select`).
 - Rotation steps can be switched off (`"enabled": false`, a checkbox per row in the GUI).
 - Firemaking leaves `firemaking.keep` logs of every kind: the game burns until the logs are gone,
   so the bot caps the activity time at (logs - keep) x seconds per log.

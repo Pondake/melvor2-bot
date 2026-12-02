@@ -165,6 +165,38 @@ def button(parent, text: str, command, style: str = "TButton", **kw) -> ttk.Butt
     return ttk.Button(parent, text=text, command=command, style=style, cursor="hand2", **kw)
 
 
+class FactTable(ttk.Frame):
+    """A small table in the status card. `cget("text")` says whether it has rows, for `_sync_facts`."""
+
+    def __init__(self, parent):
+        super().__init__(parent, style="Panel.TFrame")
+        self._text = ""
+
+    def cget(self, key):
+        return self._text if key == "text" else super().cget(key)
+
+    def set_rows(self, head: list[str], rows: list[list[tuple[str, str]]], note: str = "") -> None:
+        """`rows`: per row a list of (text, colour); the first column is left-aligned, the rest right."""
+        key = (tuple(head), tuple(tuple(r) for r in rows), note)
+        if key == getattr(self, "_key", None):
+            return  # same content: no flicker from rebuilding every poll
+        self._key = key
+        for w in self.winfo_children():
+            w.destroy()
+        self._text = "x" if rows else ""
+        for c, h in enumerate(head):
+            ttk.Label(self, text=h, style="CardNote.TLabel").grid(row=0, column=c, sticky="w" if c == 0 else "e",
+                                                                   padx=(0 if c == 0 else 10, 0))
+        for r, row in enumerate(rows, 1):
+            for c, (text, colour) in enumerate(row):
+                ttk.Label(self, text=text, style="Value.TLabel", foreground=colour).grid(
+                    row=r, column=c, sticky="w" if c == 0 else "e", padx=(0 if c == 0 else 10, 0), pady=1)
+        if note:
+            ttk.Label(self, text=note, style="CardNote.TLabel").grid(row=len(rows) + 1, column=0,
+                                                                     columnspan=len(head), sticky="w", pady=(2, 0))
+        self.columnconfigure(0, weight=1)
+
+
 class Tip:
     """A small tooltip that names what an icon button does (after a short hover, or on focus)."""
 
@@ -322,6 +354,7 @@ class App:
               bordercolor=[("disabled", EDGE_DISABLED), ("focus", FOCUS)])
         s.configure("Small.TButton", padding=(10, 5))
         s.configure("Mode.TButton", padding=(6, 5), font=FONT_BOLD)
+        s.configure("Dragged.TFrame", background=HOVER)
         s.configure("Icon.TButton", padding=(9, 8))
         s.configure("Rail.TButton", padding=(7, 7))
         s.configure("RailOn.TButton", padding=(7, 7), background=GREEN_SOFT, bordercolor=GREEN,
@@ -444,7 +477,18 @@ class App:
             d.rectangle((19 * k - band, 15.5 * k, 19 * k, 20 * k), fill=pole)
             return ImageTk.PhotoImage(im.resize((n, n), Image.LANCZOS))
 
+        def grip() -> ImageTk.PhotoImage:
+            """Six dots: the handle that says "drag me"."""
+            k = 4
+            im = Image.new("RGBA", (12 * k, 18 * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(im)
+            for cx in (4, 8):
+                for cy in (4, 9, 14):
+                    d.ellipse(((cx - 1.4) * k, (cy - 1.4) * k, (cx + 1.4) * k, (cy + 1.4) * k), fill=MUTED)
+            return ImageTk.PhotoImage(im.resize((12, 18), Image.LANCZOS))
+
         return {
+            "grip": grip(),
             "fold": panel(False), "unfold": panel(True), "magnet": magnet(TEXT), "magnet_on": magnet(GREEN),
             "up": arrow(True, TEXT), "up_off": arrow(True, ICON_OFF),
             "down": arrow(False, TEXT), "down_off": arrow(False, ICON_OFF),
@@ -750,8 +794,13 @@ class App:
             for key, label in rows:
                 name = ttk.Label(facts, text=label, style="Key.TLabel")
                 name.grid(row=r, column=0, sticky="nw", pady=1, padx=(0, 12))
-                val = ttk.Label(facts, text="", style="Value.TLabel", wraplength=wrap - 116, justify="left")
-                val.grid(row=r, column=1, sticky="nw", pady=1)
+                if key in ("ranch", "farm"):  # tables, not running text: the full width, under their label
+                    r += 1
+                    val = FactTable(facts)
+                    val.grid(row=r, column=0, columnspan=2, sticky="new", pady=(2, 6))
+                else:
+                    val = ttk.Label(facts, text="", style="Value.TLabel", wraplength=wrap - 116, justify="left")
+                    val.grid(row=r, column=1, sticky="nw", pady=1)
                 self.info[key], self.fact_rows[key] = val, (name, val)
                 keys.append(key)
                 r += 1
@@ -773,6 +822,17 @@ class App:
         self.recent.tag_configure("quiet", foreground=MUTED)
         self.recent.pack(fill="both", expand=True)
         self._recent_key = None
+
+    @staticmethod
+    def _known_name(b, skill: str, detail: str) -> str:
+        """The status bar's detail, matched to a name the bot knows ("NorrnalTree" -> "Normal Tree")."""
+        names = list((b.cards or {}).get(skill, [])) + list((b.known_targets or {}).get(skill, []))
+        names += [n for n, (sk, _c) in (getattr(b, "recipe_index", {}) or {}).get("items", {}).items() if sk == skill]
+        squeezed = detail.replace(" ", "").lower()
+        best = max(names, key=lambda n: similar(n.replace(" ", "").lower(), squeezed), default=None)
+        if best and similar(best.replace(" ", "").lower(), squeezed) >= 0.8:
+            return best
+        return detail
 
     def _sync_facts(self) -> None:
         """Hide fact rows without a value, and a group header whose rows are all hidden."""
@@ -983,6 +1043,7 @@ class App:
         self.template_pick.bind("<<ComboboxSelected>>", lambda e: self._load_template())
         button(tpl, "Load", self._load_template, "Small.TButton").pack(side="left", padx=(8, 0))
         button(tpl, "Save as template", self._save_template, "Small.TButton").pack(side="left", padx=(6, 0))
+        button(tpl, "Duplicate", self._duplicate_template, "Small.TButton").pack(side="left", padx=(6, 0))
         button(tpl, "Delete", self._delete_template, "Small.TButton").pack(side="left", padx=(6, 0))
         Tip(self.template_pick, "Pick a saved rotation, or type a new name and press Save as template")
         self._refresh_templates()
@@ -1234,7 +1295,8 @@ class App:
         self.v_eat_below.set(cfg.get("thieving", {}).get("eat_below", 60))
         self.v_min_success.set(cfg.get("thieving", {}).get("min_success", 50))
         self.rot_rows = [self._row_from(a) for a in cfg.get("rotation", [])]
-        self.rule_rows = [{"bar": tk.StringVar(value=r["bar"]), "min_ore": tk.StringVar(value=r["min_ore"])}
+        self.rule_rows = [{"bar": tk.StringVar(value=r["bar"]), "min_ore": tk.StringVar(value=r["min_ore"]),
+                           "until": tk.StringVar(value=r.get("until", 0))}
                           for r in cfg.get("smelting", {}).get("rules", [])]
         self._render_rotation()
         self._render_rules()
@@ -1295,10 +1357,20 @@ class App:
 
     def _target_options(self, skill: str) -> list[str]:
         """What the bot has seen for a skill: its cards (gathering) or its recipes in category order."""
+        cache = getattr(self, "_options_cache", None)
+        if cache is not None and skill in cache:
+            return cache[skill]
+        if cache is not None and "_state" in cache:
+            st = cache["_state"]
+        else:
+            st = None
         try:
-            st = self.bot.__dict__ if self.bot else json.loads(STATE_PATH.read_text(encoding="utf-8"))
+            if st is None:
+                st = self.bot.__dict__ if self.bot else json.loads(STATE_PATH.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             st = {}
+        if cache is not None:
+            cache["_state"] = st
         names: list[str] = []
         names += (st.get("cards") or {}).get(skill, []) or []
         names += (st.get("known_targets") or {}).get(skill, []) or []
@@ -1306,7 +1378,10 @@ class App:
         by_cat = [(cat, name) for name, (sk, cat) in index.items() if sk == skill]
         names += [name for _, name in by_cat]  # the index keeps the page's order: category by category
         names = [n for n in dict.fromkeys(n.strip() for n in names) if len(n) >= 3 and re.match(r"[A-Z]", n)]
-        return KEYWORDS.get(skill, []) + names
+        result = KEYWORDS.get(skill, []) + names
+        if cache is not None:
+            cache[skill] = result
+        return result
 
     @staticmethod
     def _filter_targets(event, box: ttk.Combobox, options: list[str]) -> None:
@@ -1349,6 +1424,26 @@ class App:
         self.cfg = {**self.cfg, "rotation_template": name}
         self.save_settings()  # the loaded rotation takes over at once, also in a running bot
 
+    def _duplicate_template(self) -> None:
+        """A copy of the chosen template (or of the rotation on screen) under a free name, to edit."""
+        name = self.v_template.get().strip() or "Rotation"
+        templates = dict(self.cfg.get("rotation_templates", {}))
+        try:
+            rotation = templates.get(name) or self._rows_to_rotation()
+        except ValueError as e:
+            messagebox.showerror("Not copied", str(e), parent=self.root)
+            return
+        n, copy = 2, f"{name} copy"
+        while copy in templates:
+            copy, n = f"{name} copy {n}", n + 1
+        templates[copy] = [dict(a) for a in rotation]
+        self.cfg = {**self.cfg, "rotation_templates": templates}
+        save_config(self.cfg)
+        self.v_template.set(copy)
+        self._refresh_templates()
+        self.saved_label.configure(text=f"Template {copy} made; change it and press Save as template")
+        self.saved_note_until = time.time() + 5
+
     def _delete_template(self) -> None:
         name = self.v_template.get().strip()
         templates = dict(self.cfg.get("rotation_templates", {}))
@@ -1365,12 +1460,24 @@ class App:
         self._refresh_templates()
 
     def _render_rotation(self) -> None:
+        self._options_cache = {}  # one read of the bot's knowledge per render, not one per row
         for w in self.rot_frame.winfo_children():
             w.destroy()
         n = len(self.rot_rows)
+        self._rot_frames = []
         for i, row in enumerate(self.rot_rows):
             f = ttk.Frame(self.rot_frame)
             f.pack(fill="x", pady=2)
+            self._rot_frames.append(f)
+            # Drag handle: press and drag the row to where it should go; Up/Down keys move it too.
+            grip = ttk.Label(f, image=self._images["grip"], cursor="fleur", takefocus=1, padding=(4, 6))
+            grip.pack(side="left", padx=(0, 4))
+            grip.bind("<ButtonPress-1>", lambda e, i=i: self._drag_start(e, i))
+            grip.bind("<B1-Motion>", self._drag_move)
+            grip.bind("<ButtonRelease-1>", self._drag_end)
+            grip.bind("<Up>", lambda e, i=i: self._move_rotation(i, -1) if i > 0 else None)
+            grip.bind("<Down>", lambda e, i=i, n=n: self._move_rotation(i, 1) if i < n - 1 else None)
+            Tip(grip, "Drag to move this step (or focus it and use the arrow keys)")
             ttk.Checkbutton(f, text=f"{i + 1}.", variable=row["on"], cursor="hand2", width=3).pack(side="left")
             skill = ttk.Combobox(f, textvariable=row["skill"], values=SUPPORTED_SKILLS, state="readonly",
                                  width=12, cursor="hand2")
@@ -1402,18 +1509,48 @@ class App:
                 ttk.Spinbox(amount, from_=0, to=600, increment=5, textvariable=row["hi"], width=4).pack(side="left", pady=2)
                 ttk.Label(amount, text="min").pack(side="left", padx=(4, 0))
             set_enabled(mode, row["skill"].get() not in OWN_RULES)
-            # Drawn arrows: the arrow characters come out as coloured emoji on some systems.
-            up = button(f, "", lambda i=i: self._move_rotation(i, -1), "Icon.TButton",
-                        image=(self._images["up"], "disabled", self._images["up_off"]))
-            down = button(f, "", lambda i=i: self._move_rotation(i, 1), "Icon.TButton",
-                          image=(self._images["down"], "disabled", self._images["down_off"]))
             rm = button(f, "Remove", lambda i=i: self._remove(self.rot_rows, i, self._render_rotation), "Small.TButton")
-            up.pack(side="left")
-            down.pack(side="left", padx=(4, 0))
             rm.pack(side="left", padx=(4, 0))
-            set_enabled(up, i > 0)
-            set_enabled(down, i < n - 1)
             set_enabled(rm, n > 1)
+        # The line that shows where a dragged row lands.
+        self._drop_line = tk.Frame(self.rot_frame, height=3, background=TAB_LINE)
+
+    # --- drag and drop in the rotation list
+
+    def _drag_start(self, event, i: int) -> None:
+        self._drag = {"from": i, "to": i}
+        self._rot_frames[i].configure(style="Dragged.TFrame")
+
+    def _drop_index(self, y_root: int) -> int:
+        """Where a row dropped at this screen height goes: before the first row whose middle is below it."""
+        for j, f in enumerate(self._rot_frames):
+            if y_root < f.winfo_rooty() + f.winfo_height() / 2:
+                return j
+        return len(self._rot_frames)
+
+    def _drag_move(self, event) -> None:
+        if not getattr(self, "_drag", None):
+            return
+        j = self._drop_index(event.y_root)
+        self._drag["to"] = j
+        frames = self._rot_frames
+        y = (frames[j].winfo_y() - 2) if j < len(frames) else (frames[-1].winfo_y() + frames[-1].winfo_height() + 1)
+        self._drop_line.place(x=0, y=y, relwidth=1.0)
+        self._drop_line.lift()
+
+    def _drag_end(self, event) -> None:
+        drag, self._drag = getattr(self, "_drag", None), None
+        self._drop_line.place_forget()
+        if not drag:
+            return
+        a, b = drag["from"], drag["to"]
+        if b > a:
+            b -= 1  # the row leaves its old place first
+        if a == b:
+            self._rot_frames[a].configure(style="TFrame")
+            return
+        self.rot_rows.insert(b, self.rot_rows.pop(a))
+        self._render_rotation()
 
     def _render_rules(self) -> None:
         for w in self.rule_frame.winfo_children():
@@ -1425,7 +1562,9 @@ class App:
             ttk.Combobox(f, textvariable=row["bar"], values=bars, width=16, cursor="hand2").pack(side="left")
             ttk.Label(f, text="from").pack(side="left", padx=(8, 6))
             ttk.Spinbox(f, from_=1, to=100000, increment=50, textvariable=row["min_ore"], width=7).pack(side="left")
-            ttk.Label(f, text="ore").pack(side="left", padx=(4, 8))
+            ttk.Label(f, text="ore, until").pack(side="left", padx=(4, 6))
+            ttk.Spinbox(f, from_=0, to=10_000_000, increment=100, textvariable=row["until"], width=8).pack(side="left")
+            ttk.Label(f, text="bars (0 = no limit)").pack(side="left", padx=(4, 8))
             button(f, "Remove", lambda i=i: self._remove(self.rule_rows, i, self._render_rules), "Small.TButton").pack(side="left")
 
     def _add_rotation(self) -> None:
@@ -1433,7 +1572,8 @@ class App:
         self._render_rotation()
 
     def _add_rule(self) -> None:
-        self.rule_rows.append({"bar": tk.StringVar(value="Copper Bar"), "min_ore": tk.StringVar(value=100)})
+        self.rule_rows.append({"bar": tk.StringVar(value="Copper Bar"), "min_ore": tk.StringVar(value=100),
+                               "until": tk.StringVar(value=0)})
         self._render_rules()
 
     def _move_rotation(self, i: int, step: int) -> None:
@@ -1463,7 +1603,11 @@ class App:
                 bar = row["bar"].get().strip()
                 if not bar:
                     raise ValueError(f"Smelt rule {i}: pick a bar.")
-                rules.append({"bar": bar, "min_ore": num(row["min_ore"], f"Smelt rule {i}", 1)})
+                rule = {"bar": bar, "min_ore": num(row["min_ore"], f"Smelt rule {i}", 1)}
+                until = num(row["until"], f"Smelt rule {i}, until", 0)
+                if until:
+                    rule["until"] = until
+                rules.append(rule)
             cfg = {
                 **self.cfg,  # keys the window has no field for (game_launch, update_check, ...) stay
                 "tick_seconds": num(self.v_tick, "Look every", 2),
@@ -1730,7 +1874,8 @@ class App:
         elif b.smelting:
             now = "Smelting bars"
         elif st and st.skill:
-            now = st.skill + (f": {st.detail}" if st.detail else "") + (f" (level {st.level})" if st.level else "")
+            now = st.skill + (f": {self._known_name(b, st.skill, st.detail)}" if st.detail else "") + (
+                f" (level {st.level})" if st.level else "")
         else:
             now = "Nothing (the bot starts the next activity shortly)" if running else "Nothing"
         self.now_label.configure(text=now)
@@ -1750,6 +1895,15 @@ class App:
             else:
                 text = f"{fmt_secs(left)} left, then {then}"
             self.next_label.configure(text=text)
+        elif b and running and b.current.get("until"):
+            # An "until" step: how far the bank is, as a bar and as numbers.
+            item, goal = b.until_item(b.current), int(b.current["until"])
+            have = b.known_count(item)
+            self.progress.configure(value=int(1000 * min(1.0, (have or 0) / max(goal, 1))))
+            nxt = b.rotation[(b.idx + 1) % len(b.rotation)]
+            then = nxt["skill"] + (f" ({nxt['target']})" if nxt.get("target") else "")
+            count = f"{have:,}" if have is not None else "?"
+            self.next_label.configure(text=f"{count} of {goal:,} {item} in the bank, then {then}")
         else:
             self.progress.configure(value=0)
             self.next_label.configure(text=("Stays on this until it finishes, then the next in the rotation"
@@ -1770,15 +1924,18 @@ class App:
             # Per tab how many plots grow, the empty ones for want of seeds, and when the next one is ripe.
             tabs = getattr(b.g, "farm_tabs", {})
             seedless = getattr(b.g, "seedless_tabs", set())
-            parts = [f"{t} {g}/{n}" + (" (no seeds)" if t in seedless and g < n else "") for t, (g, n) in tabs.items() if n]
             ready = getattr(b, "farm_ready_at", float("inf"))
-            when = (f"next ripe in {fmt_secs(ready - time.time())}" if ready != float("inf") and ready > time.time()
-                    else (f"check in {fmt_secs(wait)}" if wait is not None else ""))
-            text = ", ".join(parts) + (f"\n{when}" if parts and when else when)
-            self.info["farm"].configure(text="off" if wait is None and running and not parts else (text or "—"))
+            when = (f"Next ripe in {fmt_secs(ready - time.time())}" if ready != float("inf") and ready > time.time()
+                    else (f"Next look in {fmt_secs(wait)}" if wait is not None else ""))
+            rows = [[(t, TEXT), (f"{g}/{n}", TEXT),
+                     ("no seeds" if t in seedless and g < n else ("empty" if g < n else "growing"),
+                      RED if t in seedless and g < n else (AMBER if g < n else MUTED))]
+                    for t, (g, n) in tabs.items() if n]
+            self.info["farm"].set_rows(["Tab", "Plots", ""], rows, when)
         else:
-            for key in ("activity", "smelt", "farm"):
+            for key in ("activity", "smelt"):
                 self.info[key].configure(text="—")
+            self.info["farm"].set_rows([], [])
         if st and st.bank_used is not None and st.bank_max:
             free = st.bank_max - st.bank_used
             full = bool(b and b.bank_full())
@@ -1820,21 +1977,17 @@ class App:
         else:
             self.info["fire"].configure(text="—")
         lands = getattr(b, "ranch_lands", []) if b else []
-        if lands:
-            # One line per land: name, animals, the four bars (happy, food, upkeep, health); a low food or
-            # upkeep bar turns the row red.
-            short = (("happiness", "happy"), ("food", "food"), ("maintenance", "upkeep"), ("health", "health"))
-            warn = self.cfg.get("ranching", {}).get("warn_below", 60)
-            rows = []
-            for ld in lands:
-                st = ld.get("stats", {})
-                bars = ", ".join(f"{label} {st[k]}%" if k in st else f"{label} ?" for k, label in short)
-                animals = f" ({ld['animals'][0]}/{ld['animals'][1]})" if ld.get("animals") else ""
-                rows.append(f"{ld.get('name') or ld['land']}{animals}: {bars}")
-            low = any(v < warn for ld in lands for k, v in ld.get("stats", {}).items() if k in ("food", "maintenance"))
-            self.info["ranch"].configure(text="\n".join(rows), foreground=RED if low else TEXT)
-        else:
-            self.info["ranch"].configure(text="—", foreground=TEXT)
+        warn = self.cfg.get("ranching", {}).get("warn_below", 60)
+        rows = []
+        for ld in lands:
+            st = ld.get("stats", {})
+            animals = f"{ld['animals'][0]}/{ld['animals'][1]}" if ld.get("animals") else "?"
+            row = [(ld.get("name") or ld["land"], TEXT), (animals, TEXT)]
+            for k in ("happiness", "food", "maintenance", "health"):
+                v = st.get(k)
+                row.append((f"{v}%" if v is not None else "?", RED if v is not None and v < warn else TEXT))
+            rows.append(row)
+        self.info["ranch"].set_rows(["Land", "Animals", "Happy", "Food", "Upkeep", "Health"], rows)
         if b and b.gear:
             def clean(item: str) -> str:  # "Hobforge Gloves (1) (S) Sell Item a 1,574 All but1 All 1": the name only
                 return re.split(r"\s+\(\d+\)|\s+\(S\)|\s+Sell Item", item)[0].strip()

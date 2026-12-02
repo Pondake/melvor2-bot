@@ -78,7 +78,7 @@ def save_config(cfg: dict, path: pathlib.Path = CONFIG_PATH) -> None:
 
 
 # Bars from basic to advanced, to prefer the better bar when one ore makes two (Iron: Iron or Steel).
-BAR_ORDER = ["Copper Bar", "Bronze Bar", "Iron Bar", "Silver Bar", "Steel Bar", "Gold Bar", "Mithril Bar",
+BAR_ORDER = ["Copper Bar", "Bronze Bar", "Iron Bar", "Silver Bar", "Steel Bar", "Ironsteel Bar", "Gold Bar", "Mithril Bar",
              "Adamant Bar", "Adamantite Bar", "Rune Bar", "Runite Bar", "Dragonite Bar"]
 
 class UserActive(Exception):
@@ -824,7 +824,7 @@ class Bot:
         self.last_reselect = time.time()
         return ok
 
-    ORE_FOR_BAR = {"Steel Bar": "Iron Ore", "Bronze Bar": "Copper Ore", "Adamant Bar": "Adamantite Ore",
+    ORE_FOR_BAR = {"Steel Bar": "Iron Ore", "Ironsteel Bar": "Iron Ore", "Bronze Bar": "Copper Ore", "Adamant Bar": "Adamantite Ore",
                    "Rune Bar": "Runite Ore"}
 
     def smeltable_ore(self) -> str | None:
@@ -1937,6 +1937,9 @@ class Bot:
                     break  # making another would not help
                 # Made through the recipe chain: bars are smelted from ore first when they are short
                 # (Mithril and Adamant gear never came because the bars were never there).
+                if self.bar_reserved(tier):
+                    log.info("armour: %s not smithed - the rotation stockpiles %s", name, self.tier_bar(tier))
+                    break
                 if acfg.get("smith", True) and (self.make_item(name, 1, why="for the armour") or self.g.smith_one(f"{tier} Gear", name)):
                     if self.g.equip_gear(name, keep=lambda w, n=name: self.gear_rank(w) >= self.gear_rank(n)):
                         worn_tier = tier
@@ -1969,15 +1972,32 @@ class Bot:
                     if not level < need <= level + ahead:
                         continue
                     name = f"{tier} {piece}"
+                    if self.bar_reserved(tier):
+                        log.info("armour: %s not smithed ahead - the rotation stockpiles %s", name, self.tier_bar(tier))
+                        break
                     if not self.g._open_bank():
                         return
                     info = self.g.gear_panel(name)
+                    up = self.g.gear_panel(f"{name} (u)")  # an upgraded piece is the same piece, better
                     self.g._clear_bank_search()
-                    if not (info and (info["stack"] or info["worn"])):
+                    owned = any(i and (i["stack"] or i["worn"]) for i in (info, up))
+                    if not owned:
                         if (self.make_item(name, 1, why=f"ahead of {stat} {need}")
                                 or self.g.smith_one(f"{tier} Gear", name)):
                             changed.append(f"smithed {name} ahead (worn from {stat} {need})")
                     break
+
+    @staticmethod
+    def tier_bar(tier: str) -> str:
+        return {"Adamant": "Adamantite Bar", "Rune": "Runite Bar"}.get(tier, f"{tier} Bar")
+
+    def bar_reserved(self, tier: str) -> bool:
+        """Is the bar of this tier what a rotation step gathers ("Smithing: Mithril Bar", or an "until"
+        step on it)? Then gear smithing leaves those bars alone: a "Mithril stock" rotation saw its bars
+        turned into a Mithril Platebody."""
+        bar = self.tier_bar(tier)
+        return any(a.get("enabled", True) and similar(str(a.get("item") or a.get("target") or ""), bar) >= 0.9
+                   for a in self.rotation)
 
     def gear_rank(self, name: str) -> float:
         """Order of a piece among the normal tiers: Stone 0, Copper 1 ... an upgraded (u) piece half a step
@@ -2002,6 +2022,8 @@ class Bot:
             return False
         if not info["stack"]:
             tier = name.split()[0]
+            if self.bar_reserved(tier):
+                return False
             if not (self.make_item(name, 1, why="to upgrade") or self.g.smith_one(f"{tier} Gear", name)):
                 failed[name] = time.time()
                 return False
@@ -2685,6 +2707,9 @@ class Bot:
             have = counts.get(rule["bar"])
             if not have or have[0] < rule["min_ore"]:
                 continue
+            bars = self.known_count(rule["bar"])
+            if rule.get("until") and bars is not None and bars >= int(rule["until"]):
+                continue  # enough of this bar in the bank (the rule's "until")
             # The same ore can make a better bar: Iron Ore makes Steel (with Coal) once Smithing
             # allows it. Try the highest unlocked bar first and fall back when it does not start
             # (its second ingredient, Coal, is not read).
