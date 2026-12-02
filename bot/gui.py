@@ -1820,7 +1820,10 @@ class App:
         else:
             self.info["ranch"].configure(text="—", foreground=TEXT)
         if b and b.gear:
-            self.info["gear"].configure(text="; ".join(f"{skill}: {', '.join(items)}" for skill, items in b.gear.items()))
+            def clean(item: str) -> str:  # "Hobforge Gloves (1) (S) Sell Item a 1,574 All but1 All 1": the name only
+                return re.split(r"\s+\(\d+\)|\s+\(S\)|\s+Sell Item", item)[0].strip()
+            self.info["gear"].configure(text="; ".join(f"{skill}: {', '.join(clean(i) for i in items)}"
+                                                       for skill, items in b.gear.items()))
         else:
             self.info["gear"].configure(text="—")
         if b and b.slayer:

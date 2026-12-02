@@ -476,6 +476,8 @@ into bars by rule. No game files are modified.
   `agility.min_success` (100) and the most xp per second, so no HP is ever lost.
 - Selling keeps what a supply step gathers up to that step's goal (`only_while_stock_below`): the
   Normal Tree step cut logs to 800 and the sale took them back down to `keep_logs` (250).
+- Ranching maintenance ("Repair All Possible") takes Normal Logs: below `ranching.normal_logs` (100) the
+  Woodcutting tree steps cut Normal Tree, and sales keep that many.
 - Ranching land is an upgrade like a farm plot (`Game.ranch_land`, `buy_ranch_land`; the leftmost
   "Purchase Land" card, 35K / 125K / 250K on 2026-11-22). Animals are never bought (the user's
   rule). Enclosure upgrades are not automated yet.

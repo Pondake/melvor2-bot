@@ -791,7 +791,7 @@ class Bot:
             saving = (self.goal_target(skill, target)
                       if skill in ("Woodcutting", "Mining") and not act.get("only") and not act.get("until") else None)
             if saving and not act.get("only_while_stock_below"):
-                log.info("%s: %s for %s", skill, saving, ", ".join(self.goal_needs) or "the seeds of a tree plot")
+                log.info("%s: %s for %s", skill, saving, ", ".join(self.goal_needs) or "a tree plot's seeds or the ranch repairs")
                 target = saving
             elif skill == "Mining" and target.split()[:1] == ["smeltable"]:
                 target = self.smeltable_ore() or "best Ore Vein"
@@ -2233,6 +2233,11 @@ class Bot:
             tree = next((c for c in sorted(self.g.seedless_crops) if c.endswith(" Tree")), None)
             if tree:
                 return tree
+            # Ranching maintenance ("Repair All Possible") takes Normal Logs; Fletching and Firemaking
+            # had used them up (0 / 1 on the repair button). Keep `ranching.normal_logs` (100) in the bank.
+            logs = self.known_count("Normal Log")
+            if logs is not None and logs < self.cfg.get("ranching", {}).get("normal_logs", 100):
+                return "Normal Tree"
         wanted = [m for short in self.goal_needs.values() for m in short]
         for m in wanted:
             if skill == "Woodcutting" and m.endswith(" Log"):
@@ -2487,7 +2492,8 @@ class Bot:
             out.append((bar, scfg.get("keep_bars", 100)))
         # What a supply step gathers stays up to its goal: Normal Logs were cut to 800 (Fletching,
         # a scarecrow stack, Ranching repairs) and then sold back down to 250.
-        goals = {"Coal": self.cfg.get("mining", {}).get("coal_goal", 400)}  # Coal feeds Steel and better bars
+        goals = {"Coal": self.cfg.get("mining", {}).get("coal_goal", 400),  # Coal feeds Steel and better bars
+                 "Normal Log": self.cfg.get("ranching", {}).get("normal_logs", 100)}  # ranch repairs
         for act in self.rotation:
             cond = act.get("only_while_stock_below")
             if cond:
