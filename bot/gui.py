@@ -1767,8 +1767,15 @@ class App:
                 self.info["smelt"].configure(text="no rules" if wait is None and running else
                                              (f"check in {fmt_secs(wait)}" if wait is not None else "—"))
             wait = b.seconds_to_farm_check() if running else None
-            self.info["farm"].configure(text="off" if wait is None and running else
-                                        (f"check in {fmt_secs(wait)}" if wait is not None else "—"))
+            # Per tab how many plots grow, the empty ones for want of seeds, and when the next one is ripe.
+            tabs = getattr(b.g, "farm_tabs", {})
+            seedless = getattr(b.g, "seedless_tabs", set())
+            parts = [f"{t} {g}/{n}" + (" (no seeds)" if t in seedless and g < n else "") for t, (g, n) in tabs.items() if n]
+            ready = getattr(b, "farm_ready_at", float("inf"))
+            when = (f"next ripe in {fmt_secs(ready - time.time())}" if ready != float("inf") and ready > time.time()
+                    else (f"check in {fmt_secs(wait)}" if wait is not None else ""))
+            text = ", ".join(parts) + (f"\n{when}" if parts and when else when)
+            self.info["farm"].configure(text="off" if wait is None and running and not parts else (text or "—"))
         else:
             for key in ("activity", "smelt", "farm"):
                 self.info[key].configure(text="—")
@@ -1812,11 +1819,20 @@ class App:
             self.info["fire"].configure(text=f"To burn: {logs}" + (f". Next log at level {b.fire_next}" if b.fire_next else ""))
         else:
             self.info["fire"].configure(text="—")
-        if b and b.ranch:
-            names = {"happiness": "happy", "hunger": "food", "comfort": "comfort", "satisfaction": "satisfied"}
-            low = any(b.ranch.get(k, 100) < self.cfg.get("ranching", {}).get("warn_below", 60) for k in ("hunger", "comfort"))
-            self.info["ranch"].configure(text=", ".join(f"{names.get(k, k)} {v}%" for k, v in b.ranch.items()),
-                                         foreground=RED if low else TEXT)
+        lands = getattr(b, "ranch_lands", []) if b else []
+        if lands:
+            # One line per land: name, animals, the four bars (happy, food, upkeep, health); a low food or
+            # upkeep bar turns the row red.
+            short = (("happiness", "happy"), ("food", "food"), ("maintenance", "upkeep"), ("health", "health"))
+            warn = self.cfg.get("ranching", {}).get("warn_below", 60)
+            rows = []
+            for ld in lands:
+                st = ld.get("stats", {})
+                bars = ", ".join(f"{label} {st[k]}%" if k in st else f"{label} ?" for k, label in short)
+                animals = f" ({ld['animals'][0]}/{ld['animals'][1]})" if ld.get("animals") else ""
+                rows.append(f"{ld.get('name') or ld['land']}{animals}: {bars}")
+            low = any(v < warn for ld in lands for k, v in ld.get("stats", {}).items() if k in ("food", "maintenance"))
+            self.info["ranch"].configure(text="\n".join(rows), foreground=RED if low else TEXT)
         else:
             self.info["ranch"].configure(text="—", foreground=TEXT)
         if b and b.gear:

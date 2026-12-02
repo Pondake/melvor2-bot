@@ -308,6 +308,7 @@ class Bot:
         self.catalog = data.get("catalog", {})
         self.levels = {k: v for k, v in data.get("levels", {}).items() if k in SKILLS}
         self.ranch = data.get("ranch", {})
+        self.ranch_lands = data.get("ranch_lands", [])  # [{land, name, animals, stats}] from the overview
         if data.get("vitals"):
             self.vitals = Vitals(*data["vitals"])
 
@@ -315,7 +316,7 @@ class Bot:
         v = self.vitals
         data = {"food": self.food, "food_read_at": self.food_read_at, "fish_table": self.fish_table,
                 "fish_read_at": self.fish_read_at, "cooking_level": self.cooking_level,
-                "cooking_next": self.cooking_next, "fire_logs": self.fire_logs, "fire_next": self.fire_next, "known_targets": self.known_targets, "shop": self.shop, "ranch": self.ranch, "cards": self.cards, "gear": self.gear, "events": self.events[-400:], "slayer": self.slayer, "gold_seen": self.gold_seen, "plot_prices": self.plot_prices, "cycle": self.cycle_state(), "recipe_raw": self.recipe_raw, "thief_survey": getattr(self, "thief_survey", {}), "auto_eat_short": getattr(self, "auto_eat_short", {}), "too_hard": getattr(self, "too_hard", {}), "item_catalog": getattr(self, "item_catalog", {}), "quest": getattr(self, "quest", {}), "recipe_index": getattr(self, "recipe_index", {}), "gear_req": getattr(self, "gear_req", {}), "gear_req_skill": getattr(self, "gear_req_skill", {}), "goals_done": getattr(self, "goals_done", {}), "weapon": getattr(self, "weapon", {}), "hunt_survey": getattr(self, "hunt_survey", {}), "jars_on": getattr(self, "jars_on", {}), "stance_map": getattr(self, "stance_map", {}), "recipes_made": getattr(self, "recipes_made", {}), "gp_rate": getattr(self, "gp_rate", {}), "game_build": getattr(self, "game_build", None), "bar_extent": dict(self.g.bar_extent),
+                "cooking_next": self.cooking_next, "fire_logs": self.fire_logs, "fire_next": self.fire_next, "known_targets": self.known_targets, "shop": self.shop, "ranch": self.ranch, "ranch_lands": getattr(self, "ranch_lands", []), "cards": self.cards, "gear": self.gear, "events": self.events[-400:], "slayer": self.slayer, "gold_seen": self.gold_seen, "plot_prices": self.plot_prices, "cycle": self.cycle_state(), "recipe_raw": self.recipe_raw, "thief_survey": getattr(self, "thief_survey", {}), "auto_eat_short": getattr(self, "auto_eat_short", {}), "too_hard": getattr(self, "too_hard", {}), "item_catalog": getattr(self, "item_catalog", {}), "quest": getattr(self, "quest", {}), "recipe_index": getattr(self, "recipe_index", {}), "gear_req": getattr(self, "gear_req", {}), "gear_req_skill": getattr(self, "gear_req_skill", {}), "goals_done": getattr(self, "goals_done", {}), "weapon": getattr(self, "weapon", {}), "hunt_survey": getattr(self, "hunt_survey", {}), "jars_on": getattr(self, "jars_on", {}), "stance_map": getattr(self, "stance_map", {}), "recipes_made": getattr(self, "recipes_made", {}), "gp_rate": getattr(self, "gp_rate", {}), "game_build": getattr(self, "game_build", None), "bar_extent": dict(self.g.bar_extent),
                 "learn_queue": getattr(self, "learn_queue", []), "step_runs": getattr(self, "step_runs", {}), "armour_checked": getattr(self, "armour_checked", None), "inventory": self.inventory, "shop_read_at": self.shop_read_at, "catalog": self.catalog, "levels": self.levels,
                 "vitals": [v.hp, v.hp_max, v.food_heal, v.food_count] if v else None}
         try:
@@ -3034,8 +3035,12 @@ class Bot:
                     self.land_price = land[0] if land else None
                     if did and not self.g.dry_run:
                         self.event("farm", "Ranching: " + ", ".join(did))
-                    self.ranch = self.g.ranch_stats() or self.ranch
-                    low = [f"{k} {v}%" for k, v in self.ranch.items() if k in ("hunger", "comfort") and v < rcfg.get("warn_below", 60)]
+                    # Per land from the overview (an open enclosure shows none: then the last reading stays).
+                    lands = self.g.ranch_lands()
+                    if lands:
+                        self.ranch_lands = lands
+                    low = [f"{ld['land']} {k} {v}%" for ld in getattr(self, "ranch_lands", [])
+                           for k, v in ld["stats"].items() if k in ("food", "maintenance") and v < rcfg.get("warn_below", 60)]
                     if low:
                         log.warning("ranching: %s - feed or tend the animals by hand", ", ".join(low))
                         if now - getattr(self, "ranch_warned", 0.0) > 3600:

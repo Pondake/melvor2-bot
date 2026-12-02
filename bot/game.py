@@ -1396,6 +1396,22 @@ class Game:
         if not self.open_skill("Farming"):
             return done
         self.seedless_crops = set()
+        # The tab row says how many plots grow per tab ("Herbs / Growing: 3 / 3"): kept for the window.
+        row = self.read_union(0.08, 0.04, 0.85, 0.24)
+        self.farm_tabs: dict[str, tuple[int, int]] = {}
+        for tab in self.FARM_TABS:
+            head = find(row, tab, 0.85)
+            if not head:
+                continue
+            # OCR mangles the line ("Grovirg: 313", "Growing: O O", "Growttv O 1"): the numbers after the
+            # word, with the slash read as 1, | or a space.
+            for ln in row:
+                if 0 < ln.cy - head.cy < self.px(35) and abs(ln.x - head.x) < self.px(80) and re.match(r"Gr", ln.text):
+                    tail = re.sub(r"^\S*[A-Za-z]\S*\s*", "", ln.text.replace("O", "0").replace("o", "0")).strip()
+                    m = re.fullmatch(r"(\d{1,2}?)\s*[/1|l\s]\s*(\d{1,2})", tail)
+                    if m and int(m.group(1)) <= int(m.group(2)):
+                        self.farm_tabs[tab] = (int(m.group(1)), int(m.group(2)))
+                    break
         for n, tab in enumerate(self.FARM_TABS):
             # The tab row sits at 0.07-0.09 of the height at UI scale 0.68: a band from 0.08 found no tab
             # at all, so only the tab the page opened on was tended (ripe herbs waited for hours).
@@ -3178,6 +3194,45 @@ class Game:
             self.click(confirm, "confirm the land purchase", action=True, settle=1.2)
         after = self.ranch_land()
         return self.dry_run or not after or after[0] != before
+
+    RANCH_SLOTS = (("happiness", -80), ("food", 10), ("maintenance", 90), ("health", 10 ** 6))  # x from the card centre
+
+    def ranch_lands(self) -> list[dict]:
+        """Ranching overview (page open): per land its name, animals and the four bars as percent.
+
+        The bars are icons with a number (happiness, food, maintenance, health) and no words; the old
+        reader looked for "Hunger" and kept a stale reading ("food 0%" while every land stood at 100%).
+        Each number is placed by its x on the card, read at three scales; a slot still empty is read on
+        its own with a cleaned crop."""
+        lines = self.read_union(0.18, 0.08, 0.80, 0.95)
+        manage = [ln for ln in lines if "View" in ln.text and "Manage" in ln.text]
+        out = []
+        for land in sorted((ln for ln in lines if re.fullmatch(r"Land \d+", ln.text.strip())), key=lambda ln: (ln.cy, ln.cx)):
+            below = [ln for ln in lines if 0 < ln.cy - land.cy < self.px(90) and abs(ln.cx - land.cx) < self.px(170)]
+            name = next((ln.text.strip() for ln in sorted(below, key=lambda ln: ln.cy)
+                         if not ln.text.startswith("Animals")), "")
+            animals = next((tuple(map(int, m.groups())) for m in
+                            (re.search(r"Animals:?\s*(\d+)\s*/\s*(\d+)", ln.text) for ln in below) if m), None)
+            vm = min((m for m in manage if abs(m.cx + self.px(50) - land.cx) < self.px(150)),
+                     key=lambda m: abs(m.cy - land.cy), default=None)
+            stats: dict[str, int] = {}
+            if vm:
+                y, x0 = int(vm.cy + self.px(40)), int(land.cx - self.px(215))
+                for scale in (2, 3, 1.5):
+                    for ln in ocr.read(self.img, (x0, y, self.px(430), self.px(45)), self.ocr_scale(scale)):
+                        for m in re.finditer(r"(\d{1,4})\s*%", ln.text):
+                            pos = (ln.x + ln.w * (m.start(1) + len(m.group(1)) / 2) / max(len(ln.text), 1) - land.cx) / self.px(1)
+                            key = next(k for k, edge in self.RANCH_SLOTS if pos < edge)
+                            stats.setdefault(key, int(m.group(1)) % 1000)
+                for key, centre in (("happiness", -128), ("food", -35), ("maintenance", 50), ("health", 122)):
+                    if key not in stats:
+                        for text in self.white_text_reads(int(land.cx + self.px(centre - 45)), y, self.px(90), self.px(45)):
+                            m = re.search(r"(\d{1,3})\s*%", text)
+                            if m and int(m.group(1)) <= 100:
+                                stats[key] = int(m.group(1))
+                                break
+            out.append({"land": land.text.strip(), "name": name, "animals": animals, "stats": stats})
+        return out
 
     def ranch_stats(self) -> dict[str, int]:
         """Happiness, Hunger, Comfort and Satisfaction of the enclosure, in percent."""

@@ -610,7 +610,11 @@ into bars by rule. No game files are modified.
 - Farming (`tend_farm`): every look at the plots is a `read_union`; a single read missed the
   "Plant" button for hours. "Not enough Compost" next to the button does not stop planting, only
   "Not enough Seeds" does.
-- Ranching: only the stats bar is read (`ranch_stats`). The feeding and management tabs do not
+- Ranching overview: `ranch_lands` reads per land its name, animals and the four bars (happiness,
+  food, maintenance, health). They are icons with a number and no words, placed by x on the card; the
+  old word-based read kept a stale "food 0%" for a day while every land stood at 100%. The window shows
+  one line per land, and Farming per tab "Growing n/m" (`farm_tabs`, read loosely: "Grovirg: 313").
+- (Older:) Ranching: only the stats bar is read (`ranch_stats`). The feeding and management tabs do not
   open on background clicks. The page reopens where it was left; inside one enclosure the land
   overview (Repair all, "N Animals want pets", Pet All) is out of sight and "Return to Land"
   ignores posted clicks too: `tend_ranch` presses it with the real mouse when allowed. Pet All had
