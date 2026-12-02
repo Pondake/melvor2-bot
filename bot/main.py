@@ -1194,6 +1194,11 @@ class Bot:
         failed = getattr(self, "failed_recipes", {})
         self.failed_recipes = failed
         order = [r for r in order if time.time() - failed.get(f"{skill}|{r.name}", 0) > 7200]
+        # A Smithing step for pure xp may use the Sacrificial Anvil ("anvil": true): outputs are destroyed for
+        # their sale value, with a chance of 1.1x xp or 1.1x value. Never on a step whose items are needed.
+        tier = str(act.get("target", "")).split()[:1]
+        self.g.anvil_want = bool(skill == "Smithing" and act.get("anvil") and not act.get("until")
+                                 and not (tier and self.bar_reserved(tier[0])))  # never burn stockpiled bars
         for r in order:
             if not self.g.create_recipe(skill, r) or self.g.dry_run:
                 continue

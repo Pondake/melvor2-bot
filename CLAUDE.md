@@ -150,6 +150,10 @@ into bars by rule. No game files are modified.
   recipe skill now: a named target reads only its category (`recipe_location`), and the smelting errand
   leaves a Smithing step alone. The GUI has a for/until switch per row, target boxes that suggest the
   cards and recipes the bot has seen (type to filter), and rotation templates (`rotation_templates`).
+- Sacrificial Anvil (a Smithing step with "anvil": true, the Anvil tick in its row): outputs are destroyed
+  for their sale value. `set_anvil` reads the tick beside "Use Sacrificial Anvil" (`_anvil_box`) and clicks it;
+  every other Smithing create (smelting, gear, make_count, smith_one) turns it off first and makes nothing
+  when that fails, and a click that does not read as changed is clicked back. Not with until or stockpiled bars.
 - Gear smithing never spends a bar a rotation step gathers (`bar_reserved`: a "Smithing: Mithril Bar" or an
   until step on it); a "Mithril stock" rotation once saw its bars become a Mithril Platebody. An upgraded
   (u) piece counts as owned when smithing ahead. Ironsteel Bar is in `BAR_ORDER` (from Iron Ore).

@@ -1310,9 +1310,10 @@ class App:
                 "hi": tk.StringVar(value=int(hi) if not a.get("until") else 40),
                 "mode": tk.StringVar(value="until" if a.get("until") else "for"),
                 "until": tk.StringVar(value=int(a.get("until") or 1000)),
+                "anvil": tk.BooleanVar(value=bool(a.get("anvil"))),
                 "on": tk.BooleanVar(value=a.get("enabled", True)),
                 # Keys the form has no field for (only_while_below, categories ...) ride along.
-                "extra": {k: v for k, v in a.items() if k not in ("skill", "target", "minutes", "enabled", "until")}}
+                "extra": {k: v for k, v in a.items() if k not in ("skill", "target", "minutes", "enabled", "until", "anvil")}}
 
     def _rows_to_rotation(self) -> list[dict]:
         """The rotation as the form shows it; raises ValueError with a readable message."""
@@ -1344,6 +1345,8 @@ class App:
                     raise ValueError(f"Rotation {i}: 'to' must be at least 'from'.")
                 if hi:
                     act["minutes"] = lo if lo == hi else [lo, hi]
+            if act["skill"] == "Smithing" and row["anvil"].get() and "until" not in act:
+                act["anvil"] = True  # pure xp: outputs destroyed for their sale value
             if not row["on"].get():
                 act["enabled"] = False
             rotation.append(act)
@@ -1509,6 +1512,12 @@ class App:
                 ttk.Spinbox(amount, from_=0, to=600, increment=5, textvariable=row["hi"], width=4).pack(side="left", pady=2)
                 ttk.Label(amount, text="min").pack(side="left", padx=(4, 0))
             set_enabled(mode, row["skill"].get() not in OWN_RULES)
+            if row["skill"].get() == "Smithing":
+                anvil = ttk.Checkbutton(f, text="Anvil", variable=row["anvil"], cursor="hand2")
+                anvil.pack(side="left", padx=(0, 8))
+                set_enabled(anvil, not until)
+                Tip(anvil, "Sacrificial Anvil: what is made is destroyed for its sale value, with a chance of 1.1x xp "
+                           "or 1.1x value. Only for pure xp; never with 'until' (those items are wanted).")
             rm = button(f, "Remove", lambda i=i: self._remove(self.rot_rows, i, self._render_rotation), "Small.TButton")
             rm.pack(side="left", padx=(4, 0))
             set_enabled(rm, n > 1)

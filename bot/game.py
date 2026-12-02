@@ -1828,6 +1828,11 @@ class Game:
             log.warning("%s: recipe %s not found", skill, recipe.name)
             return False
         self.click(card, f"select {recipe.name}")
+        if skill == "Smithing":
+            want = bool(getattr(self, "anvil_want", False))
+            if self.set_anvil(want) is False and not want:
+                log.warning("smithing: Sacrificial Anvil may be on - %s not made", recipe.name)
+                return False  # never make bars or gear with the anvil on: they would be destroyed
         create = find(self.read(0.57, 0.70, 0.80, 0.98), "Create", 0.8)
         if not create:
             log.warning("%s: Create button not found", skill)
@@ -1835,9 +1840,67 @@ class Game:
         self.click(create, f"{skill}: make {recipe.name}", action=True)
         return True
 
+    # --- Sacrificial Anvil (Smithing): every output is destroyed for its sale value. Only a Smithing step
+    # that asks for it ("anvil": true) may run with it on; every other Smithing create turns it off first,
+    # or smelting bars and smithing gear would destroy what they make.
+
+    def _anvil_box(self) -> tuple[Line, bool] | None:
+        """(the checkbox, ticked) of "Use Sacrificial Anvil" in the recipe panel; None when not shown."""
+        lines = self.read_union(0.545, 0.70, 0.82, 0.98)
+        label = find(lines, "Use Sacrificial Anvil", 0.8)
+        if not label:
+            return None
+        img = self.img
+        y0, y1 = int(label.cy - self.px(14)), int(label.cy + self.px(14))
+        x0 = int(label.x + label.w + self.px(10))
+        x1 = min(int(x0 + self.px(340)), img.shape[1])
+        band = img[max(y0, 0):y1, x0:x1].max(axis=2).astype(int)
+        if band.size == 0:
+            return None
+        bg = int(np.median(band))
+        edge = ((band > bg + 15) & (band < 170)).sum(axis=0) / band.shape[0]
+        cols = [x for x, v in enumerate(edge) if 0.35 <= v <= 0.9]
+        groups: list[list[int]] = []
+        for x in cols:
+            if groups and x - groups[-1][-1] <= 2:
+                groups[-1].append(x)
+            else:
+                groups.append([x])
+        centres = [sum(g) / len(g) for g in groups]
+        pair = next(((a, b) for a, b in reversed(list(zip(centres, centres[1:])))
+                     if self.px(10) <= b - a <= self.px(32)), None)
+        if not pair:
+            return None
+        a, b = int(pair[0]) + 3, int(pair[1]) - 2
+        rows = (band > bg + 15).sum(axis=1)
+        inner = band[:, a:b][rows > 0][2:-2] if (rows > 0).sum() > 6 else band[:, a:b]
+        ticked = inner.size > 0 and (inner > 140).mean() > 0.06
+        box = Line("anvil", x0 + int(pair[0]), y0, int(pair[1] - pair[0]), y1 - y0)
+        return box, bool(ticked)
+
+    def set_anvil(self, on: bool) -> bool | None:
+        """Put the Sacrificial Anvil tick to `on`. True when it is so now, False when it would not change
+        (locked: Iridan Major Node 1 in Astrology), None when the box is not on screen."""
+        found = self._anvil_box()
+        if not found:
+            return None
+        box, ticked = found
+        if ticked == on:
+            return True
+        self.click(box, "sacrificial anvil " + ("on" if on else "off"), settle=0.4, action=True)
+        again = self._anvil_box()
+        ok = bool(again and again[1] == on)
+        if not ok:
+            # The tick did not read as changed. If the click did toggle it, a box the bot cannot read as
+            # "on" would stay on and destroy the next bars: click once more, back to how it was.
+            log.warning("smithing: the Sacrificial Anvil did not turn %s - clicked back", "on" if on else "off")
+            self.click(box, "sacrificial anvil back", settle=0.4, action=True)
+        return ok
+
     def make_count(self, skill: str, category: str, recipe_name: str, count: int, seconds_each: float) -> int:
         """Make about `count` of a recipe, then press Stop (Create keeps going until the input runs out).
         Returns how many were started for (0 when it did not start)."""
+        self.anvil_want = False  # made to be used: never destroyed on the anvil
         if not self.open_skill(skill):
             return 0
         recipes = [r for r in self.category_recipes(skill, category) if similar(r.name, recipe_name) >= 0.85]
@@ -3864,6 +3927,7 @@ class Game:
         Create keeps going until the bars run out, so the bot presses Stop as soon as the first
         one is done (the recipe takes a few seconds).
         """
+        self.anvil_want = False  # gear to wear: never destroyed on the anvil
         if not self.open_skill("Smithing"):
             return False
         recipes = [r for r in self.category_recipes("Smithing", category) if similar(r.name, recipe_name) >= 0.9]
@@ -4259,6 +4323,9 @@ class Game:
             log.warning("smelt: recipe %s not found", bar)
             return False
         self.click(card, f"select {bar}")
+        if self.set_anvil(False) is False:
+            log.warning("smelt: Sacrificial Anvil may be on - %s not smelted", bar)
+            return False
         right = self.read(0.57, 0.70, 0.76, 0.98)
         create = find(right, "Create", 0.8)
         if not create:
