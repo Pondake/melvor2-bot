@@ -546,6 +546,10 @@ into bars by rule. No game files are modified.
   start of every tick and when a skill page does not open, but only with a known info title and
   never when the text mentions buying, selling or deleting. When pages keep failing, open_skill
   saves `logs/stuck.png`, presses Escape (harmless in the game) and the journal gets a warning.
+- The Steam overlay (Shift+Tab: "Game Overview", friends list, "Back to Game" top right) swallows every
+  posted click; on 2026-12-02 it covered the game for an hour. After two pages that would not open,
+  `Game.steam_overlay` reads the top-right strip (at most once a minute) and closes it with the real mouse
+  when the user is away; otherwise the journal says to press Shift+Tab.
 - Right after containers are opened the bank header can be unreadable for a few seconds:
   `_open_bank` waits and saves `logs/bank_not_open.png` when it still fails.
 - Turn length follows the skill level (`Bot.level_factor`): the configured minutes times

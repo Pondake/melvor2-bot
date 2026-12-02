@@ -4063,6 +4063,28 @@ class Game:
             return "loaded"
         return "game" if self._measure_scale() else "loading"
 
+    def steam_overlay(self) -> str | None:
+        """The Steam overlay (Shift+Tab) over the game swallows every posted click: on 2026-12-02 it
+        stayed open for an hour and no page opened. Only the real mouse closes it ("Back to Game" with
+        its X, top right). Returns "closed", "open" (left open: the real mouse may not be used now) or
+        None when no overlay is seen."""
+        lines = self.read_union(0.70, 0.0, 1.0, 0.09)
+        back = find(lines, "Back to Game", 0.8)
+        if not back:
+            return None
+        if not (self.real_ok and not self.dry_run and self.real_ok()):
+            return "open"
+        try:
+            with self.win.real_mouse() as m:
+                m.click(back.cx, back.cy, settle=1.0)
+                if find(self.read_union(0.70, 0.0, 1.0, 0.09), "Back to Game", 0.8):
+                    # The X sits right of the label, about two text heights away.
+                    m.click(back.x + back.w + back.h * 2, back.cy, settle=1.0)
+        except Exception as e:  # noqa: BLE001 - a failed real click leaves it for the next look
+            log.warning("steam overlay: real mouse failed (%s)", e)
+            return "open"
+        return "open" if find(self.read_union(0.70, 0.0, 1.0, 0.09), "Back to Game", 0.8) else "closed"
+
     def dismiss_popup(self) -> str | None:
         """Close an info pop-up ("New Unlock! Quests") when one covers the page.
 

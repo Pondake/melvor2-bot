@@ -2926,6 +2926,15 @@ class Bot:
                 self.event("warn", f"Bank almost full: {st.bank_used} of {st.bank_max} slots")
                 self.last_bank_warn = now
 
+        if self.g.stuck_count >= 2 and now - getattr(self, "overlay_checked", 0) > 60:
+            self.overlay_checked = now
+            overlay = self.g.steam_overlay()
+            if overlay == "closed":
+                self.g.stuck_count = 0
+                self.event("game", "Closed the Steam overlay that covered the game")
+            elif overlay == "open" and now - self.last_stuck_warn > 1800:
+                self.event("warn", "The Steam overlay covers the game (Shift+Tab closes it); the bot closes it once you are away")
+                self.last_stuck_warn = now
         if self.g.stuck_count >= 6 and now - self.last_stuck_warn > 1800:
             self.event("warn", "The game does not react: no page opens. Something covers it; picture in logs/stuck.png")
             self.last_stuck_warn = now
