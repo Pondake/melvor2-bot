@@ -2402,6 +2402,7 @@ class Bot:
             short = [(have, need) for have, need in card["costs"] if have < need]
             if short or not card["enabled"]:
                 log.info("scarecrow: not affordable yet (%s)", ", ".join(f"{h}/{n}" for h, n in card["costs"]) or "costs unread")
+                self.scarecrow_retry = time.time() + 3600  # no bank and shop trip every 10 min meanwhile
                 return
             if (self.gold or 0) - gold_need < self.keep_gold():
                 log.info("scarecrow: would go below the gold to keep")
@@ -2435,6 +2436,10 @@ class Bot:
                 self.event("gear", f"{e['name']} topped up for {skill} (+{e['topped_up']})")
             elif e.get("equipped"):
                 log.info("gear: equipped %s for %s", e["name"], skill)
+                if e["name"].startswith("Fireflies in a Jar"):
+                    # A worn jar leaves the bank: without this note check_fireflies took it as used up and
+                    # made another one within the hour.
+                    self.jars_on[skill] = time.time()
                 self.event("gear", f"{e['name']} equipped for {skill}" + (f" ({', '.join(e['bonuses'])})" if e["bonuses"] else ""))
                 worn.setdefault(skill, []).append(e["name"])
             elif e["stack"] >= 1 and not any(s["state"] in ("free", "taken") and "potion" in e["name"].lower()
@@ -3126,7 +3131,8 @@ class Bot:
             # and Firemaking use the logs up again within the hour.
             if (fcfg2.get("use_scarecrow", True) and self.current["skill"] not in ("Thieving", "Combat")
                     and (now - self.scarecrow_checked >= 3 * 3600
-                         or (not self.scarecrow_worn and logs >= 500 and now - self.scarecrow_checked >= 600))):
+                         or (not self.scarecrow_worn and logs >= 500 and now - self.scarecrow_checked >= 600
+                             and now >= getattr(self, "scarecrow_retry", 0)))):
                 self.scarecrow_checked = now
                 self.check_scarecrow()
             ffcfg = self.cfg.get("fireflies", {})
