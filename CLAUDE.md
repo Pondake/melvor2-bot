@@ -150,6 +150,10 @@ into bars by rule. No game files are modified.
   recipe skill now: a named target reads only its category (`recipe_location`), and the smelting errand
   leaves a Smithing step alone. The GUI has a for/until switch per row, target boxes that suggest the
   cards and recipes the bot has seen (type to filter), and rotation templates (`rotation_templates`).
+- Ranged upgrades (with a Ranged Combat step): `_check_bow` puts on the best "<tier> Bow" the Ranged level
+  allows (tiers from the Fletching recipe index, levels from the recipe or `BOW_GUESS`), fletched when missing;
+  a bow from elsewhere stays on. `ammo.arrows` "best" (default) follows the Ranged level (`best_arrows`).
+  A Shop item with bow/arrow/quiver/ranged in its name gets one journal note (`ranged_shop_seen`).
 - Gear only for the styles the rotation fights with (`combat_styles`): an enabled Combat step means melee
   ("loadout": "Ranged"/"Magic" or the target names another style); without one the armour check does not run.
 - Sacrificial Anvil (a Smithing step with "anvil": true, the Anvil tick in its row): outputs are destroyed

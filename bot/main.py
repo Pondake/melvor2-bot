@@ -507,7 +507,9 @@ class Bot:
         if not force and time.time() - getattr(self, "ammo_checked", 0.0) < 1800:
             return
         self.ammo_checked = time.time()
-        name, goal = acfg.get("arrows", "Stone Arrows"), acfg.get("goal", 200)
+        name, goal = acfg.get("arrows", "best"), acfg.get("goal", 200)
+        if name == "best":  # the best arrows the Ranged level allows; Stone Arrows when none is known yet
+            name = self.best_arrows() or "Stone Arrows"
         known = self.known_count(name)
         if known is not None and known < acfg.get("min", 50):
             if self.make_item(name, goal):
@@ -1882,6 +1884,7 @@ class Bot:
             if ("Ranged" in styles and acfg.get("ranged", True) and before is not None and self.g.open_combat()
                     and self.g.set_loadout("Ranged")):
                 self._check_ranged_armour(changed)
+                self._check_bow(changed)
         finally:
             if before and self.g.open_combat() and similar(self.g.loadout() or "", before) < 0.9:
                 self.g.set_loadout(before)
@@ -2076,6 +2079,70 @@ class Bot:
             if skill in ("Crafting", "Beastcrafting") and len(words) >= 2 and words[-1] in self.RANGED_PIECES:
                 tiers.add(" ".join(words[:-1]))
         return sorted(tiers, key=lambda t: (self.RANGED_GUESS.get(t, 50), t))
+
+    # Ranged weapons from Fletching. Levels are read from each recipe (`gear_level`); until then these
+    # guesses. Tiers come from the recipe index: "<tier> Bow" (no Crossbows) and "<tier> Arrows".
+    BOW_GUESS = {"Normal": 1, "Oak": 5, "Willow": 20, "Teak": 25, "Maple": 30, "Mahogany": 35, "Yew": 40,
+                 "Magic": 50, "Redwood": 60}
+    ARROW_GUESS = {"Stone": 1, "Copper": 5, "Iron": 10, "Steel": 20, "Mithril": 30, "Adamant": 40, "Rune": 50,
+                   "Dragon": 60}
+
+    def fletching_tiers(self, piece: str, guess: dict) -> list[str]:
+        """Tiers of a Fletching item the recipe index knows ("Normal", "Oak" ... for "Bow"), lowest first."""
+        tiers = set()
+        for name, (skill, _cat) in self.recipe_index.get("items", {}).items():
+            words = name.split()
+            if (skill == "Fletching" and len(words) == 2 and words[1] == piece
+                    and words[0] not in ("Headless", "Short", "Long")):
+                tiers.add(words[0])
+        return sorted(tiers, key=lambda t: (guess.get(t, 99), t))
+
+    def ranged_allows(self, tier: str, piece: str, guess: dict) -> bool:
+        name = f"{tier} {piece}"
+        need = self.gear_req.get(name)
+        if need is None and name in self.recipe_index.get("items", {}):
+            need = self.gear_level(tier, piece)
+        if need is None or need >= 99:
+            need = guess.get(tier, 99)
+        return need <= (self.levels.get(self.gear_req_skill.get(name, "Ranged")) or 1)
+
+    def _check_bow(self, changed: list[str]) -> None:
+        """Ranged loadout (selected): the best bow the Ranged level allows; made in Fletching when missing.
+        A bow from elsewhere (not a normal Fletching tier) is left on."""
+        tiers = self.fletching_tiers("Bow", self.BOW_GUESS)
+        order = {t: i for i, t in enumerate(tiers)}
+
+        def rank(name: str) -> float:
+            words = name.split()
+            if len(words) == 2 and words[1] == "Bow" and words[0] in order:
+                return order[words[0]]
+            return 1000 if "bow" in name.lower() else -1  # another bow: keep it; no bow at all: replace
+
+        wearable = [t for t in tiers if self.ranged_allows(t, "Bow", self.BOW_GUESS)]
+        for tier in reversed(wearable):
+            name = f"{tier} Bow"
+            if not self.g._open_bank():
+                return
+            info = self.g.gear_panel(name)
+            self.g._clear_bank_search()
+            if info and info["worn"]:
+                return
+            if info and info["stack"]:
+                if self.g.equip_gear(name, keep=lambda w, n=name: rank(w) >= rank(n)):
+                    changed.append(f"put on {name} (Ranged)")
+                else:
+                    log.info("ranged: %s in the bank but not put on (slot holds: %s)", name, info.get("replaces") or "?")
+                return
+            if self.make_item(name, 1, why="for the Ranged set"):
+                if self.g.equip_gear(name, keep=lambda w, n=name: rank(w) >= rank(n)):
+                    changed.append(f"fletched and put on {name} (Ranged)")
+                return
+
+    def best_arrows(self) -> str | None:
+        """The best arrows the Ranged level allows, among those the recipe index knows."""
+        tiers = [t for t in self.fletching_tiers("Arrows", self.ARROW_GUESS)
+                 if self.ranged_allows(t, "Arrows", self.ARROW_GUESS)]
+        return f"{tiers[-1]} Arrows" if tiers else None
 
     def _check_ranged_armour(self, changed: list[str]) -> None:
         """The Ranged loadout (selected): per piece the best leather tier the levels allow, crafted
@@ -2427,6 +2494,11 @@ class Bot:
         if self.auto_eat_wanted() and "Combat Upgrades" not in categories:
             categories.append("Combat Upgrades")
         self.shop = self.g.survey_shop(categories)
+        seen = self.__dict__.setdefault("ranged_shop_seen", set())
+        for e in self.shop:
+            if re.search(r"\b(bow|arrows?|quiver|ranged|archer)", e["name"], re.I) and e["name"] not in seen:
+                seen.add(e["name"])
+                self.event("game", f"Shop ({e['category']}) has a ranged item: {e['name']}")
         if "Combat Upgrades" not in scfg.get("categories", []):
             # Looked at only for Auto Eat: the other combat upgrades are not on the list.
             self.shop = [e for e in self.shop if e["category"] != "Combat Upgrades" or e["name"].startswith("Auto Eat")]
