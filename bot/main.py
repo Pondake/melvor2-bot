@@ -1869,11 +1869,15 @@ class Bot:
         # the Melee loadout selected, leather on the Ranged one, and the user's choice is put back.
         before = self.g.loadout() if self.g.open_combat() else None
         try:
-            if before is None or similar(before, "Melee") >= 0.9 or self.g.set_loadout("Melee"):
+            styles = self.combat_styles()
+            if "Melee" not in styles:
+                log.info("armour: no melee Combat step in the rotation - metal armour left alone")
+            elif before is None or similar(before, "Melee") >= 0.9 or self.g.set_loadout("Melee"):
                 self._check_melee_armour(acfg, defence, changed)
             else:
                 log.info("armour: the Melee loadout could not be selected - metal armour left alone")
-            if acfg.get("ranged", True) and before is not None and self.g.open_combat() and self.g.set_loadout("Ranged"):
+            if ("Ranged" in styles and acfg.get("ranged", True) and before is not None and self.g.open_combat()
+                    and self.g.set_loadout("Ranged")):
                 self._check_ranged_armour(changed)
         finally:
             if before and self.g.open_combat() and similar(self.g.loadout() or "", before) < 0.9:
@@ -1991,6 +1995,17 @@ class Bot:
                                 or self.g.smith_one(f"{tier} Gear", name)):
                             changed.append(f"smithed {name} ahead (worn from {stat} {need})")
                     break
+
+    def combat_styles(self) -> set[str]:
+        """Which combat styles the rotation fights with: gear is only made and put on for those. An enabled
+        Combat step is melee unless it names another loadout ("loadout": "Ranged" / "Magic", or the target)."""
+        styles = set()
+        for a in self.rotation:
+            if a.get("skill") != "Combat" or not a.get("enabled", True):
+                continue
+            named = f"{a.get('loadout', '')} {a.get('target', '')}".lower()
+            styles.add("Ranged" if "ranged" in named else "Magic" if "mag" in named else "Melee")
+        return styles
 
     @staticmethod
     def tier_bar(tier: str) -> str:
@@ -3027,7 +3042,7 @@ class Bot:
             tier, old_tier = tiers(self.levels) + tiers(soon), tiers(last) + tiers(soon_last)
             # A check takes about three minutes of bank work: only when Defence reaches a new tier
             # (10, 20, 30 ...) or every few hours, not on every level.
-            if (acfg.get("enabled", True) and self.current["skill"] not in ("Thieving", "Combat")
+            if (acfg.get("enabled", True) and self.current["skill"] not in ("Thieving", "Combat") and self.combat_styles()
                     and (tier != old_tier or now - last.get("t", 0) >= acfg.get("every_hours", 6) * 3600)):
                 self.check_armour()
             fcfg2 = self.cfg.get("farming", {})

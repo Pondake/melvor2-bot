@@ -150,6 +150,8 @@ into bars by rule. No game files are modified.
   recipe skill now: a named target reads only its category (`recipe_location`), and the smelting errand
   leaves a Smithing step alone. The GUI has a for/until switch per row, target boxes that suggest the
   cards and recipes the bot has seen (type to filter), and rotation templates (`rotation_templates`).
+- Gear only for the styles the rotation fights with (`combat_styles`): an enabled Combat step means melee
+  ("loadout": "Ranged"/"Magic" or the target names another style); without one the armour check does not run.
 - Sacrificial Anvil (a Smithing step with "anvil": true, the Anvil tick in its row): outputs are destroyed
   for their sale value. `set_anvil` reads the tick beside "Use Sacrificial Anvil" (`_anvil_box`) and clicks it;
   every other Smithing create (smelting, gear, make_count, smith_one) turns it off first and makes nothing
