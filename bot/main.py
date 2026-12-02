@@ -1187,7 +1187,10 @@ class Bot:
                 order += close + [r for r in ranked if r not in close]
         wanted = str(act.get("target", ""))
         order.sort(key=lambda r: similar(r.name, wanted) < 0.8)  # a named recipe goes first
-        if (act.get("only") or act.get("until")) and wanted:  # a supply or until step: that recipe or nothing
+        # A supply or until step, or a Smithing step that names its recipe ("Smithing: Mithril Bar" fell back
+        # to Copper Bar when the Mithril Ore ran out): that recipe or nothing.
+        named = wanted and not re.match(r"(best|least|random|level\s*\d)", wanted, re.I)
+        if (act.get("only") or act.get("until") or (skill == "Smithing" and named)) and wanted:
             order = [r for r in order if similar(r.name, wanted) >= 0.8]
         # A recipe that did not start lacks an ingredient the bot cannot see (only the first is
         # read): leave it alone for two hours instead of trying it every round.
