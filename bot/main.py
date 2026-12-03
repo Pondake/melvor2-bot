@@ -1259,7 +1259,10 @@ class Bot:
         # read): leave it alone for two hours instead of trying it every round.
         failed = getattr(self, "failed_recipes", {})
         self.failed_recipes = failed
-        order = [r for r in order if time.time() - failed.get(f"{skill}|{r.name}", 0) > 7200]
+        if not named:
+            # A step that names its recipe gets one try per turn anyway: Mithril Bar failed at 0 Coal, rested
+            # two hours, and the next turn skipped it right after the Coal step had mined 274 Coal.
+            order = [r for r in order if time.time() - failed.get(f"{skill}|{r.name}", 0) > 7200]
         # A Smithing step for pure xp may use the Sacrificial Anvil ("anvil": true): outputs are destroyed for
         # their sale value, with a chance of 1.1x xp or 1.1x value. Never on a step whose items are needed.
         tier = str(act.get("target", "")).split()[:1]
