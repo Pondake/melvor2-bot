@@ -2909,6 +2909,9 @@ class Bot:
                     continue  # its second ingredient (Coal) was missing: no new try every errand round
                 log.info("rule: %s ore %d >= %d -> smelt %s", rule["bar"], have[0], rule["min_ore"], bar)
                 if not self.g.smelt(bar):
+                    # Not even pressed (no Create: e.g. Mithril Bar with 0 Coal): rest too, or it is tried
+                    # again every errand round, all evening.
+                    failed[bar] = time.time()
                     continue
                 if not self.g.dry_run:
                     time.sleep(2.5)

@@ -4362,7 +4362,8 @@ class Game:
         if self.set_anvil(False) is False:
             log.warning("smelt: Sacrificial Anvil may be on - %s not smelted", bar)
             return False
-        right = self.read(0.57, 0.70, 0.76, 0.98)
+        # Create sits at 0.76 of the width at UI scale 1.10: a strip ending there read only "Cr".
+        right = self.read(0.57, 0.70, 0.88, 0.98)
         create = find(right, "Create", 0.8)
         if not create:
             log.warning("smelt: Create button not found")
