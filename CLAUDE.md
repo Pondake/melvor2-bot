@@ -148,6 +148,9 @@ into bars by rule. No game files are modified.
   card name found nothing, and an unknown count restarted the stall timer every tick, so "Teak until 5000" never
   ended. The running card is the best match over all grid pages, and a re-scrolled card counts as running only
   with a Stop button: with Oak running, Teak (0.82 alike) was marked as running and the bot cut Oak for 10 hours.
+- An until step's item is never smelted (`until_gathering`), and its 30-minute stall clock runs only while the
+  step's skill runs: "Iron Ore until 3250" lost 304 ore to Steel Bars, spent 33 of 47 minutes smelting, and
+  ended "for no ore".
 - Watchdog (Woodcutting, Mining): when the status bar shows another card than the step started (`target_name`)
   for `mismatch_minutes` (15), the journal gets a warning and the target check runs again.
 - "until" steps (`"until": 1000`, target = the item, or `item`): the step runs until the bank holds that

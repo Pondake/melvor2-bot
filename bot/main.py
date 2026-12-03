@@ -393,6 +393,14 @@ class Bot:
         have = self.known_count(item)
         return (have, int(goal)) if have is not None and have >= int(goal) else None
 
+    def until_gathering(self, item: str) -> bool:
+        """Does an enabled "until" step of the rotation still collect `item` (goal not reached yet)?"""
+        for act in self.rotation:
+            if act.get("enabled", True) and act.get("until") and same_item(self.until_item(act), item):
+                if not self.until_reached(act):
+                    return True
+        return False
+
     def known_count(self, name: str) -> int | None:
         """Pieces of `name` in the bank as last seen: the stock list, else the Firemaking page."""
         known = self.stock(name, 12 * 3600)
@@ -2832,6 +2840,11 @@ class Bot:
             # allows it. Try the highest unlocked bar first and fall back when it does not start
             # (its second ingredient, Coal, is not read).
             ore = self.ORE_FOR_BAR.get(rule["bar"], rule["bar"].replace(" Bar", " Ore"))
+            if self.until_gathering(ore):
+                # An until step collects this ore: smelting it made "Iron Ore until 3250" lose 304 ore,
+                # its count never rose and the step gave up after 30 minutes.
+                log.info("smelting: %s is kept for a rotation goal - no %s now", ore, rule["bar"])
+                continue
             rank = BAR_ORDER.index(rule["bar"]) if rule["bar"] in BAR_ORDER else len(BAR_ORDER)
             better = [bar for bar in counts if bar != rule["bar"] and bar in BAR_ORDER
                       and self.ORE_FOR_BAR.get(bar, bar.replace(" Bar", " Ore")) == ore
@@ -3016,6 +3029,10 @@ class Bot:
             last, since = self.until_progress
             if have is not None and (last is None or have > last):
                 self.until_progress = (have, now)
+            elif st.skill != self.current["skill"]:
+                # Not running now (a smelt or another errand holds the game): that time is no stall.
+                # 33 of the 47 minutes of an Iron Ore step were smelting, and it gave up "for no ore".
+                self.until_progress = (last, now)
             elif now - since >= self.cfg.get("until_stall_minutes", 30) * 60:
                 # Nothing came in for half an hour (no input left, or the count is not seen): go on.
                 self.next_activity(f"no more {self.until_item(self.current)} for {self.cfg.get('until_stall_minutes', 30)} min")
