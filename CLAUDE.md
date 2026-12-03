@@ -148,6 +148,8 @@ into bars by rule. No game files are modified.
   card name found nothing, and an unknown count restarted the stall timer every tick, so "Teak until 5000" never
   ended. The running card is the best match over all grid pages, and a re-scrolled card counts as running only
   with a Stop button: with Oak running, Teak (0.82 alike) was marked as running and the bot cut Oak for 10 hours.
+- Watchdog (Woodcutting, Mining): when the status bar shows another card than the step started (`target_name`)
+  for `mismatch_minutes` (15), the journal gets a warning and the target check runs again.
 - "until" steps (`"until": 1000`, target = the item, or `item`): the step runs until the bank holds that
   many (`Bot.until_reached`, counts from the item notices), and is skipped while it does; with no new
   pieces for `until_stall_minutes` (30) it moves on. Sales keep those items up to the goal. Smithing is a

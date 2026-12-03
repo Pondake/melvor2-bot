@@ -3216,6 +3216,21 @@ class Bot:
         if goal and skill in RECIPE_SKILLS and st.level and st.level >= goal and len(self.rotation) > 1:
             self.next_activity(f"{skill} reached level {goal}")
             return
+        # Watchdog: the card the step started must be what the game does. On 2026-12-03 the step said Teak
+        # Tree while the game cut Oak Tree for 10 hours and every check reported "already running".
+        want = getattr(self, "target_name", "")
+        if (skill in ("Woodcutting", "Mining") and want and st.skill == skill and st.detail
+                and similar(st.detail, want) < 0.9
+                and want.lower().replace(" ", "") not in st.detail.lower().replace(" ", "")):  # "Copper Ore Ill"
+            since = getattr(self, "mismatch_since", None) or now
+            self.mismatch_since = since
+            if now - since >= self.cfg.get("mismatch_minutes", 15) * 60:
+                log.warning("watchdog: the step runs %s but the game does %s - starting it again", want, st.detail)
+                self.event("warn", f"{skill}: the step wants {want}, the game does {st.detail}; started it again")
+                self.mismatch_since = now
+                self.verify = True  # forces the target check below
+        else:
+            self.mismatch_since = None
         if skill in ("Cooking", "Firemaking", "Combat", *RECIPE_SKILLS):
             self.verify = False  # leave a running batch alone; the next one is picked when it ends
         elif self.verify or leveled or (skill != "Fishing" and now - self.last_reselect >= reselect):
