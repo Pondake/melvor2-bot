@@ -394,12 +394,10 @@ class Bot:
         return (have, int(goal)) if have is not None and have >= int(goal) else None
 
     def until_gathering(self, item: str) -> bool:
-        """Does an enabled "until" step of the rotation still collect `item` (goal not reached yet)?"""
-        for act in self.rotation:
-            if act.get("enabled", True) and act.get("until") and same_item(self.until_item(act), item):
-                if not self.until_reached(act):
-                    return True
-        return False
+        """Is `item` the goal of an enabled "until" step? Then it is a stockpile: never smelted away, also
+        once the goal is reached (3,000 Iron Ore went into Iron Bars seven minutes after its goal was met)."""
+        return any(act.get("enabled", True) and act.get("until") and same_item(self.until_item(act), item)
+                   for act in self.rotation)
 
     def known_count(self, name: str) -> int | None:
         """Pieces of `name` in the bank as last seen: the stock list, else the Firemaking page."""
