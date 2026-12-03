@@ -420,6 +420,25 @@ class Bot:
         if not got:
             return
         name, count = got
+        # A cut notice ("Iron O") left the "Iron Ore" count unchanged, and the Iron Ore until step gave up.
+        # Take the one known name that starts with the cut one.
+        # Only a clearly cut last word counts: "Teak Log" against "Teak Logs" is no cut.
+        known = {self.until_item(a) for a in self.rotation if a.get("until")} | set(self.inventory)
+
+        def cut_of(full: str) -> bool:
+            a, b = name.split(), full.split()
+            if not (len(a) == len(b) >= 2 and [w.lower() for w in a[:-1]] == [w.lower() for w in b[:-1]]):
+                return False
+            last, full_last = a[-1].lower(), b[-1].lower()
+            if full_last.startswith(last) and len(last) <= len(full_last) - 2:
+                return True  # cut: "Iron O"
+            return len(last) == len(full_last) and similar(last, full_last) >= 0.6  # misread: "Iron ure"
+
+        goals = {self.until_item(a) for a in self.rotation if a.get("until")}
+        # Goal items first: the stock list already holds misread names ("Iron ure"), which match themselves.
+        longer = {k for k in goals if k and cut_of(k)} or {k for k in known if k and k != name and cut_of(k)}
+        if len(longer) == 1:
+            name = longer.pop()
         plus = getattr(self.g, "last_drop_plus", None)
         if plus and count <= plus and not self.known_item(name):
             # The bank holds no more than just came in: the first of its kind. Learn what it is.
@@ -2995,6 +3014,10 @@ class Bot:
             self.smelting = True
             self.smelt_since = time.time()
         if self.smelting:
+            if hasattr(self, "until_progress"):
+                # The tick ends here while smelting, so the until step's stall clock is held from here
+                # (it skipped the pause below and called a 10-minute run after a smelt a 30-minute stall).
+                self.until_progress = (self.until_progress[0], now)
             if st.skill == "Smithing":
                 # A big pile (3,000 Iron Ore) smelts for two hours, and meanwhile nothing else ran, not
                 # even the farm. After `smelting.max_minutes` the rotation takes over again, and the

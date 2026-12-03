@@ -151,6 +151,10 @@ into bars by rule. No game files are modified.
 - An until step's item is never smelted (`until_gathering`), and its 30-minute stall clock runs only while the
   step's skill runs: "Iron Ore until 3250" lost 304 ore to Steel Bars, spent 33 of 47 minutes smelting, and
   ended "for no ore".
+- Item notices are often cut or misread ("Iron O", "Iron ure"); `track_drop` maps them to the one goal item
+  (else stock-list name) whose last word they cut or resemble at equal length ("Teak Log" stays apart from
+  "Teak Logs"). Without that the "Iron Ore" count never rose and the until step stalled. The smelt hold
+  returns before the until check, so it holds the stall clock itself.
 - Watchdog (Woodcutting, Mining): when the status bar shows another card than the step started (`target_name`)
   for `mismatch_minutes` (15), the journal gets a warning and the target check runs again.
 - "until" steps (`"until": 1000`, target = the item, or `item`): the step runs until the bank holds that
