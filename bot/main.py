@@ -376,8 +376,12 @@ class Bot:
 
     @staticmethod
     def until_item(act: dict) -> str:
-        """The item an "until" step counts: `item`, else its target ("Coal", "Ironsteel Bar")."""
-        return str(act.get("item") or act.get("target") or "").strip()
+        """The item an "until" step counts: `item`, else its target ("Coal", "Ironsteel Bar"). A tree card
+        gives logs: "Teak Tree" counts "Teak Log" (the card name is no item, so the goal was never reached)."""
+        item = str(act.get("item") or act.get("target") or "").strip()
+        if act.get("skill") == "Woodcutting" and item.endswith(" Tree"):
+            item = item[:-len(" Tree")] + " Log"
+        return item
 
     def until_reached(self, act: dict) -> tuple[int, int] | None:
         """(pieces in the bank, goal) when an "until" step has its goal, else None."""
@@ -2977,7 +2981,10 @@ class Bot:
                 self.next_activity(f"{done[0]:,} {self.until_item(self.current)}, goal {done[1]:,} reached")
                 return
             have = self.known_count(self.until_item(self.current))
-            last, since = getattr(self, "until_progress", (None, now))
+            if not hasattr(self, "until_progress"):
+                # Stored, or an unknown count restarted the half hour on every tick and the step never ended.
+                self.until_progress = (None, now)
+            last, since = self.until_progress
             if have is not None and (last is None or have > last):
                 self.until_progress = (have, now)
             elif now - since >= self.cfg.get("until_stall_minutes", 30) * 60:

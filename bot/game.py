@@ -906,7 +906,9 @@ class Game:
         on_screen = sorted(self._cards_on_screen(spec, running), key=lambda c: similar(c.name, card.name), reverse=True)
         for c in on_screen[:1]:  # the best match only, never the first that is "close enough"
             if similar(c.name, card.name) >= 0.8 and c.button:
-                if c.active:
+                # Only a Stop button proves it runs. The page's own "running" mark is the best match on
+                # this page alone: with Oak Tree running, Teak Tree (0.82 alike) was marked and never clicked.
+                if c.active and re.search(r"\bStop\b", c.button.text):
                     return c.name
                 self.click(c.button, f"{skill}: {c.name}", action=True)
                 if spec.panel_start and not self.dry_run:
