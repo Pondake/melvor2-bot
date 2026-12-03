@@ -557,9 +557,12 @@ class Game:
                 if m and int(m.group(2)) >= 50 and int(m.group(1)) <= int(m.group(2)):
                     used, total = int(m.group(1)), int(m.group(2))
         # "Level 27 ... 36s left to Level 28": the lower number is the current level ("Leve127" = OCR).
-        levels = [int(n) for n in re.findall(r"Leve[l1I]\s?(\d{1,3})", " ".join(ln.text for ln in bar))]
-        levels = [n for n in levels if 1 <= n <= 120]
-        return Status(skill, detail, used, total, min(levels) if levels else None,
+        # "Level 67 | 2h 1m left to | Level 68": the first one in reading order is the current level. The read
+        # strip ends at 0.40 of the width and cut the second to "Level 6", and the lower one (6) was taken.
+        text = " ".join(ln.text for ln in sorted(bar, key=lambda ln: ln.x))
+        levels = [n for n in (int(v) for v in re.findall(r"Leve[l1I]\s?(\d{1,3})", text)) if 1 <= n <= 120]
+        level = levels[0] if levels else None
+        return Status(skill, detail, used, total, level,
                       self.gp_per_hour(img) if skill else None)
 
     RATE = re.compile(r"([+-])\s*(\d[\d ,]*)(?:[.,]\d\d)?\s*/\s*hr", re.I)
