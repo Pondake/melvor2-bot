@@ -3205,9 +3205,12 @@ class Bot:
 
         # Right skill, but is it the right card? Check at the start, on a level-up (new unlocks)
         # and every reselect_minutes as a safety net.
-        leveled = bool(st.level and self.level and st.level > self.level)
-        if st.level:
-            self.level = st.level
+        # Only this skill's level, and only a new highest counts: taking every reading over made a
+        # misread or another page's level drop it, and the next read was a "level-up" every 1-3 minutes.
+        mine = st.level if st.skill == skill else None
+        leveled = bool(mine and self.level and mine > self.level)
+        if mine and (self.level is None or mine > self.level):
+            self.level = mine
         self.track_drop()
         if now - self.drops_since > 1800:  # an activity that stays for hours still reports now and then
             self.flush_drops(skill)
