@@ -291,6 +291,7 @@ class Bot:
         self.weapon = data.get("weapon", {})
         self.hunt_survey = data.get("hunt_survey", {})
         self.jars_on = data.get("jars_on", {})
+        self.jars_locked = data.get("jars_locked", {})
         self.stance_map = data.get("stance_map", {})
         self.recipes_made = data.get("recipes_made", {})
         self.gp_rate = data.get("gp_rate", {})
@@ -316,7 +317,7 @@ class Bot:
         v = self.vitals
         data = {"food": self.food, "food_read_at": self.food_read_at, "fish_table": self.fish_table,
                 "fish_read_at": self.fish_read_at, "cooking_level": self.cooking_level,
-                "cooking_next": self.cooking_next, "fire_logs": self.fire_logs, "fire_next": self.fire_next, "known_targets": self.known_targets, "shop": self.shop, "ranch": self.ranch, "ranch_lands": getattr(self, "ranch_lands", []), "cards": self.cards, "gear": self.gear, "events": self.events[-400:], "slayer": self.slayer, "gold_seen": self.gold_seen, "plot_prices": self.plot_prices, "cycle": self.cycle_state(), "recipe_raw": self.recipe_raw, "thief_survey": getattr(self, "thief_survey", {}), "auto_eat_short": getattr(self, "auto_eat_short", {}), "too_hard": getattr(self, "too_hard", {}), "item_catalog": getattr(self, "item_catalog", {}), "quest": getattr(self, "quest", {}), "recipe_index": getattr(self, "recipe_index", {}), "gear_req": getattr(self, "gear_req", {}), "gear_req_skill": getattr(self, "gear_req_skill", {}), "goals_done": getattr(self, "goals_done", {}), "weapon": getattr(self, "weapon", {}), "hunt_survey": getattr(self, "hunt_survey", {}), "jars_on": getattr(self, "jars_on", {}), "stance_map": getattr(self, "stance_map", {}), "recipes_made": getattr(self, "recipes_made", {}), "gp_rate": getattr(self, "gp_rate", {}), "game_build": getattr(self, "game_build", None), "bar_extent": dict(self.g.bar_extent),
+                "cooking_next": self.cooking_next, "fire_logs": self.fire_logs, "fire_next": self.fire_next, "known_targets": self.known_targets, "shop": self.shop, "ranch": self.ranch, "ranch_lands": getattr(self, "ranch_lands", []), "cards": self.cards, "gear": self.gear, "events": self.events[-400:], "slayer": self.slayer, "gold_seen": self.gold_seen, "plot_prices": self.plot_prices, "cycle": self.cycle_state(), "recipe_raw": self.recipe_raw, "thief_survey": getattr(self, "thief_survey", {}), "auto_eat_short": getattr(self, "auto_eat_short", {}), "too_hard": getattr(self, "too_hard", {}), "item_catalog": getattr(self, "item_catalog", {}), "quest": getattr(self, "quest", {}), "recipe_index": getattr(self, "recipe_index", {}), "gear_req": getattr(self, "gear_req", {}), "gear_req_skill": getattr(self, "gear_req_skill", {}), "goals_done": getattr(self, "goals_done", {}), "weapon": getattr(self, "weapon", {}), "hunt_survey": getattr(self, "hunt_survey", {}), "jars_on": getattr(self, "jars_on", {}), "jars_locked": getattr(self, "jars_locked", {}), "stance_map": getattr(self, "stance_map", {}), "recipes_made": getattr(self, "recipes_made", {}), "gp_rate": getattr(self, "gp_rate", {}), "game_build": getattr(self, "game_build", None), "bar_extent": dict(self.g.bar_extent),
                 "learn_queue": getattr(self, "learn_queue", []), "step_runs": getattr(self, "step_runs", {}), "armour_checked": getattr(self, "armour_checked", None), "inventory": self.inventory, "shop_read_at": self.shop_read_at, "catalog": self.catalog, "levels": self.levels,
                 "vitals": [v.hp, v.hp_max, v.food_heal, v.food_count] if v else None}
         try:
@@ -2271,15 +2272,27 @@ class Bot:
         self.g.make_count("Smithing", "Smelting", "Molten Glass", 2 * n, 2.5)
         jars = self.g.make_count("Crafting", "Materials & Gems", "Glass Jar", n, 3.0)
         made = []
+        failed = []
         for skill in missing[:max(jars, 0) or n]:
             name = f"Fireflies in a Jar ({skill})"
-            if self.g.upgrade_item("Firefly", name):
-                made.append(skill)
-                if self.g.equip_gear(name):
-                    self.jars_on[skill] = time.time()
-                    made[-1] += " (put on)"
+            if not self.g.upgrade_item("Firefly", name) or self.g.dry_run:
+                continue
+            # Holding Upgrade is no proof: the Farming jar stayed at 0 twice while the journal said "made".
+            info = self.g.gear_panel(name) if self.g._open_bank() else None
+            self.g._clear_bank_search()
+            if not (info and (info["stack"] or info["worn"])):
+                failed.append(skill)
+                self.jars_locked[skill] = time.time()  # rest a day instead of spending glass every round
+                continue
+            made.append(skill)
+            if self.g.equip_gear(name):
+                self.jars_on[skill] = time.time()
+                made[-1] += " (put on)"
         if made and not self.g.dry_run:
             self.event("gear", "Fireflies in a Jar made for " + ", ".join(made))
+        if failed:
+            self.event("warn", "Fireflies in a Jar could not be made for " + ", ".join(failed)
+                       + " (nothing came in after Upgrade); tried again tomorrow")
 
     def check_goals(self) -> None:
         """Save up for a Shop item the user named (`goals`, e.g. The Grain Mill: 750 Oak Log, Stone and
