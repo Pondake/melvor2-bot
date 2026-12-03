@@ -767,6 +767,12 @@ class App:
         ttk.Label(head, text="Now doing", style="Key.TLabel").pack(side="left", anchor="s")
         self.btn_skip = button(head, "Next activity", self.skip, "Small.TButton")
         self.btn_skip.pack(side="right")
+        # Shown only while plots wait for seeds: the crop picker needs the real mouse, so this lends it
+        # to the bot for one farm visit (about half a minute; keep your hands off the mouse meanwhile).
+        self.btn_crops = button(head, "Choose crops", self.choose_crops, "Small.TButton")
+        Tip(self.btn_crops, "Plots wait for seeds. The bot borrows your mouse for about half a minute "
+                            "to pick crops that do have seeds: do not touch the mouse meanwhile.")
+        self.crops_shown = False
         self.now_label = ttk.Label(top, text="Not started yet", style="Now.TLabel", wraplength=wrap, justify="left")
         self.now_label.pack(anchor="w", pady=(2, 8))
         self.progress = ttk.Progressbar(top, style="Now.Horizontal.TProgressbar", maximum=1000, mode="determinate")
@@ -1790,6 +1796,12 @@ class App:
             log.info("next activity requested")
             self.ctl.skip.set()
 
+    def choose_crops(self) -> None:
+        """Farm visit with the real mouse now, for plots that wait for seeds (the user's consent)."""
+        if self.running:
+            log.info("choose crops requested")
+            self.ctl.choose_crops.set()
+
     def stop(self) -> None:
         if self.running:
             log.info("stop requested")
@@ -1838,6 +1850,15 @@ class App:
         set_enabled(self.btn_stop, running and state != "stopping")
         set_enabled(self.chk_dry, not running)
         set_enabled(self.btn_skip, running and state not in ("stopping", "paused"))
+        waiting = bool(running and self.bot and getattr(self.bot.g, "seedless_crops", None))
+        if waiting != self.crops_shown:
+            self.crops_shown = waiting
+            if waiting:
+                self.btn_crops.pack(side="right", padx=(0, 8))
+            else:
+                self.btn_crops.pack_forget()
+        set_enabled(self.btn_crops, waiting and state not in ("stopping", "paused")
+                    and not self.ctl.choose_crops.is_set())
         self.btn_pause.configure(text="Resume" if self.ctl.paused.is_set() else "Pause")
         self._update_overview()
         if self.saved_note_until and time.time() > self.saved_note_until:

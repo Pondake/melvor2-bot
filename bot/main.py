@@ -92,6 +92,7 @@ class Controls:
         self.paused = threading.Event()
         self.stop = threading.Event()
         self.skip = threading.Event()  # "move on to the next activity now" (button in the window)
+        self.choose_crops = threading.Event()  # "Choose crops now": a farm visit with the real mouse (button)
 
     def toggle_pause(self) -> bool:
         if self.paused.is_set():
@@ -2866,13 +2867,28 @@ class Bot:
         rcfg = self.cfg.get("real_mouse", {})
         if not rcfg.get("enabled", True):
             return False
-        if time.time() - getattr(self.g, "real_failed_at", 0) < 600:
-            return False  # Windows refused the cursor a moment ago (locked screen): not for a while
+        now = time.time()
+        failed = getattr(self.g, "real_failed_at", 0)
+        if failed:
+            # Windows refused the cursor (screen locked, or the display went off after an hour away):
+            # every retry fails until the user is back. Try again only after input since the refusal;
+            # before, it failed every 10 minutes all night and no crop was ever switched.
+            if desktop.user_idle_seconds() > now - failed:
+                why = "refused while the screen was locked or off - waiting for the user to come back"
+                if self.real_mouse_note != "refused":
+                    log.info("real mouse not now: %s", why)
+                    self.real_mouse_note = "refused"
+                return False
+            self.g.real_failed_at = 0
         try:
             pid = desktop.window_pid(self.g.win.hwnd)
         except Exception:  # no window yet
             return False
-        ok, why = desktop.may_use_real_mouse(pid, rcfg.get("idle_minutes", 10) * 60)
+        if now < getattr(self, "force_real_until", 0):
+            # The user pressed "Choose crops now": their consent for this one run, idle or not.
+            ok, why = (False, "screen locked") if desktop.screen_locked() else (True, "asked for by the user")
+        else:
+            ok, why = desktop.may_use_real_mouse(pid, rcfg.get("idle_minutes", 2) * 60)
         key = "ok" if ok else why.split(" ")[0]
         if key != self.real_mouse_note:  # log changes only, not every look
             log.info("real mouse %s: %s", "allowed" if ok else "not now", why)
@@ -3053,9 +3069,23 @@ class Bot:
         farm_due = False
         if not fighting and fcfg.get("enabled", True):
             since = now - self.last_farm_check
-            if since >= fcfg.get("check_minutes", 60) * 60 or now >= getattr(self, "farm_ready_at", float("inf")):
+            if self.ctl.choose_crops.is_set():
+                # The user's button: their consent to the real mouse for this one visit.
+                self.ctl.choose_crops.clear()
+                self.force_real_until = now + 180
+                farm_due = True
+                log.info("farming: choosing crops now (asked for by the user)")
+            elif since >= fcfg.get("check_minutes", 60) * 60 or now >= getattr(self, "farm_ready_at", float("inf")):
                 farm_due = True
                 self.farm_ready_at = float("inf")
+            elif (self.g.seedless_tabs and now - getattr(self, "seed_fix_at", 0.0) >= 45 * 60
+                  and self.real_mouse_ok()):
+                # Plots wait for seeds while other crops have them: switch them as soon as the PC is idle,
+                # before the screen locks or goes off (then the real mouse is refused).
+                self.seed_fix_at = now
+                farm_due = True
+                log.info("farming: plots without seeds in %s - choosing other crops while the PC is idle",
+                         ", ".join(sorted(self.g.seedless_tabs)))
             elif (since >= 60 and now - getattr(self, "badge_look", 0.0) >= 30
                   and now >= getattr(self, "badge_muted_until", 0.0)):
                 self.badge_look = now  # one look costs about half a second: twice a minute is enough
@@ -3083,7 +3113,17 @@ class Bot:
                 self.last_farm_check = now
                 self.task = "tending the farm"
                 farm = self.g.tend_farm()
+                self.force_real_until = 0.0
                 self.plot_prices = dict(getattr(self.g, "plot_prices", {}))
+                waiting = sorted(self.g.seedless_crops)
+                if waiting and not self.g.dry_run and now - getattr(self, "seed_warned", 0.0) >= 3 * 3600:
+                    # Say which plots wait and which seeds the bank has, so a stuck plot is never silent.
+                    self.seed_warned = now
+                    seeds = sorted(((k, v.get("count")) for k, v in self.inventory.items()
+                                    if re.search(r"\bSeeds?\b", k) and v.get("count")), key=lambda kv: -kv[1])
+                    self.event("warn", f"Farming: no seeds for {', '.join(waiting)}. In the bank: "
+                               + (", ".join(f"{k} {n}" for k, n in seeds[:6]) or "no seeds seen")
+                               + ". The bot picks other crops when the PC is idle, or press Choose crops now")
                 done = [f"{farm[k]} {k}" for k in ("harvested", "planted", "watered") if farm.get(k)]
                 if farm.get("switched"):
                     done.append("now growing " + ", ".join(farm["switched"]))

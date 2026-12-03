@@ -1632,7 +1632,7 @@ class Game:
                         except Exception as e:  # the real mouse can fail (screen just locked): plant anyway
                             log.warning("crops: real mouse failed (%s) - planting what the plot has", e)
                             self.real_failed_at = time.time()
-                            crop = None
+                            break  # the other plots would fail the same way
                         if crop and crop != current:
                             done.setdefault("switched", []).append(crop)
                         lines = self._farm_lines()

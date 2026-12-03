@@ -10,7 +10,7 @@
   "min_turn_minutes": 8,
   "real_mouse": {
     "enabled": true,
-    "idle_minutes": 10
+    "idle_minutes": 2
   },
   "fishing": {
     "auto_spot": true,

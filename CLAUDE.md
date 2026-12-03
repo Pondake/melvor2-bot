@@ -491,6 +491,14 @@ into bars by rule. No game files are modified.
 - Weapon: the remembered type is checked against what is worn on every armour check (`weapon`
   keeps type and tier). The user switched to an Iron Scimitar with an Iron Shield; a one-handed
   weapon adds "Shield" to the pieces that follow Defence.
+- Seedless plots (2026-12-03): the crop picker opens on a posted click, but a posted click on a tile and
+  posted keys (arrows, Tab) select nothing; only the real mouse works. With the user away the screen was
+  locked or off (GetCursorPos "Access is denied") and with the user there the bot may not use it, so plots
+  stood empty with seeds of other crops in the bank. Now: real mouse after 2 idle minutes
+  (`real_mouse.idle_minutes`); while `seedless_tabs` is set the farm is visited as soon as that holds (at
+  most every 45 min); after a refusal the real mouse waits for user input instead of retrying every 10 min;
+  a journal warning names the waiting plots and the seeds in stock; the "Choose crops" button (shown only
+  then) lends the mouse for one visit (`Controls.choose_crops`, `force_real_until`).
 - A real-mouse failure (SetCursorPos refused, screen just locked) used to abort the farm visit
   after the harvest and leave the crop picker open over the Plant buttons: the plots then stood
   empty for hours. `choose_crop` errors are caught, the plot keeps its crop, and the real mouse
