@@ -825,6 +825,15 @@ class Game:
             if empty >= 2:
                 break
             self._scroll_grid(-GRID_SCROLL)
+        # Each page marks its own best match, so with Oak Tree on another page "Teak Tree" (0.82 alike)
+        # was taken as running: the Teak step cut Oak all night. The running card is the best match over
+        # every page.
+        marked = [c for _, c in result if c.active]
+        if running and marked:
+            best = max((c for _, c in result), key=lambda c: similar(running, c.name))
+            if similar(running, best.name) >= 0.75:
+                for c in marked:
+                    c.active = c is best
         return result
 
     def start_card(self, skill: str, target: str = "best") -> str | None:
