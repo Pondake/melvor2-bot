@@ -183,6 +183,10 @@ into bars by rule. No game files are modified.
   names (`_known_name`: "NorrnalTree"), and Farming/Ranching are small tables (`FactTable`).
 - v0.11.8 (2026-12-02): Thieving's Start turns into Stop while active; Shop categories follow the old
   sidebar order; Astrology's selection screen got star-map previews (check `Astrology: Select`).
+- Rotation rows show what the bot knows (`Bot.step_note`, refreshed every 5 s): until progress ("995 / 3,250"),
+  the last skip reason ("skipped 18:37", full text as tooltip), and a step done for good (until goal or level
+  reached, helper no longer needed) gets a green "done" note and a thin line through number, skill and target
+  (a placed 2 px frame; the controls stay usable).
 - Rotation steps can be switched off (`"enabled": false`, a checkbox per row in the GUI).
 - Firemaking leaves `firemaking.keep` logs of every kind: the game burns until the logs are gone,
   so the bot caps the activity time at (logs - keep) x seconds per log.

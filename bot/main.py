@@ -1159,6 +1159,36 @@ class Bot:
                 return True
         return False
 
+    def step_note(self, act: dict) -> tuple[str, bool] | None:
+        """For the rotation list: (note, done) about a step. `done` = it is skipped for good until something
+        changes (goal or level reached); otherwise the note is progress or the last skip reason.
+        Reads only what the bot already knows: no game input."""
+        until = act.get("until")
+        if until:
+            item = self.until_item(act)
+            have = self.known_count(item)
+            if have is not None and have >= int(until):
+                return f"goal reached: {have:,} / {int(until):,}", True
+            if have is not None:
+                return f"{have:,} / {int(until):,}", False
+        goal = self.goal_level(act)
+        level = self.levels.get(act.get("skill", ""))
+        if goal and level is not None and level >= goal:
+            return f"level {goal} reached", True
+        cond = act.get("only_while_below")
+        if cond and (self.levels.get(cond[0]) or 0) >= int(cond[1]):
+            return f"{cond[0]} level {cond[1]} reached: no longer needed", True
+        cond = act.get("only_while_stock_below")
+        if cond:
+            have = self.known_count(cond[0])
+            if have is not None and have >= int(cond[1]):
+                return f"{have:,} {cond[0]}: enough for now", False
+        key = f"{act.get('skill', '')} {act.get('target', '')}".strip()
+        reason, when = getattr(self, "last_skips", {}).get(key, ("", 0.0))
+        if reason and time.time() - when < 3 * 3600 and not re.search(r"goal|level|no longer needed", reason):
+            return f"skipped {time.strftime('%H:%M', time.localtime(when))}: {reason}", False
+        return None
+
     @staticmethod
     def goal_level(act: dict) -> int | None:
         """Level at which an activity is done: `until_level`, or a target like "level 5"."""
@@ -1807,11 +1837,16 @@ class Bot:
                 act = self.current
                 self.step_runs[f"{act['skill']} {act.get('target', '')}".strip()] = time.time()
                 self.save_state()
+            getattr(self, "last_skips", {}).pop(
+                f"{self.current['skill']} {self.current.get('target', '')}".strip(), None)
             doing = self.current["skill"] + (f": {self.target_name}" if self.target_name else "")
             if doing != self.announced:
                 self.announced = doing
                 self.event("activity", doing)
             return
+        if self.skip_reason:
+            key = f"{self.current['skill']} {self.current.get('target', '')}".strip()
+            self.__dict__.setdefault("last_skips", {})[key] = (self.skip_reason, time.time())
         if self.skip_reason and len(self.rotation) > 1:
             # Not a failure: this activity has nothing to do right now. Move on at once.
             if not re.search(r"switched off|no longer needed|goal \d+ reached", self.skip_reason):

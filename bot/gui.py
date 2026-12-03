@@ -214,6 +214,8 @@ class Tip:
     def show(self, _e=None) -> None:
         self.hide()
         w = self.widget
+        if not (self.text() if callable(self.text) else self.text):
+            return  # nothing to say (e.g. a rotation row without a note)
         self.top = tk.Toplevel(w)
         self.top.wm_overrideredirect(True)
         self.top.configure(background=BORDER)
@@ -1487,7 +1489,8 @@ class App:
             grip.bind("<Up>", lambda e, i=i: self._move_rotation(i, -1) if i > 0 else None)
             grip.bind("<Down>", lambda e, i=i, n=n: self._move_rotation(i, 1) if i < n - 1 else None)
             Tip(grip, "Drag to move this step (or focus it and use the arrow keys)")
-            ttk.Checkbutton(f, text=f"{i + 1}.", variable=row["on"], cursor="hand2", width=3).pack(side="left")
+            num = ttk.Checkbutton(f, text=f"{i + 1}.", variable=row["on"], cursor="hand2", width=3)
+            num.pack(side="left")
             skill = ttk.Combobox(f, textvariable=row["skill"], values=SUPPORTED_SKILLS, state="readonly",
                                  width=12, cursor="hand2")
             skill.pack(side="left")
@@ -1527,8 +1530,58 @@ class App:
             rm = button(f, "Remove", lambda i=i: self._remove(self.rot_rows, i, self._render_rotation), "Small.TButton")
             rm.pack(side="left", padx=(4, 0))
             set_enabled(rm, n > 1)
+            # What the bot knows about this step: progress, or why it is skipped (`Bot.step_note`). A step
+            # that is done for good gets a line through its number, skill and target; the controls stay usable.
+            row["note"] = ttk.Label(f, text="")
+            row["note"].pack(side="left", padx=(10, 0))
+            row["note_full"] = ""
+            Tip(row["note"], lambda r=row: r.get("note_full", ""))
+            row["strike"] = tk.Frame(f, height=2, background=MUTED)
+            row["strike_span"] = (num, target)
+        self._sync_rotation_notes()
         # The line that shows where a dragged row lands.
         self._drop_line = tk.Frame(self.rot_frame, height=3, background=TAB_LINE)
+
+    def _sync_rotation_notes(self) -> None:
+        """Refresh each rotation row's note and its line-through from what the bot knows (no re-render)."""
+        if not getattr(self, "_rot_frames", None):
+            return
+        self.root.after(50, self._place_rotation_notes)  # after layout, so the row widths are known
+
+    def _place_rotation_notes(self) -> None:
+        for row in self.rot_rows:
+            note_w = row.get("note")
+            if note_w is None or not note_w.winfo_exists():
+                continue
+            act = {**row.get("extra", {}), "skill": row["skill"].get(), "target": row["target"].get().strip() or "best"}
+            if row["mode"].get() == "until":
+                try:
+                    act["until"] = int(str(row["until"].get()).replace(",", "").strip())
+                except ValueError:
+                    pass
+            try:
+                found = self.bot.step_note(act) if self.bot else None
+            except Exception:  # noqa: BLE001 - a note is never worth an error in the window
+                found = None
+            text, done = found or ("", False)
+            row["note_full"] = text
+            # Short in the row (the full text is the tooltip): the rows are already wide.
+            short = text
+            if done and ":" in text:
+                short = "done " + text.split(":", 1)[1].strip()
+            elif text.startswith("skipped "):
+                short = text.split(":", 1)[0]
+            note_w.configure(text=short, foreground=GOOD_TEXT if done else MUTED)
+            strike = row["strike"]
+            first, last = row["strike_span"]
+            x0, x1 = first.winfo_x(), last.winfo_x() + last.winfo_width()
+            if done and x1 > x0:
+                strike.place(x=x0, y=first.master.winfo_height() // 2 - 1, width=x1 - x0, height=2)
+                strike.lift()
+            elif done:
+                self.root.after(200, self._place_rotation_notes)  # not laid out yet
+            else:
+                strike.place_forget()
 
     # --- drag and drop in the rotation list
 
@@ -1850,6 +1903,9 @@ class App:
         set_enabled(self.btn_stop, running and state != "stopping")
         set_enabled(self.chk_dry, not running)
         set_enabled(self.btn_skip, running and state not in ("stopping", "paused"))
+        if time.time() - getattr(self, "_notes_at", 0.0) >= 5:
+            self._notes_at = time.time()
+            self._sync_rotation_notes()
         waiting = bool(running and self.bot and getattr(self.bot.g, "seedless_crops", None))
         if waiting != self.crops_shown:
             self.crops_shown = waiting
