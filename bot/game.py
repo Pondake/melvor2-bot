@@ -552,7 +552,7 @@ class Game:
             if m and int(m.group(1)) <= int(m.group(2)):  # "773 / 295" was a misread 223
                 used, total = int(m.group(1)), int(m.group(2))
         if used is None:  # the small strip came back empty: read the whole stretch of the top bar
-            for ln in self.read_union(0.15, 0.0, 0.50, 0.08):
+            for ln in self.read_union(0.07, 0.0, 0.50, 0.08):
                 m = re.fullmatch(r"\D{0,3}(\d+)\s*/\s*(\d+)", ln.text.strip())
                 if m and int(m.group(2)) >= 50 and int(m.group(1)) <= int(m.group(2)):
                     used, total = int(m.group(1)), int(m.group(2))
@@ -2994,7 +2994,7 @@ class Game:
     def read_gold(self) -> int | None:
         """Gold from the top bar, under "Shop". Rounded by the game ("3.4K"), so only approximate."""
         self.ui  # measure the scale first: a change resizes the frames
-        lines = self.read_union(0.15, 0.0, 0.50, 0.08)
+        lines = self.read_union(0.07, 0.0, 0.50, 0.08)
         shop = find(lines, "Shop", 0.85)
         if not shop:
             return None
@@ -3067,7 +3067,7 @@ class Game:
         Reads only. Each entry: {category, name, skill, level, costs: [(have, need), ...]}; the first
         cost is gold, the rest are materials (shown as icons, so they have no name here).
         """
-        shop = find(self.read_union(0.15, 0.0, 0.50, 0.08), "Shop", 0.85)
+        shop = find(self.read_union(0.07, 0.0, 0.50, 0.08), "Shop", 0.85)
         if not shop:
             log.warning("shop: button not found")
             return []
@@ -3130,7 +3130,7 @@ class Game:
 
     def buy_upgrade(self, entry: dict) -> bool:
         """Shop: hold "Hold to Buy" on the card of `entry` (as returned by survey_shop)."""
-        shop = find(self.read_union(0.15, 0.0, 0.50, 0.08), "Shop", 0.85)
+        shop = find(self.read_union(0.07, 0.0, 0.50, 0.08), "Shop", 0.85)
         if not shop:
             return False
         self.click(self._top_icon(shop), "open shop")
@@ -3176,7 +3176,7 @@ class Game:
         """Shop: find the card of an item for sale (no buy limit, e.g. "Normal Scarecrow"), using the
         "Jump to" icons of the category. Returns {costs: [(have, need)], buy: Line, enabled} or None.
         The amounts are for the Buy Quantity set at the top (the card says "x100")."""
-        shop = find(self.read_union(0.15, 0.0, 0.50, 0.08), "Shop", 0.85)
+        shop = find(self.read_union(0.07, 0.0, 0.50, 0.08), "Shop", 0.85)
         if not shop:
             return None
         self.click(self._top_icon(shop), "open shop")
@@ -3359,7 +3359,7 @@ class Game:
     def _top_label(self, name: str) -> Line | None:
         """A top-bar label. "Quests" is often read only inside "Bank Shop Quests Completion": then it is
         cut out of that line by the position of its letters."""
-        lines = self.read_union(0.15, 0.0, 0.50, 0.08)
+        lines = self.read_union(0.07, 0.0, 0.50, 0.08)
         hit = find(lines, name, 0.85)
         if hit:
             return hit
@@ -3518,7 +3518,7 @@ class Game:
         return True
 
     def _open_bank(self) -> bool:
-        bank = find(self.read_union(0.15, 0.0, 0.50, 0.08), "Bank", 0.85)
+        bank = find(self.read_union(0.07, 0.0, 0.50, 0.08), "Bank", 0.85)
         if not bank:
             log.warning("bank: button not found")
             return False
