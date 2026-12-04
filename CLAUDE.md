@@ -177,6 +177,10 @@ into bars by rule. No game files are modified.
   until step on it); a "Mithril stock" rotation once saw its bars become a Mithril Platebody. An upgraded
   (u) piece counts as owned when smithing ahead. Ironsteel Bar is in `BAR_ORDER` (from Iron Ore).
 - Smelting rules: "from N ore" plus an optional "until N bars" (`until`, counted in the bank).
+- Ironsteel Bar (3 Iron Ore + 1 Coal) sits in the "Star Forge" section below the bars, in the left column, which
+  starts at 0.14 of the width at UI scale 1.10: `read_smelting` reads from 0.13, top and scrolled to the bottom,
+  and `smelt` scrolls for it. With a better bar unlocked the ore waits for Coal instead of becoming the plain bar
+  (`smelting.fallback` true brings the old fallback back); 3,000 Iron Ore once went into Iron Bars at 0 Coal.
 - Window: the rotation list has a drag handle per row (drop line in the tab colour; arrow keys on the
   focused handle move a row), target options are read once per render (`_options_cache`), templates
   have Duplicate, an until step shows "have of goal" with a bar, status names are matched to known

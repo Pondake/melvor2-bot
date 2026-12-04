@@ -4289,17 +4289,24 @@ class Game:
         cat = find(self.read_union(0.08, 0.08, 0.34, 0.95), "Smelting", 0.85)
         if cat:
             self.click(cat, "smelting category")
-        lines = self.read_union(0.25, 0.15, 0.62, 0.95)  # a single pass sometimes drops a bar
-        log.debug("smelting lines: %s", [ln.text for ln in lines])
         out = {}
-        for name in lines:
-            if not re.search(r"bar$", name.text.strip(), re.I):
-                continue
-            count = self._count_below(lines, name)
-            if count:
-                out[name.text.strip()] = count
-            else:
-                log.debug("smelting: no count for %s", name.text)
+        w, h = self.win.size
+        # Two looks: the top, and scrolled down to the "Star Forge" section below the bars, which holds
+        # Ironsteel Bar (3 Iron Ore + 1 Coal). Unread, the smithy never knew Ironsteel and made Iron Bars.
+        for look in range(2):
+            lines = self.read_union(0.13, 0.15, 0.62, 0.95)  # from 0.13: the left bar column starts at 0.14 at UI scale 1.10
+            log.debug("smelting lines: %s", [ln.text for ln in lines])
+            for name in lines:
+                if not re.search(r"bar$", name.text.strip(), re.I) or name.text.strip() in out:
+                    continue
+                count = self._count_below(lines, name)
+                if count:
+                    out[name.text.strip()] = count
+                else:
+                    log.debug("smelting: no count for %s", name.text)
+            self.win.scroll(int(w * 0.40), int(h * 0.60), -15 if look == 0 else 20)
+            self.park_mouse()
+            time.sleep(0.6)
         return out
 
     def _count_below(self, lines: list[Line], name: Line) -> tuple[int, int] | None:
@@ -4368,8 +4375,15 @@ class Game:
 
     def smelt(self, bar: str) -> bool:
         """Select a bar recipe on the (already open) Smelting tab and press Create."""
-        lines = self.read(0.25, 0.15, 0.57, 0.95)
-        card = find(lines, bar, 0.85)
+        w, h = self.win.size
+        self.win.scroll(int(w * 0.40), int(h * 0.60), 12)  # start at the top: the tab keeps its scroll
+        time.sleep(0.5)
+        card = find(self.read_union(0.13, 0.15, 0.57, 0.95), bar, 0.85)
+        if not card:  # Star Forge bars (Ironsteel) sit below the fold
+            self.win.scroll(int(w * 0.40), int(h * 0.60), -15)
+            self.park_mouse()
+            time.sleep(0.6)
+            card = find(self.read_union(0.13, 0.15, 0.57, 0.95), bar, 0.85)
         if not card:
             log.warning("smelt: recipe %s not found", bar)
             return False

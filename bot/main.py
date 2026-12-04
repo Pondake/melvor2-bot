@@ -2905,7 +2905,13 @@ class Bot:
                       and self.ORE_FOR_BAR.get(bar, bar.replace(" Bar", " Ore")) == ore
                       and BAR_ORDER.index(bar) > rank]
             failed = self.__dict__.setdefault("smelt_failed", {})
-            for bar in sorted(better, key=BAR_ORDER.index, reverse=True) + [rule["bar"]]:
+            # With a better bar unlocked (Ironsteel, Steel) the ore waits for its Coal instead of becoming the
+            # plain bar: the user wants Ironsteel, and 3,000 Iron Ore went into Iron Bars while Coal was 0.
+            fallback = [rule["bar"]] if not better or self.cfg.get("smelting", {}).get("fallback") else []
+            if better and not fallback:
+                log.info("smelting: %s waits for %s (no plain %s)", ore,
+                         " or ".join(sorted(better, key=BAR_ORDER.index, reverse=True)), rule["bar"])
+            for bar in sorted(better, key=BAR_ORDER.index, reverse=True) + fallback:
                 if time.time() - failed.get(bar, 0.0) < 2 * 3600:
                     continue  # its second ingredient (Coal) was missing: no new try every errand round
                 if any(a.get("enabled", True) and a.get("skill") == "Smithing" and same_item(str(a.get("target", "")), bar)
@@ -2928,7 +2934,7 @@ class Bot:
                             and (time.sleep(1.0) or self.g.status().skill != "Smithing")):
                         log.info("smelting: %s did not start (another ingredient missing?) - not again for 2 h", bar)
                         failed[bar] = time.time()
-                        if bar in ("Steel Bar", "Mithril Bar", "Adamant Bar", "Adamantite Bar", "Rune Bar", "Runite Bar"):
+                        if bar in ("Steel Bar", "Ironsteel Bar", "Mithril Bar", "Adamant Bar", "Adamantite Bar", "Rune Bar", "Runite Bar"):
                             # Their second ingredient is Coal: the stock list still said 831 from a day before,
                             # so Mining never went for Coal and 251 Mithril Ore waited.
                             self.note_stock("Coal", 0)
