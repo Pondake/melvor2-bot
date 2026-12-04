@@ -1765,10 +1765,11 @@ class Game:
     def category_recipes(self, skill: str, category: str) -> list[Recipe]:
         """Unlocked recipes of one category (page open) with the first ingredient's have / need."""
         cat = find(self.read_union(0.10, 0.08, 0.335, 0.96), category, 0.85)
-        if not cat:
+        if cat:
+            self.click(cat, f"{skill} category {category}")
+        elif not self.category_shown(category):
             log.debug("%s: category %s not found", skill, category)
             return []
-        self.click(cat, f"{skill} category {category}")
         recipes = self._recipes_on_screen(category)
         if not recipes:
             # Some categories hold collapsible sections ("Elemental Runes", "Secondary Runes" under Standard
@@ -2247,13 +2248,20 @@ class Game:
 
     # --- Cooking -------------------------------------------------------------------
 
+    def category_shown(self, category: str) -> bool:
+        """Is this category the one open? Its name sits as a label above the recipe cards. In a narrower game
+        window (1946 px) the game's sidebar covers the category column ("od 13/26" for Basic Food), so the
+        category cannot be clicked, but the one already open still can be used."""
+        return find(self.read_union(0.20, 0.03, 0.60, 0.14), category, 0.85) is not None
+
     def cooking_recipes(self, category: str) -> list[Recipe]:
         """Unlocked recipes of one Cooking category (page already open), with ingredients in the bank."""
         cat = find(self.read(0.10, 0.08, 0.335, 0.70), category, 0.85)
-        if not cat:
+        if cat:
+            self.click(cat, f"cooking category {category}")
+        elif not self.category_shown(category):
             log.debug("cooking: category %s not found", category)
             return []
-        self.click(cat, f"cooking category {category}")
         lines = self.read_union(0.24, 0.12, 0.57, 0.95)
         # Locked cards only say "Cooking Level 23": remember them, the lowest is the next unlock.
         self.cooking_locked |= {int(m.group(1)) for ln in lines
