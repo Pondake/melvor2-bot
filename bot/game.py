@@ -585,6 +585,9 @@ class Game:
                          | ((b > 180) & (g > 120) & (r < 90) & (b - r > 120))).sum()
                 if coins >= 12:
                     value = int(re.sub(r"[ ,]", "", m.group(2)))
+                    if value >= 100_000 and not re.search(r"[.,]\d\d\s*/", m.group(0)):
+                        # The GP rate always has two decimals; a lost point made "+36,708.00" into 3,670,800.
+                        value //= 100
                     return -value if m.group(1) == "-" else value
         return None
 
