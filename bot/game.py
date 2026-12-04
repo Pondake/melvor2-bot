@@ -4375,15 +4375,20 @@ class Game:
 
     def smelt(self, bar: str) -> bool:
         """Select a bar recipe on the (already open) Smelting tab and press Create."""
+        def bar_cards(lines: list[Line]) -> list[Line]:
+            # Only names ending in "Bar": from 0.13 the category column is in the read too, and "Ironsteel Gear"
+            # was clicked for Ironsteel Bar (then Create on a gear recipe).
+            return [ln for ln in lines if re.search(r"\bbar$", ln.text.strip(), re.I)]
+
         w, h = self.win.size
         self.win.scroll(int(w * 0.40), int(h * 0.60), 12)  # start at the top: the tab keeps its scroll
         time.sleep(0.5)
-        card = find(self.read_union(0.13, 0.15, 0.57, 0.95), bar, 0.85)
+        card = find(bar_cards(self.read_union(0.13, 0.15, 0.57, 0.95)), bar, 0.85)
         if not card:  # Star Forge bars (Ironsteel) sit below the fold
             self.win.scroll(int(w * 0.40), int(h * 0.60), -15)
             self.park_mouse()
             time.sleep(0.6)
-            card = find(self.read_union(0.13, 0.15, 0.57, 0.95), bar, 0.85)
+            card = find(bar_cards(self.read_union(0.13, 0.15, 0.57, 0.95)), bar, 0.85)
         if not card:
             log.warning("smelt: recipe %s not found", bar)
             return False
