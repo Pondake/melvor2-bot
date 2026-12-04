@@ -2911,8 +2911,12 @@ class Bot:
             if better and not fallback:
                 log.info("smelting: %s waits for %s (no plain %s)", ore,
                          " or ".join(sorted(better, key=BAR_ORDER.index, reverse=True)), rule["bar"])
+            coal_bars = ("Steel Bar", "Ironsteel Bar", "Mithril Bar", "Adamant Bar", "Adamantite Bar", "Rune Bar", "Runite Bar")
+            coal = self.known_count("Coal") or 0
             for bar in sorted(better, key=BAR_ORDER.index, reverse=True) + fallback:
-                if time.time() - failed.get(bar, 0.0) < 2 * 3600:
+                # A coal bar that failed at 0 Coal may go again once Coal is in: Ironsteel waited two hours with
+                # 518 Coal mined half an hour after the failure.
+                if time.time() - failed.get(bar, 0.0) < 2 * 3600 and not (bar in coal_bars and coal >= 50):
                     continue  # its second ingredient (Coal) was missing: no new try every errand round
                 if any(a.get("enabled", True) and a.get("skill") == "Smithing" and same_item(str(a.get("target", "")), bar)
                        for a in self.rotation):
