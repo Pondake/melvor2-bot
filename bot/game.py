@@ -1171,8 +1171,13 @@ class Game:
 
     def start_fishing_at(self, spot: FishSpot, fcfg: dict) -> tuple[bool, bool]:
         """Select location + spot, optionally bait, then start. Returns (started, bait_needed)."""
-        if not self.open_skill("Fishing") or not self._select_spot(spot):
+        if not self.open_skill("Fishing"):
             return False, False
+        if not self._select_spot(spot):
+            # The spot list of game v0.11.8 does not read well yet (a fish, "Perch", was taken for a spot): fish
+            # at the spot the page shows instead of skipping Fishing altogether.
+            log.info("fishing: %s could not be selected - fishing at the spot shown", spot.name)
+            self._location_popup(False)
         bait_needed = False
         if fcfg.get("use_bait"):
             bait_needed = not self._choose_bait(tuple(fcfg.get("bait_avoid", ())))
