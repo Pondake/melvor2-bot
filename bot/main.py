@@ -2908,6 +2908,12 @@ class Bot:
             for bar in sorted(better, key=BAR_ORDER.index, reverse=True) + [rule["bar"]]:
                 if time.time() - failed.get(bar, 0.0) < 2 * 3600:
                     continue  # its second ingredient (Coal) was missing: no new try every errand round
+                if any(a.get("enabled", True) and a.get("skill") == "Smithing" and same_item(str(a.get("target", "")), bar)
+                       for a in self.rotation):
+                    # A Smithing step makes this bar: the errand smelted Mithril Bar in the middle of the Coal
+                    # step, used that Coal up, and the Smithing step after it had nothing to make.
+                    log.info("smelting: %s is made by a Smithing step - left to it", bar)
+                    continue
                 log.info("rule: %s ore %d >= %d -> smelt %s", rule["bar"], have[0], rule["min_ore"], bar)
                 if not self.g.smelt(bar):
                     # Not even pressed (no Create: e.g. Mithril Bar with 0 Coal): rest too, or it is tried
