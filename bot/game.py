@@ -647,8 +647,10 @@ class Game:
 
     def on_page(self, name: str) -> bool:
         """Is this page open? Looks for its title in the top bar."""
-        return (find(self.read(0.38, 0.0, 0.56, 0.07), name, 0.8) is not None
-                or find(self.read_union(0.38, 0.0, 0.56, 0.07), name, 0.8) is not None)
+        # From 0.30: at UI scale 1.10 "Fishing" starts at 0.367 of the width and a strip from 0.38 read "hing",
+        # so the Fishing page "could not open" and the step was skipped.
+        return (find(self.read(0.30, 0.0, 0.56, 0.07), name, 0.8) is not None
+                or find(self.read_union(0.30, 0.0, 0.56, 0.07), name, 0.8) is not None)
 
     def open_skill(self, skill: str) -> bool:
         if skill == "Combat":  # not a row in the sidebar: every combat skill leads to its page
@@ -1763,6 +1765,18 @@ class Game:
             return []
         self.click(cat, f"{skill} category {category}")
         recipes = self._recipes_on_screen(category)
+        if not recipes:
+            # Some categories hold collapsible sections ("Elemental Runes", "Secondary Runes" under Standard
+            # Runes); collapsed, they show no card at all and Runecrafting made wizard gear instead of runes.
+            heads = [ln for ln in self.read_union(0.24, 0.12, 0.57, 0.60)
+                     if ln.h >= self.px(18) and similar(ln.text, category) < 0.8
+                     and re.fullmatch(r"(?:\S{1,2}\s+)?[A-Z][A-Za-z' &]{3,}", ln.text.strip())
+                     and re.search(r"Runes|Gear|Bars|Materials|Items|Arrows|Bows", ln.text)]
+            for head in sorted(heads, key=lambda ln: ln.cy, reverse=True)[:4]:  # bottom first: positions stay
+                self.click(head, f"{skill}: open section {head.text.strip()}", settle=0.6)
+            if heads:
+                recipes = self._recipes_on_screen(category)
+                log.info("%s: opened %d collapsed sections in %s, %d recipes", skill, len(heads), category, len(recipes))
         # Long categories (Copper Gear: the Platebody) go on below the fold: scroll once and add
         # what shows up, then scroll back so the first cards are where `create_recipe` looks.
         w, h = self.win.size
@@ -1787,6 +1801,7 @@ class Game:
             plain = re.sub(r"\s+P[\dIl]+\s*-\s*[A-Z]$", "", text.replace("2H", "TwoH"))  # "Mining Potion P1-A" ("PI-A")
             if (name.h < self.px(11) or not re.fullmatch(r"[A-Za-z' ]{3,}", plain)
                     or len(text.split()[0]) < 2  # a section header read with its icon: "O Secondary Runes"
+                    or (text.isupper() and len(text) > 3) or re.search(r"[a-z][A-Z]", text)  # icon scraps: "LIKLIJ", "klKLIJ"
                     or re.search(r"level|choose|recipe|unlock", text, re.I)):
                 continue
             count = self._count_below(lines, name)  # locked cards and section headers have none
