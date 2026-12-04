@@ -1460,7 +1460,8 @@ class Bot:
         """HP under which the bot eats itself, next to the game's own auto-eat."""
         auto, max_hit = self.g.hp_markers(v.hp, v.hp_max)
         if auto is None and max_hit is None:
-            return v.hp_max * eat_below_pct / 100  # no markers read: the old percentage
+            hp_max = v.hp_max or getattr(self, "last_hp_max", None) or 0
+            return hp_max * eat_below_pct / 100  # no markers read: the old percentage
         limit = max(auto or 0, round((max_hit or 0) * 1.1))
         if auto and max_hit and max_hit >= auto:
             self.note_auto_eat_short(max_hit, auto)
@@ -1517,7 +1518,11 @@ class Bot:
         auto, max_hit = getattr(self, "last_markers", None) or (None, None)
         # Run when one more hit could end it. Under 25% is normal now (the game eats at its own
         # line), so the old "below a quarter" rule would run from every fight.
-        danger = max_hit if max_hit else v.hp_max * 0.15
+        # No max HP read (a misread "242/4007" left none): no crash in the middle of a fight, use the last one.
+        hp_max = v.hp_max or getattr(self, "last_hp_max", None) or 0
+        if v.hp_max:
+            self.last_hp_max = v.hp_max
+        danger = max_hit if max_hit else hp_max * 0.15
         if v.hp is not None and v.hp <= danger and not self.g.dry_run:
             # One read is not enough to run on: "171/390" came back as "1/390" and the bot left a fight
             # it was winning. Two more looks; the best of them decides.
@@ -1775,7 +1780,8 @@ class Bot:
                 self.g.eat()
             return False
         self.hp_unread = 0
-        self.last_hp_frac = v.hp / v.hp_max
+        if v.hp_max:
+            self.last_hp_frac = v.hp / v.hp_max
         eaten = 0
         limit = self.backup_eat_limit(v, tcfg.get("eat_below", 60))
         while v.hp is not None and v.hp < limit and (v.food_count or 0) > 0 and eaten < 2:
