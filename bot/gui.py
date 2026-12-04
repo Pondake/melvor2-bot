@@ -117,6 +117,13 @@ JOURNAL_FILTERS = {  # choice in the journal -> kinds shown (None = all)
 NO_TARGET = ("Fishing", "Cooking", "Firemaking", "Thieving", "Combat", "Fletching", "Runecrafting", "Crafting", "Herblore",
              "Hunting", "Smithing")
 OWN_RULES = ("Fishing", "Cooking", "Firemaking", "Thieving", "Combat")  # these pick their own target
+AUTO_TARGET = {  # what such a row shows in its (disabled) target box
+    "Fishing": "auto: best spot",
+    "Cooking": "auto: best food",
+    "Firemaking": "auto: best logs",
+    "Thieving": "auto: best NPC",
+    "Combat": "auto: Slayer task",
+}
 KEYWORDS = {  # target words per skill, offered above the names the bot has seen
     "Mining": ["smeltable", "best", "best Ore Vein", "least", "random"],
     "Woodcutting": ["best", "best Tree", "best Bush", "random"],
@@ -1496,12 +1503,17 @@ class App:
             skill.pack(side="left")
             skill.bind("<<ComboboxSelected>>", lambda e: self._render_rotation())
             options = self._target_options(row["skill"].get())
-            target = ttk.Combobox(f, textvariable=row["target"], values=options, width=22, cursor="xterm")
+            own = row["skill"].get() in OWN_RULES
+            if own:  # these choose by their own rules: say so, an empty grey box looked broken
+                row["target"].set("")
+                shown = tk.StringVar(value=AUTO_TARGET.get(row["skill"].get(), "auto"))
+            target = ttk.Combobox(f, textvariable=shown if own else row["target"], values=options, width=22,
+                                  cursor="xterm")
             target.pack(side="left", padx=(6, 0))
             target.bind("<KeyRelease>", lambda e, t=target, o=options: self._filter_targets(e, t, o))
-            if row["skill"].get() in OWN_RULES:  # these choose by their own rules
-                row["target"].set("")
+            if own:
                 target.state(["disabled"])
+                Tip(target, "The bot picks this itself: " + AUTO_TARGET.get(row["skill"].get(), "auto"))
             until = row["mode"].get() == "until"
             mode = button(f, "until" if until else "for", lambda r=row: self._flip_mode(r), "Mode.TButton", width=5)
             mode.pack(side="left", padx=(6, 0))
