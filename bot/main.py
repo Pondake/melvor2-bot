@@ -3317,10 +3317,21 @@ class Bot:
                         self.event("farm", "Ranching: " + ", ".join(did))
                     # Per land from the overview (an open enclosure shows none: then the last reading stays).
                     lands = self.g.ranch_lands()
+                    warn_below = rcfg.get("warn_below", 60)
                     if lands:
+                        # A bar that was low and now reads nothing is most likely at 0% (OCR misses a lone "0"):
+                        # Lands 1 and 4 went from 20% to unread and the warning dropped them.
+                        before = {ld["land"]: ld.get("stats", {}) for ld in getattr(self, "ranch_lands", [])}
+                        for ld in lands:
+                            for k in ("food", "maintenance"):
+                                old = before.get(ld["land"], {}).get(k)
+                                if k not in ld["stats"] and old is not None and old < warn_below:
+                                    ld["stats"][k] = 0
+                                    ld.setdefault("guessed", []).append(k)
                         self.ranch_lands = lands
-                    low = [f"{ld['land']} {k} {v}%" for ld in getattr(self, "ranch_lands", [])
-                           for k, v in ld["stats"].items() if k in ("food", "maintenance") and v < rcfg.get("warn_below", 60)]
+                    low = [f"{ld['land']} {k} {v}%" + (" (unread, was low)" if k in ld.get("guessed", []) else "")
+                           for ld in getattr(self, "ranch_lands", [])
+                           for k, v in ld["stats"].items() if k in ("food", "maintenance") and v < warn_below]
                     if low:
                         log.warning("ranching: %s - feed or tend the animals by hand", ", ".join(low))
                         if now - getattr(self, "ranch_warned", 0.0) > 3600:
