@@ -1817,7 +1817,12 @@ class App:
         if self.ctl.paused.is_set():
             return True  # paused: the bot touches nothing, and its last status ("Combat") may be old
         st = self.bot.status
-        return not (st and st.skill in ("Combat", "Thieving")) and self.bot.state not in ("yielding", "starting")
+        if st and st.skill == "Thieving":
+            # A rotation can thieve for hours ("until the food is gone") and the update waited all that time.
+            # Thieving is no fight: a restart of ~10 s is safe while HP is well up.
+            hp = getattr(self.bot, "last_hp_frac", None)
+            return hp is not None and hp >= 0.6 and self.bot.state not in ("yielding", "starting")
+        return not (st and st.skill == "Combat") and self.bot.state not in ("yielding", "starting")
 
     def _tend_update(self) -> None:
         """Called from poll: install a downloaded update once it is safe, then hand over and exit."""
