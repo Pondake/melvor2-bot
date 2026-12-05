@@ -3040,6 +3040,11 @@ class Bot:
                 self.check_game_update()
             except Exception as e:  # noqa: BLE001 - never let the check stop the bot
                 log.warning("update check failed: %s", e)
+        try:
+            if self.g.win.clear_topmost():
+                log.info("game window was left 'always on top' - cleared")
+        except Exception as e:  # noqa: BLE001 - a window flag is never worth a tick
+            log.debug("clear_topmost: %s", e)
         popup = self.g.dismiss_popup()
         if popup and popup != "Item Opened":
             self.event("game", f"Closed a pop-up: {popup[:120]}")

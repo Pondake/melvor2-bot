@@ -171,6 +171,22 @@ class GameWindow:
     def real_mouse(self) -> RealMouse:
         return RealMouse(self)
 
+    def clear_topmost(self) -> bool:
+        """Take the game off "always on top" when no real-mouse stretch is running. RealMouse lifts it for a
+        moment; a refused reset or a bot stopped in between left it over the user's windows for hours.
+        Returns True when it had to be cleared."""
+        from . import desktop
+        if desktop.real_active or not self.hwnd or not win32gui.IsWindow(self.hwnd):
+            return False
+        if not win32gui.GetWindowLong(self.hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_TOPMOST:
+            return False
+        try:
+            win32gui.SetWindowPos(self.hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0,
+                                  win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE)
+        except win32gui.error:
+            return False
+        return True
+
 
 class _MouseInput(ctypes.Structure):
     _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long), ("mouseData", ctypes.c_ulong),
@@ -245,9 +261,20 @@ class RealMouse:
     def __exit__(self, *exc) -> None:
         from . import desktop
         flags = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE
-        win32gui.SetWindowPos(self.win.hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0, flags)
-        win32gui.SetWindowPos(self.win.hwnd, win32con.HWND_BOTTOM, 0, 0, 0, 0, flags)
-        win32api.SetCursorPos(self.cursor)
+        # Every step on its own: a refused call (screen locked) used to skip the rest, and the game stayed
+        # "always on top" over the user's windows. `GameWindow.clear_topmost` mops up whatever is left.
+        for _ in range(2):
+            try:
+                win32gui.SetWindowPos(self.win.hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+                break
+            except win32gui.error:
+                time.sleep(0.3)
+        for step in (lambda: win32gui.SetWindowPos(self.win.hwnd, win32con.HWND_BOTTOM, 0, 0, 0, 0, flags),
+                     lambda: win32api.SetCursorPos(self.cursor)):
+            try:
+                step()
+            except win32gui.error:
+                pass
         if self.front and self.front != self.win.hwnd and win32gui.IsWindow(self.front):
             try:
                 win32gui.SetForegroundWindow(self.front)
