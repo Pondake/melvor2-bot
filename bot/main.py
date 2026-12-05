@@ -147,6 +147,7 @@ class Bot:
         self.skips = 0                # activities skipped in a row
         self.saved_vitals: tuple = ()
         self.thief_survey: dict = {}   # {"t", "level", "spots": {location: [(npc, success, xp, seconds)]}}
+        self.thief_best: tuple[str, str] | None = None  # (location, NPC or stall) the last survey ranking chose
         self.auto_eat_short: dict = {}  # last opponent whose max hit was above the auto-eat line
         self.too_hard: dict[str, dict] = {}  # monster -> {"t", "why"}: left because it ate the food too fast
         self.food_missing: dict[str, float] = {}  # food -> when the bank search found none (in memory)
@@ -1692,7 +1693,13 @@ class Bot:
                         self.event("activity", f"Thieving the {name} for herb seeds (the herb plots are empty)")
                     return True
         others = self.best_thieving_location(min_success)
-        name = self.g.start_thieving(min_success)
+        # The survey's pick by name: a fresh read of the page can miss the "+xp" under the portraits (at a
+        # narrow window the sidebar covers them), and start_thieving then fell back to the last card: the
+        # journal said "best target Craftsman" while the bot stole from the Chef.
+        best = self.thief_best
+        name = self.g.start_thieving_npc(best[1], min_success) if best else None
+        if name is None:
+            name = self.g.start_thieving(min_success)
         for loc in others[:2]:
             # The best location read nothing safe this time (Farmers Market at 01:27, after its survey said
             # otherwise): try the next ones instead of skipping Thieving with food in the bank.
@@ -1715,7 +1722,7 @@ class Bot:
         level = self.levels.get("Thieving")
         survey = self.thief_survey
         if (not survey.get("spots") or time.time() - survey.get("t", 0) > 3 * 3600
-                or survey.get("level") != level):
+                or survey.get("level") != level or survey.get("v") != 2):  # v2: stalls are read too
             spots = {}
             names = [n for n, _ in self.g.thieving_locations()]
             old_spots = survey.get("spots", {})
@@ -1728,12 +1735,13 @@ class Bot:
                     spots[name] = ([(t.name, t.success, t.xp, t.seconds) for t in found]
                                    or old_spots.get(name, []))
             if spots:
-                self.thief_survey = survey = {"t": time.time(), "level": level, "spots": spots}
+                self.thief_survey = survey = {"t": time.time(), "level": level, "spots": spots, "v": 2}
                 self.save_state()
                 log.info("thieving: %s", "; ".join(
                     f"{loc}: " + ", ".join(f"{n} {s or 0:.0f}% +{x or '?'}" for n, s, x, _ in npcs)
                     for loc, npcs in spots.items()))
         best, ranked = None, []
+        self.thief_best = None
         stun = self.cfg.get("thieving", {}).get("stun_seconds", 3.0)
         for loc, npcs in survey.get("spots", {}).items():
             for n, s, x, secs in npcs:
@@ -1745,7 +1753,8 @@ class Bot:
         if best:
             log.info("thieving: best target %s in %s (%.2f xp/s; next: %s)", best[2], best[1], best[0],
                      ", ".join(f"{n} {r:.2f}" for r, n in sorted(ranked, reverse=True)[1:4]))
-            self.g.go_thieving_location(best[1])
+            if self.g.go_thieving_location(best[1]):
+                self.thief_best = (best[1], best[2])
         # The other locations with a safe NPC, best first: fallbacks when the best one reads empty.
         by_loc: dict[str, float] = {}
         for loc, npcs in survey.get("spots", {}).items():

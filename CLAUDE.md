@@ -315,7 +315,12 @@ into bars by rule. No game files are modified.
   success only, "3.00s" per attempt plus `stun_seconds` (3, a guess) after a failure).
   `min_success` was 90: only Thug (100%, +9) passed and the bot never left Lowtown; it is 50 now
   (the user prefers xp over food; backup eating covers the failures).
-  Only the NPC column is read, without scrolling (a 4th NPC is below the fold).
+  The NPC column and the Stalls column right of it are read (same card layout: name, "+xp", "6.00s",
+  success, Start), without scrolling (a 4th NPC is below the fold); Locked Chests and Heists are skipped.
+  Stalls compete with NPCs on xp per second under the same `min_success` (Cooking Stall: 100%, +10, 6 s =
+  1.67 xp/s, so it rarely wins). The survey's best is started by name (`Bot.thief_best` ->
+  `start_thieving_npc`): a live read can miss every "+xp" (at a narrow game window the sidebar covers
+  them) and `start_thieving` then took the last card: "best target Craftsman" while it stole from the Chef.
 - Thieving header at UI 0.68: the HP text sits left of 0.40 of the width and one OCR pass never read
   "+281 HP 349", so the bot equipped Lobster, Glowfin and Shrimp in turn and skipped Thieving with
   "0 equipped". `_eat_header` finds Eat (or the "ENTER" hint under it) with `read_union`; HP and the

@@ -2512,8 +2512,11 @@ class Game:
         return self.read_vitals()
 
     def thieving_targets(self, running: str = "") -> list[ThiefTarget]:
-        """NPCs in the current location, easiest first, with their success chance."""
-        lines = self.read_union(0.10, 0.12, 0.34, 0.96)
+        """NPCs and stalls in the current location, top first, with their success chance.
+
+        Stalls ("Cooking Stall") have their own column right of the NPCs, with the same card layout;
+        until v0.3.91 only the NPC column was read. Locked Chests and Heists further right are left out."""
+        lines = self.read_union(0.10, 0.12, 0.61, 0.96)
         targets = []
         for btn in lines:
             word = norm(btn.text)
@@ -2523,7 +2526,7 @@ class Game:
             names = [ln for ln in lines if -self.px(320) < ln.cx - btn.cx < -self.px(100)
                      and self.px(150) < btn.cy - ln.cy < self.px(230) and ln.h >= self.px(18)
                      and re.fullmatch(r"[A-Za-z' ]{3,}", ln.text.strip())]
-            if not names:
+            if not names or re.search(r"(?i)(chest|heist)", max(names, key=lambda ln: ln.h).text):
                 continue
             # "Success Chance: 100.00%" is one OCR line, but "Success Chance:" and "63.64%" can come
             # back as two. Any percentage in the row of the button counts ("60 91%": dot unread).
@@ -2537,11 +2540,12 @@ class Game:
             secs = next((hit for hit in (re.search(r"(\d+[.,]\d+)\s*s\b", ln.text) for ln in lines
                                          if abs(ln.cx - btn.cx) < self.px(160)
                                          and self.px(15) < btn.cy - ln.cy < self.px(70)) if hit), None)
-            targets.append(ThiefTarget(max(names, key=lambda ln: ln.h).text.strip(),
+            name = max(names, key=lambda ln: ln.h).text.strip()
+            targets.append(ThiefTarget(name.title() if name.islower() else name,  # one read gave "cooking stall"
                                        float(m.group(1).replace(",", ".").replace(" ", ".")) if m else None, btn, word == "stop",
                                        int(xp_line.group(1)) if xp_line else None,
                                        float(secs.group(1).replace(",", ".")) if secs else None))
-        targets.sort(key=lambda t: t.button.cy)
+        targets.sort(key=lambda t: (t.button.cx > self.img.shape[1] * 0.35, t.button.cy))  # NPCs, then stalls
         if running and targets:
             best = max(targets, key=lambda t: similar(t.name, running))
             if similar(best.name, running) >= 0.75:
@@ -2619,7 +2623,8 @@ class Game:
                 self.click(head, "close Thieving locations", settle=0.8)
 
     def start_thieving_npc(self, npc: str, min_success: float) -> str | None:
-        """Pickpocket one named NPC (location already open) when its success chance is high enough."""
+        """Steal from one named NPC or stall (location already open) when its success chance is high enough."""
+        self.close_thieving_locations()
         targets = self.thieving_targets()
         for _ in range(2):
             if targets:
