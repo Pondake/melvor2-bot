@@ -263,12 +263,15 @@ class RealMouse:
         flags = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE
         # Every step on its own: a refused call (screen locked) used to skip the rest, and the game stayed
         # "always on top" over the user's windows. `GameWindow.clear_topmost` mops up whatever is left.
-        for _ in range(2):
+        for _ in range(3):
+            # Checked, not assumed: a call that returned fine still left the game on top once (2026-12-05).
             try:
                 win32gui.SetWindowPos(self.win.hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0, flags)
-                break
             except win32gui.error:
-                time.sleep(0.3)
+                pass
+            if not win32gui.GetWindowLong(self.win.hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_TOPMOST:
+                break
+            time.sleep(0.3)
         for step in (lambda: win32gui.SetWindowPos(self.win.hwnd, win32con.HWND_BOTTOM, 0, 0, 0, 0, flags),
                      lambda: win32api.SetCursorPos(self.cursor)):
             try:
