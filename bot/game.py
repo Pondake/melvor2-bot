@@ -2591,13 +2591,32 @@ class Game:
         if not found:
             log.info("thieving: location %s not found", name)
             return False
-        self.click(found[0][1], f"Thieving location {name}", settle=1.2)
-        for _ in range(2):  # the header can lag behind the switch
-            if similar(self.thieving_location(), name) >= 0.85:
-                return True
-            time.sleep(1.0)
+        for attempt in range(2):
+            self.click(found[0][1], f"Thieving location {name}", settle=1.2)
+            for _ in range(2):  # the header can lag behind the switch
+                if similar(self.thieving_location(), name) >= 0.85:
+                    return True
+                time.sleep(1.0)
+            if not self.thieving_panel_open():
+                break
+            # The click was lost and the panel is still open: once more on a fresh read of the buttons.
+            found = [(n, b) for n, b in self.thieving_locations() if similar(n, name) >= 0.85] or found
         log.info("thieving: switch to %s not confirmed (header reads %r)", name, self.thieving_location())
+        self.close_thieving_locations()
         return False
+
+    def thieving_panel_open(self) -> bool:
+        """Is the location panel open (its cards with "NPCs" counts and Select buttons)?"""
+        lines = self.read(0.10, 0.12, 1.0, 0.80)
+        return any(ln.text.strip() == "Select" for ln in lines) and any(norm(ln.text) == "npcs" for ln in lines)
+
+    def close_thieving_locations(self) -> None:
+        """Close the location panel when it is open: it covers the NPC column, and a lost Select click left it
+        open, so no NPC was read and Thieving was skipped with food in the bank."""
+        if self.thieving_panel_open():
+            head = find(self.read(0.0, 0.05, 0.40, 0.15), "Select Location", 0.8)
+            if head:
+                self.click(head, "close Thieving locations", settle=0.8)
 
     def start_thieving_npc(self, npc: str, min_success: float) -> str | None:
         """Pickpocket one named NPC (location already open) when its success chance is high enough."""
@@ -2622,6 +2641,7 @@ class Game:
         running = st.detail if st.skill == "Thieving" else ""
         if not self.open_skill("Thieving"):
             return None
+        self.close_thieving_locations()
         targets = self.thieving_targets(running)
         safe = [t for t in targets if t.success is not None and t.success >= min_success]
         for _ in range(2):  # right after a location switch the page can still be drawing
