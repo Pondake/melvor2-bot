@@ -345,6 +345,8 @@ into bars by rule. No game files are modified.
   the auto-eat line or within 1.1x the max hit, at most twice per look; it runs only when HP is
   within one max hit after that. The old rule (2.2x the worst drop between looks) ate 72 pieces in
   nine minutes. HP text "145/270" in the top bar is the bank count, not HP (cy above 80 px).
+  When the max hit reaches the auto-eat line the backup limit is 1.6x the max hit: a Crafting Stall
+  (max hit 109, auto-eat 98) left HP at 101-117 of 400 six times in ten minutes, one hit from death.
 - Auto Eat upgrades (Shop > Combat Upgrades: Auto Eat 2 needs Hitpoints 40 and 500K GP) only
   matter when an opponent's max hit reaches the auto-eat line. `Bot.note_auto_eat_short` records
   that (journal warning, `auto_eat_short` in the state file); for a week after, `read_shop` also

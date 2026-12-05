@@ -1492,6 +1492,10 @@ class Bot:
         limit = max(auto or 0, round((max_hit or 0) * 1.1))
         if auto and max_hit and max_hit >= auto:
             self.note_auto_eat_short(max_hit, auto)
+            # The game's auto-eat cannot catch a hit that goes from above its line to 0, and HP also drops
+            # between two looks: a Crafting Stall (max hit 109, auto-eat 98) left HP at 101-117 of 400 six
+            # times in ten minutes. Keep a hit and a half in hand.
+            limit = max(limit, round(max_hit * 1.6))
         if (auto, max_hit) != getattr(self, "last_markers", None):
             self.last_markers = (auto, max_hit)
             log.info("HP bar: auto-eat at %s, max hit %s -> the bot eats below %d", auto, max_hit, limit)
