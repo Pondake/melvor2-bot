@@ -147,6 +147,7 @@ class Bot:
         self.skips = 0                # activities skipped in a row
         self.saved_vitals: tuple = ()
         self.thief_survey: dict = {}   # {"t", "level", "spots": {location: [(npc, success, xp, seconds)]}}
+        self.thief_xp: dict = {}  # NPC or stall -> [xp per success, seconds per attempt], kept across surveys
         self.thief_best: tuple[str, str] | None = None  # (location, NPC or stall) the last survey ranking chose
         self.auto_eat_short: dict = {}  # last opponent whose max hit was above the auto-eat line
         self.too_hard: dict[str, dict] = {}  # monster -> {"t", "why"}: left because it ate the food too fast
@@ -275,6 +276,7 @@ class Bot:
         self.saved_cycle = data.get("cycle")
         self.recipe_raw = data.get("recipe_raw", {})
         self.thief_survey = data.get("thief_survey", {})
+        self.thief_xp = data.get("thief_xp", {})
         self.auto_eat_short = data.get("auto_eat_short", {})
         self.too_hard = data.get("too_hard", {})
         self.drop_misread_too_hard()
@@ -319,7 +321,7 @@ class Bot:
         v = self.vitals
         data = {"food": self.food, "food_read_at": self.food_read_at, "fish_table": self.fish_table,
                 "fish_read_at": self.fish_read_at, "cooking_level": self.cooking_level,
-                "cooking_next": self.cooking_next, "fire_logs": self.fire_logs, "fire_next": self.fire_next, "known_targets": self.known_targets, "shop": self.shop, "ranch": self.ranch, "ranch_lands": getattr(self, "ranch_lands", []), "cards": self.cards, "gear": self.gear, "events": self.events[-400:], "slayer": self.slayer, "gold_seen": self.gold_seen, "plot_prices": self.plot_prices, "cycle": self.cycle_state(), "recipe_raw": self.recipe_raw, "thief_survey": getattr(self, "thief_survey", {}), "auto_eat_short": getattr(self, "auto_eat_short", {}), "too_hard": getattr(self, "too_hard", {}), "item_catalog": getattr(self, "item_catalog", {}), "quest": getattr(self, "quest", {}), "recipe_index": getattr(self, "recipe_index", {}), "gear_req": getattr(self, "gear_req", {}), "gear_req_skill": getattr(self, "gear_req_skill", {}), "goals_done": getattr(self, "goals_done", {}), "weapon": getattr(self, "weapon", {}), "hunt_survey": getattr(self, "hunt_survey", {}), "jars_on": getattr(self, "jars_on", {}), "jars_locked": getattr(self, "jars_locked", {}), "stance_map": getattr(self, "stance_map", {}), "recipes_made": getattr(self, "recipes_made", {}), "gp_rate": getattr(self, "gp_rate", {}), "game_build": getattr(self, "game_build", None), "bar_extent": dict(self.g.bar_extent),
+                "cooking_next": self.cooking_next, "fire_logs": self.fire_logs, "fire_next": self.fire_next, "known_targets": self.known_targets, "shop": self.shop, "ranch": self.ranch, "ranch_lands": getattr(self, "ranch_lands", []), "cards": self.cards, "gear": self.gear, "events": self.events[-400:], "slayer": self.slayer, "gold_seen": self.gold_seen, "plot_prices": self.plot_prices, "cycle": self.cycle_state(), "recipe_raw": self.recipe_raw, "thief_survey": getattr(self, "thief_survey", {}), "thief_xp": getattr(self, "thief_xp", {}), "auto_eat_short": getattr(self, "auto_eat_short", {}), "too_hard": getattr(self, "too_hard", {}), "item_catalog": getattr(self, "item_catalog", {}), "quest": getattr(self, "quest", {}), "recipe_index": getattr(self, "recipe_index", {}), "gear_req": getattr(self, "gear_req", {}), "gear_req_skill": getattr(self, "gear_req_skill", {}), "goals_done": getattr(self, "goals_done", {}), "weapon": getattr(self, "weapon", {}), "hunt_survey": getattr(self, "hunt_survey", {}), "jars_on": getattr(self, "jars_on", {}), "jars_locked": getattr(self, "jars_locked", {}), "stance_map": getattr(self, "stance_map", {}), "recipes_made": getattr(self, "recipes_made", {}), "gp_rate": getattr(self, "gp_rate", {}), "game_build": getattr(self, "game_build", None), "bar_extent": dict(self.g.bar_extent),
                 "learn_queue": getattr(self, "learn_queue", []), "step_runs": getattr(self, "step_runs", {}), "armour_checked": getattr(self, "armour_checked", None), "inventory": self.inventory, "shop_read_at": self.shop_read_at, "catalog": self.catalog, "levels": self.levels,
                 "vitals": [v.hp, v.hp_max, v.food_heal, v.food_count] if v else None}
         try:
@@ -1722,7 +1724,7 @@ class Bot:
         level = self.levels.get("Thieving")
         survey = self.thief_survey
         if (not survey.get("spots") or time.time() - survey.get("t", 0) > 3 * 3600
-                or survey.get("level") != level or survey.get("v") != 2):  # v2: stalls are read too
+                or survey.get("level") != level or survey.get("v") != 3):  # v2: stalls; v3: known xp kept
             spots = {}
             names = [n for n, _ in self.g.thieving_locations()]
             old_spots = survey.get("spots", {})
@@ -1732,10 +1734,10 @@ class Bot:
                     if not found:  # read again once: the page can still be drawing
                         time.sleep(0.8)
                         found = self.g.thieving_targets()
-                    spots[name] = ([(t.name, t.success, t.xp, t.seconds) for t in found]
+                    spots[name] = ([(t.name, t.success, *self.thief_xp_of(t)) for t in found]
                                    or old_spots.get(name, []))
             if spots:
-                self.thief_survey = survey = {"t": time.time(), "level": level, "spots": spots, "v": 2}
+                self.thief_survey = survey = {"t": time.time(), "level": level, "spots": spots, "v": 3}
                 self.save_state()
                 log.info("thieving: %s", "; ".join(
                     f"{loc}: " + ", ".join(f"{n} {s or 0:.0f}% +{x or '?'}" for n, s, x, _ in npcs)
@@ -1762,6 +1764,17 @@ class Bot:
                 if s is not None and s >= min_success:
                     by_loc[loc] = max(by_loc.get(loc, 0.0), self.thief_rate(s, x, secs, stun))
         return [loc for loc, _ in sorted(by_loc.items(), key=lambda kv: -kv[1]) if not best or loc != best[1]]
+
+    def thief_xp_of(self, t) -> tuple[int | None, float | None]:
+        """xp and seconds of a target: as read, else as read before. They are fixed per NPC, but at a narrow
+        game window the sidebar covers the "+xp" under the portraits: a survey then gave every NPC "+?",
+        rate 0, and a stall won (Market Seed Stall 2.65 xp/s over Craftsman 4.10)."""
+        known = self.thief_xp.get(t.name) or next((v for n, v in self.thief_xp.items() if similar(n, t.name) >= 0.9), None)
+        xp = t.xp or (known[0] if known else None)
+        secs = t.seconds or (known[1] if known else None)
+        if t.xp:
+            self.thief_xp[t.name] = [xp, secs]
+        return xp, secs
 
     @staticmethod
     def thief_rate(success: float, xp: int | None, seconds: float | None, stun: float) -> float:

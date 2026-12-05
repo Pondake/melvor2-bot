@@ -2541,8 +2541,11 @@ class Game:
                                          if abs(ln.cx - btn.cx) < self.px(160)
                                          and self.px(15) < btn.cy - ln.cy < self.px(70)) if hit), None)
             name = max(names, key=lambda ln: ln.h).text.strip()
+            chance = float(m.group(1).replace(",", ".").replace(" ", ".")) if m else None
+            if chance is not None and chance > 100:
+                chance = chance / 100 if chance <= 10000 else None  # "3664%": the dot of 36.64 unread
             targets.append(ThiefTarget(name.title() if name.islower() else name,  # one read gave "cooking stall"
-                                       float(m.group(1).replace(",", ".").replace(" ", ".")) if m else None, btn, word == "stop",
+                                       chance, btn, word == "stop",
                                        int(xp_line.group(1)) if xp_line else None,
                                        float(secs.group(1).replace(",", ".")) if secs else None))
         targets.sort(key=lambda t: (t.button.cx > self.img.shape[1] * 0.35, t.button.cy))  # NPCs, then stalls

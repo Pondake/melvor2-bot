@@ -321,6 +321,8 @@ into bars by rule. No game files are modified.
   1.67 xp/s, so it rarely wins). The survey's best is started by name (`Bot.thief_best` ->
   `start_thieving_npc`): a live read can miss every "+xp" (at a narrow game window the sidebar covers
   them) and `start_thieving` then took the last card: "best target Craftsman" while it stole from the Chef.
+  xp and seconds per NPC are fixed and kept in `Bot.thief_xp` (state file): a survey at 1364 px read every NPC
+  as "+?" and a stall won with 2.65 xp/s over Craftsman 4.10. A success read over 100 ("3664%") is divided by 100.
 - Thieving header at UI 0.68: the HP text sits left of 0.40 of the width and one OCR pass never read
   "+281 HP 349", so the bot equipped Lobster, Glowfin and Shrimp in turn and skipped Thieving with
   "0 equipped". `_eat_header` finds Eat (or the "ENTER" hint under it) with `read_union`; HP and the
