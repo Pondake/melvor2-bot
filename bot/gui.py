@@ -1881,9 +1881,10 @@ class App:
         st = self.bot.status
         if st and st.skill == "Thieving":
             # A rotation can thieve for hours ("until the food is gone") and the update waited all that time.
-            # Thieving is no fight: a restart of ~10 s is safe while HP is well up.
+            # Thieving is no fight: a restart of ~10 s is safe while HP is well up. Not 60%: the bot eats below
+            # 60% (thieving.eat_below), so HP hovered around 50-60% and v0.3.90 waited for hours.
             hp = getattr(self.bot, "last_hp_frac", None)
-            return hp is not None and hp >= 0.6 and self.bot.state not in ("yielding", "starting")
+            return hp is not None and hp >= 0.45 and self.bot.state not in ("yielding", "starting")
         return not (st and st.skill == "Combat") and self.bot.state not in ("yielding", "starting")
 
     def _tend_update(self) -> None:
