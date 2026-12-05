@@ -756,6 +756,10 @@ into bars by rule. No game files are modified.
 - Combat HP: a max HP that differs from the one seen before is a misread ("3/90" at 390) until it comes
   back three times; running needs three low reads ("171/390" read as "1/390" made the bot flee a fight).
 - `eat_up` eats to 60% of max HP before Thieving or Combat starts (HP sat at 6 of 320 after a fight).
+- Eating that does not heal means the food is gone, whatever the header count says (2026-12-05: ten Eat
+  clicks at 169/400, a stall started anyway, HP 67, 56, 20, the character died). `eat_up` takes three eats
+  without a rise as 0 food (no start); `tend_thief` stops Thieving (`stop_thieving`, the Stop button) after
+  four. The "YOU DIED" screen swallows every click until Respawn: `dismiss_popup` presses it (journal warning).
 - `sell_old_gear` only sells a piece when a better piece of the same kind is in the bank (or is the
   remembered worn weapon). "Allowed to wear Steel" alone sold Iron Boots, Platebody and a spare
   Iron Scimitar while no Steel pieces existed.

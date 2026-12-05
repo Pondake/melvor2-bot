@@ -15,7 +15,7 @@ import re
 import threading
 import time
 
-from .game import GRIDS, SKILLS, Game, Status, Vitals, parse_amount, same_item, similar
+from .game import GRIDS, SKILLS, Game, Status, Vitals, norm, parse_amount, same_item, similar
 from .window import GameWindow, GameWindowError
 from . import desktop, steam
 from .paths import RESOURCES, ROOT, use_root
@@ -174,6 +174,7 @@ class Bot:
         self.hp_unread = 0             # Thieving looks in a row without a readable HP
         self.last_hp_frac: float | None = None
         self.food_zero = 0             # Thieving looks in a row that read 0 food
+        self.dud_eats = 0              # Thieving eats in a row that did not raise HP
         self.last_emergency = 0.0
         self.levels: dict[str, int] = {}      # skill levels read from the sidebar
         self.bought: list[str] = []           # upgrades bought this run
@@ -1385,6 +1386,9 @@ class Bot:
             self.skip_reason = f"Combat needs {need} food, {v.food_count or 0} equipped"
             return False
         v = self.eat_up(v, self.g.combat_eat, self.g.combat_vitals, "combat")
+        if v.food_count == 0:
+            self.skip_reason = "no food left (eating did not heal)"
+            return False
         if v.hp is not None and v.hp_max and v.hp >= v.hp_max:
             self.g.hp_markers(v.hp, v.hp_max)  # full HP before the fight: measure the bar for the markers
         # Slayer mode: the task names the monster, and "Jump To Enemy" finds it. Without a readable
@@ -1619,14 +1623,22 @@ class Bot:
         """Eat before starting: after a fight that ended at 6 of 320 HP the first hit could end the next
         one. Eats up to `eat_up_to` of max HP (the game's auto-eat does the rest)."""
         limit = v.hp_max * self.cfg.get("eat_up_to", 0.6) if v.hp_max else None
-        eaten = 0
+        eaten = duds = 0
         while v.hp is not None and limit and v.hp < limit and (v.food_count or 0) > 0 and eaten < 10:
+            before = v.hp
             if not eat() or self.g.dry_run:
                 break
             eaten += 1
             self.eats += 1
             time.sleep(0.5)
             v = self.vitals = read()
+            duds = duds + 1 if v.hp is not None and v.hp <= before else 0
+            if duds >= 3:
+                # Eating that does not heal means no food is left, whatever the header count says: on
+                # 2026-12-05 the bot ate ten times at 169/400, started a stall, and the character died.
+                log.warning("%s: ate %d times without healing (HP %s) - no food left", what, duds, v.hp)
+                v = self.vitals = Vitals(v.hp, v.hp_max, v.food_heal, 0)
+                break
         if eaten:
             log.info("%s: ate %d before starting, HP %s/%s", what, eaten, v.hp, v.hp_max)
         return v
@@ -1669,6 +1681,10 @@ class Bot:
             self.skip_reason = f"Thieving needs {need} food, {v.food_count or 0} equipped"
             return False
         v = self.eat_up(v, self.g.eat, self.g.read_vitals, "thieving")
+        if v.food_count == 0:
+            self.stop_thieving()
+            self.skip_reason = "no food left (eating did not heal)"
+            return False
         if v.hp is not None and v.hp_max and v.hp >= v.hp_max:
             self.g.hp_markers(v.hp, v.hp_max)  # full HP: measure the bar for the auto-eat markers
         # The row's target: "auto" (most xp at the minimum chance), "safest" (highest chance), "min 70%" (own
@@ -1912,6 +1928,7 @@ class Bot:
         limit = self.backup_eat_limit(v, tcfg.get("eat_below", 60))
         while v.hp is not None and v.hp < limit and (v.food_count or 0) > 0 and eaten < 2:
             log.info("thieving: HP %d/%d -> eat", v.hp, v.hp_max)
+            before = v.hp
             if not self.g.eat() or self.g.dry_run:
                 break
             eaten += 1
@@ -1919,6 +1936,19 @@ class Bot:
             v = self.vitals = self.g.read_vitals()
             if v.food_heal:
                 self.equipped_heals.add(v.food_heal)
+            if v.hp is not None:
+                self.dud_eats = self.dud_eats + 1 if v.hp <= before else 0
+        if self.dud_eats >= 4:
+            # Eating does not heal: the food is gone even if the header still shows a count. HP went
+            # 169, 67, 56, 20 and the character died while the bot kept clicking Eat (2026-12-05).
+            self.dud_eats = 0
+            log.warning("thieving: eating does not heal (HP %s/%s) - no food left, stopping Thieving", v.hp, v.hp_max)
+            self.event("warn", f"Thieving stopped at {v.hp}/{v.hp_max} HP: eating did not heal, the food is gone")
+            self.stop_thieving()
+            self.food_zero = 0
+            if len(self.rotation) > 1:
+                self.next_activity("out of food")
+            return True
         if (v.hp, v.food_count) != self.saved_vitals:
             self.saved_vitals = (v.hp, v.food_count)
             self.save_state()
@@ -1928,6 +1958,15 @@ class Bot:
             self.next_activity("out of food")
             return True
         return False
+
+    def stop_thieving(self) -> None:
+        """Press Stop on the running Thieving target: leaving the page keeps it running in the game."""
+        try:
+            running = next((t for t in self.g.thieving_targets() if t.active and norm(t.button.text) == "stop"), None)
+            if running:
+                self.g.click(running.button, f"stop Thieving ({running.name})", action=True)
+        except Exception as e:  # noqa: BLE001 - stopping is a safety step; the next activity replaces it anyway
+            log.warning("thieving: could not press Stop: %s", e)
 
     def emergency_eat(self) -> None:
         """While the user plays: eat during Thieving when HP is low, without leaving their page.
@@ -3157,7 +3196,10 @@ class Bot:
         except Exception as e:  # noqa: BLE001 - a window flag is never worth a tick
             log.debug("clear_topmost: %s", e)
         popup = self.g.dismiss_popup()
-        if popup and popup != "Item Opened":
+        if popup and popup.startswith("YOU DIED"):
+            log.warning("the character died - pressed Respawn")
+            self.event("warn", "The character died; the bot pressed Respawn")
+        elif popup and popup != "Item Opened":
             self.event("game", f"Closed a pop-up: {popup[:120]}")
         st = self.g.status()
         if st.skill in PAGE_SKILLS and st.skill not in [a["skill"] for a in self.rotation]:

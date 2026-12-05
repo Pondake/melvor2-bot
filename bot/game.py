@@ -4223,6 +4223,11 @@ class Game:
             if confirm:
                 self.click(confirm, "close Welcome Back (offline gains)", settle=1.5)
                 return f"Welcome Back: {away.text.strip()}" if away else "Welcome Back"
+        # Death: "YOU DIED" with a Respawn button over the page. Nothing else works until it is pressed.
+        respawn = find(menu, "Respawn", 0.85) or find(self.read_union(0.28, 0.55, 0.72, 0.97), "Respawn", 0.85)
+        if respawn:
+            self.click(respawn, "respawn after death", settle=2.0)
+            return "YOU DIED - respawned"
         resume = find(menu, "Resume", 0.85)
         if resume and find(menu, "Save and Quit to Desktop", 0.8):
             self.click(resume, "close the game menu (Resume)", settle=0.8)
