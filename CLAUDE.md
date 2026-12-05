@@ -187,6 +187,12 @@ into bars by rule. No game files are modified.
   names (`_known_name`: "NorrnalTree"), and Farming/Ranching are small tables (`FactTable`).
 - v0.11.8 (2026-12-02): Thieving's Start turns into Stop while active; Shop categories follow the old
   sidebar order; Astrology's selection screen got star-map previews (check `Astrology: Select`).
+- Window speed: under Tk 9 (Python 3.14) a ttk widget costs 1-2 ms to make and ~1 ms to destroy (a plain tk
+  widget 0.02 ms). Never rebuild widgets on a poll: `FactTable.set_rows` keeps its cells (the farm table's
+  "Next ripe in" countdown rebuilt ~25 labels every second), the rotation keeps each row's widgets
+  (`_render_rotation(only=row)` rebuilds one row), `_sync_facts` only grids rows whose visibility changed.
+  `poll` logs "window: refresh up to N ms late" every 10 min when it lagged (over 300 ms late or 100 ms spent).
+  Switching to the Settings tab still costs ~150-300 ms: that is Tk drawing its widgets.
 - Rotation rows show what the bot knows (`Bot.step_note`, refreshed every 5 s): until progress ("995 / 3,250"),
   the last skip reason ("skipped 18:37", full text as tooltip), and a step done for good (until goal or level
   reached, helper no longer needed) gets a green "done" note and a thin line through number, skill and target

@@ -199,19 +199,31 @@ class FactTable(ttk.Frame):
         if key == getattr(self, "_key", None):
             return  # same content: no flicker from rebuilding every poll
         self._key = key
-        for w in self.winfo_children():
-            w.destroy()
         self._text = "x" if rows else ""
-        for c, h in enumerate(head):
-            ttk.Label(self, text=h, style="CardNote.TLabel").grid(row=0, column=c, sticky="w" if c == 0 else "e",
-                                                                   padx=(0 if c == 0 else 10, 0))
+        # The cells are kept and only their text changes: a ttk widget costs about 1.5 ms to make under
+        # Tk 9, and the farm table's countdown note changes every second (it rebuilt ~25 labels a second).
+        cells = self.__dict__.setdefault("_cells", {})
+        want = {(0, c): (h, None) for c, h in enumerate(head)}
         for r, row in enumerate(rows, 1):
             for c, (text, colour) in enumerate(row):
-                ttk.Label(self, text=text, style="Value.TLabel", foreground=colour).grid(
-                    row=r, column=c, sticky="w" if c == 0 else "e", padx=(0 if c == 0 else 10, 0), pady=1)
+                want[(r, c)] = (text, colour)
+        for pos, w in cells.items():
+            if pos not in want:
+                w.grid_remove()
+        for (r, c), (text, colour) in want.items():
+            w = cells.get((r, c))
+            if w is None:
+                w = cells[(r, c)] = ttk.Label(self, style="CardNote.TLabel" if r == 0 else "Value.TLabel")
+            w.configure(text=text, **({"foreground": colour} if colour else {}))
+            w.grid(row=r, column=c, sticky="w" if c == 0 else "e", padx=(0 if c == 0 else 10, 0), pady=0 if r == 0 else 1)
+        note_w = self.__dict__.get("_note")
         if note:
-            ttk.Label(self, text=note, style="CardNote.TLabel").grid(row=len(rows) + 1, column=0,
-                                                                     columnspan=len(head), sticky="w", pady=(2, 0))
+            if note_w is None:
+                note_w = self._note = ttk.Label(self, style="CardNote.TLabel")
+            note_w.configure(text=note)
+            note_w.grid(row=len(rows) + 1, column=0, columnspan=max(len(head), 1), sticky="w", pady=(2, 0))
+        elif note_w is not None:
+            note_w.grid_remove()
         self.columnconfigure(0, weight=1)
 
 
@@ -862,21 +874,24 @@ class App:
 
     def _sync_facts(self) -> None:
         """Hide fact rows without a value, and a group header whose rows are all hidden."""
+        # Only rows whose visibility changes are touched: a grid call on every poll re-laid out the column.
+        was = self.__dict__.setdefault("_fact_shown", {})
+
+        def show(widgets, on: bool) -> None:
+            if was.get(widgets[0]) == on:
+                return
+            was[widgets[0]] = on
+            for w in widgets:
+                w.grid() if on else w.grid_remove()
+
         for header, keys in self.fact_groups:
             shown = 0
             for key in keys:
                 name, val = self.fact_rows[key]
-                if str(val.cget("text")).strip() in ("", "—"):
-                    name.grid_remove()
-                    val.grid_remove()
-                else:
-                    name.grid()
-                    val.grid()
-                    shown += 1
-            if shown:
-                header.grid()
-            else:
-                header.grid_remove()
+                on = str(val.cget("text")).strip() not in ("", "—")
+                show((name, val), on)
+                shown += on
+            show((header,), bool(shown))
 
     def _render_recent(self) -> None:
         """The newest journal lines, for the folded window."""
@@ -1382,7 +1397,7 @@ class App:
 
     def _flip_mode(self, row: dict) -> None:
         row["mode"].set("for" if row["mode"].get() == "until" else "until")
-        self._render_rotation()
+        self._render_rotation(only=row)
 
     def _target_options(self, skill: str) -> list[str]:
         """What the bot has seen for a skill: its cards (gathering) or its recipes in category order."""
@@ -1495,86 +1510,111 @@ class App:
         self.v_template.set("")
         self._refresh_templates()
 
-    def _render_rotation(self) -> None:
+    def _render_rotation(self, only: dict | None = None) -> None:
+        """Show the rotation rows. Every row keeps its widgets: a ttk widget costs about 1.5 ms to make
+        under Tk 9 on Windows, and rebuilding all rows on each change made the list crawl. New rows are
+        built, rows that left are destroyed, the rest are only re-packed in order; `only` rebuilds that
+        one row (its skill or mode changed)."""
         self._options_cache = {}  # one read of the bot's knowledge per render, not one per row
+        live = {str(r["frame"]) for r in self.rot_rows if r.get("frame") is not None and r["frame"].winfo_exists()}
+        drop = getattr(self, "_drop_line", None)
         for w in self.rot_frame.winfo_children():
-            w.destroy()
+            if str(w) not in live and w is not drop:
+                w.destroy()
+        for row in self.rot_rows:
+            if row.get("frame") is None or not row["frame"].winfo_exists():
+                row["frame"] = ttk.Frame(self.rot_frame)
+                self._build_rotation_row(row)
+            elif row is only:
+                self._build_rotation_row(row)
+            row["frame"].pack_forget()
         n = len(self.rot_rows)
-        self._rot_frames = []
         for i, row in enumerate(self.rot_rows):
-            f = ttk.Frame(self.rot_frame)
-            f.pack(fill="x", pady=2)
-            self._rot_frames.append(f)
-            # Drag handle: press and drag the row to where it should go; Up/Down keys move it too.
-            grip = ttk.Label(f, image=self._images["grip"], cursor="fleur", takefocus=1, padding=(4, 6))
-            grip.pack(side="left", padx=(0, 4))
-            grip.bind("<ButtonPress-1>", lambda e, i=i: self._drag_start(e, i))
-            grip.bind("<B1-Motion>", self._drag_move)
-            grip.bind("<ButtonRelease-1>", self._drag_end)
-            grip.bind("<Up>", lambda e, i=i: self._move_rotation(i, -1) if i > 0 else None)
-            grip.bind("<Down>", lambda e, i=i, n=n: self._move_rotation(i, 1) if i < n - 1 else None)
-            Tip(grip, "Drag to move this step (or focus it and use the arrow keys)")
-            num = ttk.Checkbutton(f, text=f"{i + 1}.", variable=row["on"], cursor="hand2", width=3)
-            num.pack(side="left")
-            skill = ttk.Combobox(f, textvariable=row["skill"], values=SUPPORTED_SKILLS, state="readonly",
-                                 width=12, cursor="hand2")
-            skill.pack(side="left")
-            skill.bind("<<ComboboxSelected>>", lambda e: self._render_rotation())
-            options = self._target_options(row["skill"].get())
-            own = row["skill"].get() in FIXED_AUTO
-            if own:  # these choose by their own rules: say so, an empty grey box looked broken
-                row["target"].set("")
-                shown = row["shown"] = tk.StringVar(value=AUTO_TARGET.get(row["skill"].get(), "auto"))  # kept alive
-            target = ttk.Combobox(f, textvariable=shown if own else row["target"], values=options, width=22,
-                                  cursor="xterm")
-            target.pack(side="left", padx=(6, 0))
-            target.bind("<KeyRelease>", lambda e, t=target, o=options: self._filter_targets(e, t, o))
-            if own:
-                target.state(["disabled"])
-                Tip(target, "The bot picks this itself: " + AUTO_TARGET.get(row["skill"].get(), "auto"))
-            elif row["skill"].get() in OWN_RULES:  # Fishing, Thieving, Cooking: auto, or a choice of your own
-                if not row["target"].get().strip():
-                    row["target"].set("auto")
-                Tip(target, TARGET_HELP.get(row["skill"].get(), ""))
-            until = row["mode"].get() == "until"
-            mode = button(f, "until" if until else "for", lambda r=row: self._flip_mode(r), "Mode.TButton", width=5)
-            mode.pack(side="left", padx=(6, 0))
-            Tip(mode, "Runs until the bank holds this many of the target (click for a time)" if until
-                else "Runs for a random time between the two numbers (click to run until a count)")
-            # The amount fields sit in a box of one width, so the arrows line up in both modes.
-            amount = ttk.Frame(f, width=200, height=34)
-            amount.pack(side="left", padx=(6, 8))
-            amount.pack_propagate(False)
-            if until:
-                ttk.Spinbox(amount, from_=1, to=10_000_000, increment=100, textvariable=row["until"], width=9).pack(
-                    side="left", pady=2)
-                ttk.Label(amount, text="in the bank").pack(side="left", padx=(6, 0))
-            else:
-                ttk.Spinbox(amount, from_=0, to=600, increment=5, textvariable=row["lo"], width=4).pack(side="left", pady=2)
-                ttk.Label(amount, text="to").pack(side="left", padx=4)
-                ttk.Spinbox(amount, from_=0, to=600, increment=5, textvariable=row["hi"], width=4).pack(side="left", pady=2)
-                ttk.Label(amount, text="min").pack(side="left", padx=(4, 0))
-            set_enabled(mode, row["skill"].get() not in OWN_RULES)
-            if row["skill"].get() == "Smithing":
-                anvil = ttk.Checkbutton(f, text="Anvil", variable=row["anvil"], cursor="hand2")
-                anvil.pack(side="left", padx=(0, 8))
-                set_enabled(anvil, not until)
-                Tip(anvil, "Sacrificial Anvil: what is made is destroyed for its sale value, with a chance of 1.1x xp "
-                           "or 1.1x value. Only for pure xp; never with 'until' (those items are wanted).")
-            rm = button(f, "Remove", lambda i=i: self._remove(self.rot_rows, i, self._render_rotation), "Small.TButton")
-            rm.pack(side="left", padx=(4, 0))
-            set_enabled(rm, n > 1)
-            # What the bot knows about this step: progress, or why it is skipped (`Bot.step_note`). A step
-            # that is done for good gets a line through its number, skill and target; the controls stay usable.
-            row["note"] = ttk.Label(f, text="")
-            row["note"].pack(side="left", padx=(10, 0))
-            row["note_full"] = ""
-            Tip(row["note"], lambda r=row: r.get("note_full", ""))
-            row["strike"] = tk.Frame(f, height=2, background=MUTED)
-            row["strike_span"] = (num, target)
+            row["frame"].configure(style="TFrame")
+            row["frame"].pack(fill="x", pady=2)
+            row["num"].configure(text=f"{i + 1}.")
+            set_enabled(row["rm"], n > 1)
+        self._rot_frames = [r["frame"] for r in self.rot_rows]
         self._sync_rotation_notes()
         # The line that shows where a dragged row lands.
-        self._drop_line = tk.Frame(self.rot_frame, height=3, background=TAB_LINE)
+        if drop is None or not drop.winfo_exists():
+            self._drop_line = tk.Frame(self.rot_frame, height=3, background=TAB_LINE)
+
+    def _build_rotation_row(self, row: dict) -> None:
+        """(Re)build the widgets of one rotation row inside its own frame."""
+        f = row["frame"]
+        for w in f.winfo_children():
+            w.destroy()
+
+        def idx() -> int:
+            return self.rot_rows.index(row)
+        # Drag handle: press and drag the row to where it should go; Up/Down keys move it too.
+        grip = ttk.Label(f, image=self._images["grip"], cursor="fleur", takefocus=1, padding=(4, 6))
+        grip.pack(side="left", padx=(0, 4))
+        grip.bind("<ButtonPress-1>", lambda e: self._drag_start(e, idx()))
+        grip.bind("<B1-Motion>", self._drag_move)
+        grip.bind("<ButtonRelease-1>", self._drag_end)
+        grip.bind("<Up>", lambda e: self._move_rotation(idx(), -1) if idx() > 0 else None)
+        grip.bind("<Down>", lambda e: self._move_rotation(idx(), 1) if idx() < len(self.rot_rows) - 1 else None)
+        Tip(grip, "Drag to move this step (or focus it and use the arrow keys)")
+        num = row["num"] = ttk.Checkbutton(f, text="", variable=row["on"], cursor="hand2", width=3)
+        num.pack(side="left")
+        skill = ttk.Combobox(f, textvariable=row["skill"], values=SUPPORTED_SKILLS, state="readonly",
+                             width=12, cursor="hand2")
+        skill.pack(side="left")
+        skill.bind("<<ComboboxSelected>>", lambda e: self._render_rotation(only=row))
+        options = self._target_options(row["skill"].get())
+        own = row["skill"].get() in FIXED_AUTO
+        if own:  # these choose by their own rules: say so, an empty grey box looked broken
+            row["target"].set("")
+            shown = row["shown"] = tk.StringVar(value=AUTO_TARGET.get(row["skill"].get(), "auto"))  # kept alive
+        target = ttk.Combobox(f, textvariable=shown if own else row["target"], values=options, width=22,
+                              cursor="xterm")
+        target.pack(side="left", padx=(6, 0))
+        target.bind("<KeyRelease>", lambda e, t=target, o=options: self._filter_targets(e, t, o))
+        if own:
+            target.state(["disabled"])
+            Tip(target, "The bot picks this itself: " + AUTO_TARGET.get(row["skill"].get(), "auto"))
+        elif row["skill"].get() in OWN_RULES:  # Fishing, Thieving, Cooking: auto, or a choice of your own
+            if not row["target"].get().strip():
+                row["target"].set("auto")
+            Tip(target, TARGET_HELP.get(row["skill"].get(), ""))
+        until = row["mode"].get() == "until"
+        mode = button(f, "until" if until else "for", lambda r=row: self._flip_mode(r), "Mode.TButton", width=5)
+        mode.pack(side="left", padx=(6, 0))
+        Tip(mode, "Runs until the bank holds this many of the target (click for a time)" if until
+            else "Runs for a random time between the two numbers (click to run until a count)")
+        # The amount fields sit in a box of one width, so the arrows line up in both modes.
+        amount = ttk.Frame(f, width=200, height=34)
+        amount.pack(side="left", padx=(6, 8))
+        amount.pack_propagate(False)
+        if until:
+            ttk.Spinbox(amount, from_=1, to=10_000_000, increment=100, textvariable=row["until"], width=9).pack(
+                side="left", pady=2)
+            ttk.Label(amount, text="in the bank").pack(side="left", padx=(6, 0))
+        else:
+            ttk.Spinbox(amount, from_=0, to=600, increment=5, textvariable=row["lo"], width=4).pack(side="left", pady=2)
+            ttk.Label(amount, text="to").pack(side="left", padx=4)
+            ttk.Spinbox(amount, from_=0, to=600, increment=5, textvariable=row["hi"], width=4).pack(side="left", pady=2)
+            ttk.Label(amount, text="min").pack(side="left", padx=(4, 0))
+        set_enabled(mode, row["skill"].get() not in OWN_RULES)
+        if row["skill"].get() == "Smithing":
+            anvil = ttk.Checkbutton(f, text="Anvil", variable=row["anvil"], cursor="hand2")
+            anvil.pack(side="left", padx=(0, 8))
+            set_enabled(anvil, not until)
+            Tip(anvil, "Sacrificial Anvil: what is made is destroyed for its sale value, with a chance of 1.1x xp "
+                       "or 1.1x value. Only for pure xp; never with 'until' (those items are wanted).")
+        rm = row["rm"] = button(f, "Remove", lambda: self._remove(self.rot_rows, idx(), self._render_rotation),
+                                "Small.TButton")
+        rm.pack(side="left", padx=(4, 0))
+        # What the bot knows about this step: progress, or why it is skipped (`Bot.step_note`). A step
+        # that is done for good gets a line through its number, skill and target; the controls stay usable.
+        row["note"] = ttk.Label(f, text="")
+        row["note"].pack(side="left", padx=(10, 0))
+        row["note_full"] = ""
+        Tip(row["note"], lambda r=row: r.get("note_full", ""))
+        row["strike"] = tk.Frame(f, height=2, background=MUTED)
+        row["strike_span"] = (num, target)
 
     def _sync_rotation_notes(self) -> None:
         """Refresh each rotation row's note and its line-through from what the bot knows (no re-render)."""
@@ -1925,6 +1965,25 @@ class App:
         return self.bot.state if self.bot else "stopped"
 
     def poll(self) -> None:
+        """Refresh the window every 250 ms, and note how late the refresh came: lateness is what the user
+        feels as lag (a slow render, or the bot thread holding the interpreter)."""
+        t0 = time.perf_counter()
+        late = t0 - getattr(self, "_poll_due", t0)
+        try:
+            self._poll_once()
+        finally:
+            spent = time.perf_counter() - t0
+            worst = getattr(self, "_lag", (0.0, 0.0))
+            self._lag = (max(worst[0], late), max(worst[1], spent))
+            if t0 - getattr(self, "_lag_at", t0 - 600) >= 600:
+                if self._lag[0] > 0.3 or self._lag[1] > 0.1:
+                    log.info("window: refresh up to %.0f ms late, slowest refresh %.0f ms (last 10 min)",
+                             1000 * self._lag[0], 1000 * self._lag[1])
+                self._lag, self._lag_at = (0.0, 0.0), t0
+            self._poll_due = time.perf_counter() + 0.25
+            self.root.after(250, self.poll)
+
+    def _poll_once(self) -> None:
         self._drain_log()
         state = self.current_state()
         colour, label = STATES.get(state, (GREY, state))
@@ -1959,7 +2018,6 @@ class App:
         if self.saved_note_until and time.time() > self.saved_note_until:
             self.saved_label.configure(text="")
             self.saved_note_until = 0.0
-        self.root.after(250, self.poll)
 
     def _detail(self, state: str) -> str:
         b = self.bot
