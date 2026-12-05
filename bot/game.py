@@ -1871,7 +1871,7 @@ class Game:
             if self.set_anvil(want) is False and not want:
                 log.warning("smithing: Sacrificial Anvil may be on - %s not made", recipe.name)
                 return False  # never make bars or gear with the anvil on: they would be destroyed
-        create = find(self.read(0.57, 0.70, 0.80, 0.98), "Create", 0.8)
+        create = self.create_button()
         if not create:
             log.warning("%s: Create button not found", skill)
             return False
@@ -2257,6 +2257,30 @@ class Game:
         category cannot be clicked, but the one already open still can be used."""
         return find(self.read_union(0.20, 0.03, 0.60, 0.14), category, 0.85) is not None
 
+    def create_button(self) -> Line | None:
+        """The recipe panel's Create button. White on bright green is often not read by page OCR (as with
+        Plant): Cooking stood at "Create button not found" three times and was skipped with raw fish waiting."""
+        create = find(self.read(0.57, 0.70, 0.80, 0.98), "Create", 0.8)
+        if create:
+            return create
+        create = find(self.green_buttons(0.50, 0.70, 0.90, 0.99), "Create", 0.8)
+        if create:
+            return create
+        # Not even read cut out on its own: the one wide bright green button at the bottom of the panel is Create.
+        import cv2
+        img = self.img if self.img is not None else self.snap()
+        h, w = img.shape[:2]
+        x0, y0, x1, y1 = int(0.50 * w), int(0.70 * h), int(0.90 * w), int(0.99 * h)
+        part = img[y0:y1, x0:x1].astype(int)
+        mask = ((part[:, :, 1] > 80) & (part[:, :, 1] > part[:, :, 0] + 50)
+                & (part[:, :, 1] > part[:, :, 2] + 50)).astype(np.uint8)
+        n, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        wide = [s for s in stats[1:] if s[2] >= self.px(150) and self.px(18) <= s[3] <= self.px(70)
+                and s[4] >= s[2] * s[3] * 0.4]
+        if len(wide) == 1:
+            bx, by, bw, bh, _ = wide[0]
+            return Line("Create", x0 + int(bx), y0 + int(by), int(bw), int(bh))
+        return None
     def cooking_recipes(self, category: str) -> list[Recipe]:
         """Unlocked recipes of one Cooking category (page already open), with ingredients in the bank."""
         cat = find(self.read(0.10, 0.08, 0.335, 0.70), category, 0.85)
@@ -2332,7 +2356,7 @@ class Game:
             log.warning("cooking: recipe %s not found", recipe.name)
             return False
         self.click(card, f"select {recipe.name}")
-        create = find(self.read(0.57, 0.70, 0.80, 0.98), "Create", 0.8)
+        create = self.create_button()
         if not create:
             log.warning("cooking: Create button not found")
             return False

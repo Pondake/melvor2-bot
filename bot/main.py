@@ -3338,10 +3338,14 @@ class Bot:
                         # A bar that was low and now reads nothing is most likely at 0% (OCR misses a lone "0"):
                         # Lands 1 and 4 went from 20% to unread and the warning dropped them.
                         before = {ld["land"]: ld.get("stats", {}) for ld in getattr(self, "ranch_lands", [])}
+                        guessed = {ld["land"]: ld.get("guessed", []) for ld in getattr(self, "ranch_lands", [])}
                         for ld in lands:
                             for k in ("food", "maintenance"):
                                 old = before.get(ld["land"], {}).get(k)
-                                if k not in ld["stats"] and old is not None and old < warn_below:
+                                # Only from a real reading: a guessed 0 kept guessing itself, and Land 1 (fed,
+                                # 100%) was reported at 0% for a day.
+                                if (k not in ld["stats"] and old is not None and old < warn_below
+                                        and k not in guessed.get(ld["land"], [])):
                                     ld["stats"][k] = 0
                                     ld.setdefault("guessed", []).append(k)
                         self.ranch_lands = lands
