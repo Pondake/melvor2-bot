@@ -2554,8 +2554,15 @@ class Game:
         head = find(lines, "Select Location", 0.8)
         if not head:
             return ""
-        right = [ln for ln in lines if abs(ln.cy - head.cy) < self.px(10) and ln.x > head.x + head.w]
-        return right[0].text.strip() if right else ""
+        right = [ln for ln in lines if abs(ln.cy - head.cy) < self.px(10) and ln.x > head.x + head.w
+                 and len(re.findall(r"[A-Za-z]", ln.text)) >= 4]
+        if not right:
+            return ""
+        # The nearest, widest reading: the first in the list was "Loc" of "Location Distractions" further right,
+        # so every location switch looked failed and the Thieving survey read nothing at all.
+        near = min(ln.x for ln in right)
+        best = max((ln for ln in right if ln.x - near < self.px(20)), key=lambda ln: ln.w)
+        return re.sub(r"[\s>»›]+$", "", best.text.strip()).replace("vv", "w").replace("VV", "W")  # "Lovvtovvn"
 
     def thieving_locations(self) -> list[tuple[str, Line]]:
         """Open the location panel: (name, its Select button) of every unlocked location.
@@ -2585,7 +2592,12 @@ class Game:
             log.info("thieving: location %s not found", name)
             return False
         self.click(found[0][1], f"Thieving location {name}", settle=1.2)
-        return similar(self.thieving_location(), name) >= 0.85
+        for _ in range(2):  # the header can lag behind the switch
+            if similar(self.thieving_location(), name) >= 0.85:
+                return True
+            time.sleep(1.0)
+        log.info("thieving: switch to %s not confirmed (header reads %r)", name, self.thieving_location())
+        return False
 
     def start_thieving_npc(self, npc: str, min_success: float) -> str | None:
         """Pickpocket one named NPC (location already open) when its success chance is high enough."""
