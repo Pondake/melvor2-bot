@@ -1651,15 +1651,23 @@ class Bot:
                     if self.announced != f"Thieving: {name}":
                         self.event("activity", f"Thieving the {name} for herb seeds (the herb plots are empty)")
                     return True
-        self.best_thieving_location(tcfg.get("min_success", 50))
+        others = self.best_thieving_location(tcfg.get("min_success", 50))
         name = self.g.start_thieving(tcfg.get("min_success", 50))
+        for loc in others[:2]:
+            # The best location read nothing safe this time (Farmers Market at 01:27, after its survey said
+            # otherwise): try the next ones instead of skipping Thieving with food in the bank.
+            if name is not None:
+                break
+            log.info("thieving: nothing safe read here - trying %s", loc)
+            if self.g.go_thieving_location(loc):
+                name = self.g.start_thieving(tcfg.get("min_success", 50))
         self.target_name = name or ""
         if name is None:
             # Not a failure that three tries can fix: move on in the rotation at once.
             self.skip_reason = f"no Thieving target with a success chance of {tcfg.get('min_success', 90)}% or more"
         return name is not None
 
-    def best_thieving_location(self, min_success: float) -> None:
+    def best_thieving_location(self, min_success: float) -> list[str]:
         """Go to the location whose best safe NPC gives the most xp per second.
 
         Every location is looked at again every few hours and after a Thieving level-up; in
@@ -1698,6 +1706,13 @@ class Bot:
             log.info("thieving: best target %s in %s (%.2f xp/s; next: %s)", best[2], best[1], best[0],
                      ", ".join(f"{n} {r:.2f}" for r, n in sorted(ranked, reverse=True)[1:4]))
             self.g.go_thieving_location(best[1])
+        # The other locations with a safe NPC, best first: fallbacks when the best one reads empty.
+        by_loc: dict[str, float] = {}
+        for loc, npcs in survey.get("spots", {}).items():
+            for n, s, x, secs in npcs:
+                if s is not None and s >= min_success:
+                    by_loc[loc] = max(by_loc.get(loc, 0.0), self.thief_rate(s, x, secs, stun))
+        return [loc for loc, _ in sorted(by_loc.items(), key=lambda kv: -kv[1]) if not best or loc != best[1]]
 
     @staticmethod
     def thief_rate(success: float, xp: int | None, seconds: float | None, stun: float) -> float:
