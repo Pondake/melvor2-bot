@@ -1026,9 +1026,14 @@ class Bot:
             def entry(name: str):
                 return next((v for k, v in self.fish_table.items() if similar(k, name) >= 0.8), None)
 
-            if (not self.fish_table or time.time() - self.fish_read_at > 3 * 3600
-                    or any(entry(s.name) is None for s in spots)):
-                self.fish_table = self.g.survey_fish(spots)  # slow (every spot is opened): rarely
+            age = time.time() - self.fish_read_at
+            if (not self.fish_table or age > 3 * 3600
+                    or (age > 3600 and any(entry(s.name) is None for s in spots))):
+                # Slow (every spot is opened): rarely. A spot the survey could not read keeps its earlier
+                # entry: the v0.11.8 spot list often does not read, and an empty survey wiped the table, so
+                # every Fishing start surveyed again (2.5 min each).
+                fresh = self.g.survey_fish(spots)
+                self.fish_table = {**self.fish_table, **{k: v for k, v in fresh.items() if v}}
                 self.fish_read_at = time.time()
                 self.save_state()
             fish = {s.name: entry(s.name) or {} for s in spots}
