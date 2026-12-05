@@ -3641,8 +3641,12 @@ class Game:
         found = sorted(seen.values(), key=lambda ln: ln.cx)
         if len(found) < 2:
             return found
-        gaps = sorted(b.cx - a.cx for a, b in zip(found, found[1:]))
-        step = gaps[0] if gaps[0] > 0 else gaps[len(gaps) // 2]  # the smallest gap is one tab
+        # The smallest real gap is one tab. Two readings of one tab sit a few px apart: taken as the step, that
+        # filled the row with ~300 "Tab ?" guesses and one food lookup clicked them for 12 minutes (1364 px window).
+        gaps = sorted(g for g in (b.cx - a.cx for a, b in zip(found, found[1:])) if g >= self.px(50))
+        if not gaps:
+            return found
+        step = gaps[0]
         out = [found[0]]
         left = self.px(320)  # right of the sidebar (fixed size in the resized frame, any UI scale)
         while out[0].cx - step >= left:  # the leftmost tab(s) OCR missed ("Tab 1")
@@ -3654,7 +3658,7 @@ class Game:
                 prev = out[-1]
                 out.append(Line("Tab ?", int(prev.x + step), prev.y, prev.w, prev.h))
             out.append(ln)
-        return out
+        return out[:16]  # the game has a handful of tabs: more means the spacing guess went wrong
 
     @staticmethod
     def item_title(text: str) -> str:

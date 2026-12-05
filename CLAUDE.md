@@ -841,6 +841,9 @@ into bars by rule. No game files are modified.
 - Armour level requirements come from the Smithing recipe (`gear_level`, `gear_req` in the state):
   Steel 30, Mithril 40, Adamant 50 Defence, so the guesses were right. Missing pieces are made
   through the recipe chain (bars smelted from ore first).
+- Bank tab spacing (`_bank_tabs`) ignores gaps under px(50) and returns at most 16 tabs: two readings of one tab a
+  few px apart became the step, ~300 "Tab ?" guesses followed, and one food lookup clicked them for 12 minutes
+  while Thieving ran unwatched (game window 1364 px wide).
 - Bank tabs are placed by position, never by number: the user reordered them ("Tab 1, Tab 3, Tab 2")
   and the number-based spacing put "Tab 1" in the sidebar, so a cell click opened Combat.
 - Recipe categories are found with `read_union`: a single read missed "Arrows" at UI scale 0.81, so
