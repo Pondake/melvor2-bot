@@ -1736,6 +1736,8 @@ class Bot:
                         found = self.g.thieving_targets()
                     spots[name] = ([(t.name, t.success, *self.thief_xp_of(t)) for t in found]
                                    or old_spots.get(name, []))
+                elif old_spots.get(name):  # the switch was not confirmed: keep what was read there before
+                    spots[name] = old_spots[name]
             if spots:
                 self.thief_survey = survey = {"t": time.time(), "level": level, "spots": spots, "v": 3}
                 self.save_state()
