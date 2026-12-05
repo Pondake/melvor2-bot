@@ -323,6 +323,10 @@ into bars by rule. No game files are modified.
   them) and `start_thieving` then took the last card: "best target Craftsman" while it stole from the Chef.
   xp and seconds per NPC are fixed and kept in `Bot.thief_xp` (state file): a survey at 1364 px read every NPC
   as "+?" and a stall won with 2.65 xp/s over Craftsman 4.10. A success read over 100 ("3664%") is divided by 100.
+  Stalls still get their own time for their loot (`Bot.stall_turn`): `thieving.stall_share` (0.3) of the Thieving
+  time in turns of `stall_minutes` (15), the stall stolen from longest ago first (`stall_runs`, state file), any stall
+  with `stall_min_success` (40) or more. The phase clock (`thief_phase`) runs in wall time and survives restarts;
+  the switch happens at the periodic target check (`reselect_minutes`). Named, "safest" and herb-seed turns skip it.
 - Thieving header at UI 0.68: the HP text sits left of 0.40 of the width and one OCR pass never read
   "+281 HP 349", so the bot equipped Lobster, Glowfin and Shrimp in turn and skipped Thieving with
   "0 equipped". `_eat_header` finds Eat (or the "ENTER" hint under it) with `read_union`; HP and the

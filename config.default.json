@@ -104,6 +104,9 @@
     "min_food": 20,
     "eat_below": 60,
     "min_success": 50,
+    "stall_share": 0.3,
+    "stall_minutes": 15,
+    "stall_min_success": 40,
     "herb_seeds": {
       "location": "Farmers Market",
       "npc": "Herbalist",

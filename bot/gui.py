@@ -1200,6 +1200,14 @@ class App:
         spin(thief, 0, "Only with at least this much food equipped", self.v_min_food, 1, 1000)
         spin(thief, 1, "Eat when HP below (%)", self.v_eat_below, 10, 95)
         spin(thief, 2, "Pick a target with success chance from (%)", self.v_min_success, 30, 100)
+        self.v_stall_share = tk.StringVar()
+        self.v_stall_minutes = tk.StringVar()
+        self.v_stall_success = tk.StringVar()
+        spin(thief, 3, "Time on stalls, for their loot (%)", self.v_stall_share, 0, 100, 5)
+        spin(thief, 4, "Minutes per stall turn", self.v_stall_minutes, 5, 120, 5)
+        spin(thief, 5, "Stalls with success chance from (%)", self.v_stall_success, 10, 100, 5)
+        note(thief, 6, "Stalls give less xp than the best NPC but have loot of their own. The bot takes turns on "
+                       "them, the stall visited longest ago first. 0% leaves stalls alone.")
 
         # --- Bank and buying ---
         tab = page("Bank and buying")
@@ -1335,6 +1343,9 @@ class App:
         self.v_min_food.set(cfg.get("thieving", {}).get("min_food", 20))
         self.v_eat_below.set(cfg.get("thieving", {}).get("eat_below", 60))
         self.v_min_success.set(cfg.get("thieving", {}).get("min_success", 50))
+        self.v_stall_share.set(round(100 * cfg.get("thieving", {}).get("stall_share", 0.3)))
+        self.v_stall_minutes.set(cfg.get("thieving", {}).get("stall_minutes", 15))
+        self.v_stall_success.set(cfg.get("thieving", {}).get("stall_min_success", 40))
         self.rot_rows = [self._row_from(a) for a in cfg.get("rotation", [])]
         self.rule_rows = [{"bar": tk.StringVar(value=r["bar"]), "min_ore": tk.StringVar(value=r["min_ore"]),
                            "until": tk.StringVar(value=r.get("until", 0))}
@@ -1799,9 +1810,13 @@ class App:
                                "every_minutes": num(self.v_open_every, "Open", 5)},
                 "cooking": {**self.cfg.get("cooking", {"categories": ["Basic Food"]}),
                             "min_raw": num(self.v_min_raw, "Cooking, raw", 1)},
-                "thieving": {"min_food": num(self.v_min_food, "Thieving, food", 1),
+                "thieving": {**self.cfg.get("thieving", {}),  # herb_seeds, stun_seconds ... have no field
+                             "min_food": num(self.v_min_food, "Thieving, food", 1),
                              "eat_below": min(num(self.v_eat_below, "Thieving, HP", 10), 95),
-                             "min_success": min(num(self.v_min_success, "Thieving, success chance", 30), 100)},
+                             "min_success": min(num(self.v_min_success, "Thieving, success chance", 30), 100),
+                             "stall_share": min(num(self.v_stall_share, "Thieving, time on stalls", 0), 100) / 100,
+                             "stall_minutes": num(self.v_stall_minutes, "Thieving, minutes per stall", 5),
+                             "stall_min_success": min(num(self.v_stall_success, "Thieving, stall chance", 10), 100)},
                 "rotation": rotation,
                 "smelting": {"check_minutes": num(self.v_smelt_every, "Check smelting", 1), "rules": rules},
             }

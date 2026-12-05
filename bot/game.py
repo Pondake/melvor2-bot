@@ -2526,7 +2526,7 @@ class Game:
             names = [ln for ln in lines if -self.px(320) < ln.cx - btn.cx < -self.px(100)
                      and self.px(150) < btn.cy - ln.cy < self.px(230) and ln.h >= self.px(18)
                      and re.fullmatch(r"[A-Za-z' ]{3,}", ln.text.strip())]
-            if not names or re.search(r"(?i)(chest|heist)", max(names, key=lambda ln: ln.h).text):
+            if not names or re.search(r"(?i)\b(chest|heist)", max(names, key=lambda ln: ln.h).text):
                 continue
             # "Success Chance: 100.00%" is one OCR line, but "Success Chance:" and "63.64%" can come
             # back as two. Any percentage in the row of the button counts ("60 91%": dot unread).
