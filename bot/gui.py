@@ -117,6 +117,14 @@ JOURNAL_FILTERS = {  # choice in the journal -> kinds shown (None = all)
 NO_TARGET = ("Fishing", "Cooking", "Firemaking", "Thieving", "Combat", "Fletching", "Runecrafting", "Crafting", "Herblore",
              "Hunting", "Smithing")
 OWN_RULES = ("Fishing", "Cooking", "Firemaking", "Thieving", "Combat")  # these pick their own target
+FIXED_AUTO = ("Firemaking", "Combat")  # of those, the ones without target options in the window
+TARGET_HELP = {
+    "Fishing": "auto: most xp, food fish while good food runs low. food: always the fish that heals most. "
+               "xp: most xp only. Or pick a spot by name.",
+    "Thieving": "auto: most xp at your minimum success chance. safest: the highest chance. "
+                "min 70%: your own minimum for this step. Or pick an NPC by name (Herbalist).",
+    "Cooking": "auto: the best-healing food there is fish for. Or pick a recipe by name (Lobster).",
+}
 AUTO_TARGET = {  # what such a row shows in its (disabled) target box
     "Fishing": "auto: best spot",
     "Cooking": "auto: best food",
@@ -130,6 +138,9 @@ KEYWORDS = {  # target words per skill, offered above the names the bot has seen
     "Astrology": ["least", "best", "random"],
     "Agility": ["best"],
     "Hunting": ["best"],
+    "Fishing": ["auto", "food", "xp"],
+    "Thieving": ["auto", "safest", "min 70%", "min 90%"],
+    "Cooking": ["auto"],
 }
 KNOWN_BARS = ["Copper Bar", "Bronze Bar", "Iron Bar", "Silver Bar", "Steel Bar", "Gold Bar"]
 
@@ -1347,8 +1358,8 @@ class App:
             target = row["target"].get().strip()
             if act["skill"] not in NO_TARGET:
                 act["target"] = target or "best"
-            elif target and target != "best":
-                act["target"] = target  # e.g. "level 5" for a recipe skill
+            elif target and target.lower() not in ("best", "auto") and not target.lower().startswith("auto:"):
+                act["target"] = target  # e.g. "level 5" for a recipe skill, "food" for Fishing, "Herbalist"
             if row["mode"].get() == "until" and act["skill"] not in OWN_RULES:
                 if not act.get("target") or act["target"].split()[0].lower() in ("best", "least", "random", "smeltable"):
                     raise ValueError(f"Rotation {i}: 'until' needs an item as target (e.g. Coal, Ironsteel Bar).")
@@ -1395,6 +1406,13 @@ class App:
         index = (st.get("recipe_index") or {}).get("items", {})
         by_cat = [(cat, name) for name, (sk, cat) in index.items() if sk == skill]
         names += [name for _, name in by_cat]  # the index keeps the page's order: category by category
+        if skill == "Fishing":  # spots the surveys have read
+            names += sorted(set(st.get("known_spots") or []) | set(st.get("fish_table") or {}))
+        elif skill == "Thieving":  # NPCs of the last location survey
+            names += [n for npcs in ((st.get("thief_survey") or {}).get("spots") or {}).values() for n, *_ in npcs]
+        elif skill == "Cooking":  # food recipes first, best healing first; the other recipes after them
+            food = st.get("food") or {}
+            names = sorted(food, key=lambda k: -((food[k] or [0, 0])[1] or 0)) + names
         names = [n for n in dict.fromkeys(n.strip() for n in names) if len(n) >= 3 and re.match(r"[A-Z]", n)]
         result = KEYWORDS.get(skill, []) + names
         if cache is not None:
@@ -1503,10 +1521,10 @@ class App:
             skill.pack(side="left")
             skill.bind("<<ComboboxSelected>>", lambda e: self._render_rotation())
             options = self._target_options(row["skill"].get())
-            own = row["skill"].get() in OWN_RULES
+            own = row["skill"].get() in FIXED_AUTO
             if own:  # these choose by their own rules: say so, an empty grey box looked broken
                 row["target"].set("")
-                shown = tk.StringVar(value=AUTO_TARGET.get(row["skill"].get(), "auto"))
+                shown = row["shown"] = tk.StringVar(value=AUTO_TARGET.get(row["skill"].get(), "auto"))  # kept alive
             target = ttk.Combobox(f, textvariable=shown if own else row["target"], values=options, width=22,
                                   cursor="xterm")
             target.pack(side="left", padx=(6, 0))
@@ -1514,6 +1532,10 @@ class App:
             if own:
                 target.state(["disabled"])
                 Tip(target, "The bot picks this itself: " + AUTO_TARGET.get(row["skill"].get(), "auto"))
+            elif row["skill"].get() in OWN_RULES:  # Fishing, Thieving, Cooking: auto, or a choice of your own
+                if not row["target"].get().strip():
+                    row["target"].set("auto")
+                Tip(target, TARGET_HELP.get(row["skill"].get(), ""))
             until = row["mode"].get() == "until"
             mode = button(f, "until" if until else "for", lambda r=row: self._flip_mode(r), "Mode.TButton", width=5)
             mode.pack(side="left", padx=(6, 0))

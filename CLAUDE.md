@@ -191,6 +191,10 @@ into bars by rule. No game files are modified.
   the last skip reason ("skipped 18:37", full text as tooltip), and a step done for good (until goal or level
   reached, helper no longer needed) gets a green "done" note and a thin line through number, skill and target
   (a placed 2 px frame; the controls stay usable).
+- Targets for the self-choosing skills (rotation row, `TARGET_HELP` in the window): Fishing "auto" / "food" (always
+  the best-healing fish) / "xp" (food ignored) / a spot name; Thieving "auto" / "safest" (highest chance) /
+  "min 70%" (own minimum for that step) / an NPC name (location from `thief_survey`, `npc_min_success` 30);
+  Cooking "auto" / a recipe name. "auto" is never saved. Firemaking and Combat stay "auto" (`FIXED_AUTO`).
 - Rotation steps can be switched off (`"enabled": false`, a checkbox per row in the GUI).
 - Firemaking leaves `firemaking.keep` logs of every kind: the game burns until the logs are gone,
   so the bot caps the activity time at (logs - keep) x seconds per log.

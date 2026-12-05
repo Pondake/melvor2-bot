@@ -1042,7 +1042,19 @@ class Bot:
             log.info("better fishing spot: %s (+%d xp)", best.name, best.xp)
             spot = best
         else:
-            spot = self.g.choose_spot(spots, fcfg, self.bait_needed, fish, cookable, self.food_heals_if_low())
+            # The row's target: "auto" (xp, food fish while good food runs low), "food" (always the fish that
+            # heals most), "xp" (most xp, food ignored) or a spot by name.
+            want = str(self.current.get("target", "") or "").strip()
+            named = [s for s in spots if want and similar(s.name, want) >= 0.8]
+            if named:
+                spot = max(named, key=lambda s: similar(s.name, want))
+            elif want.lower() == "food":
+                heals = {name: h for name, (_, h) in self.food.items() if h} or None
+                spot = self.g.choose_spot(spots, dict(fcfg, variety=0), self.bait_needed, fish, cookable, heals)
+            elif want.lower() == "xp":
+                spot = self.g.choose_spot(spots, dict(fcfg, variety=0), self.bait_needed)
+            else:
+                spot = self.g.choose_spot(spots, fcfg, self.bait_needed, fish, cookable, self.food_heals_if_low())
         if not spot:
             log.warning("Fishing: no spots read; fishing at the current spot")
             return self.g.start_fishing()
@@ -1089,6 +1101,14 @@ class Bot:
             self.skip_reason = "nothing to cook"
             return False
         best = max(ready, key=lambda r: r.heals)
+        want = str(self.current.get("target", "") or "").strip()
+        if want and want.lower() not in ("auto", "best"):
+            # A recipe by name ("Lobster"): that one, while there is fish for it.
+            named = [r for r in ready if similar(r.name, want) >= 0.85]
+            if not named:
+                self.skip_reason = f"no raw fish for {want}"
+                return False
+            best = named[0]
         waiting = self.waiting_fish()
         if waiting:
             # Fish is piling up that needs a higher Cooking level: keep cooking until the
@@ -1640,8 +1660,28 @@ class Bot:
         v = self.eat_up(v, self.g.eat, self.g.read_vitals, "thieving")
         if v.hp is not None and v.hp_max and v.hp >= v.hp_max:
             self.g.hp_markers(v.hp, v.hp_max)  # full HP: measure the bar for the auto-eat markers
+        # The row's target: "auto" (most xp at the minimum chance), "safest" (highest chance), "min 70%" (own
+        # minimum) or an NPC by name ("Herbalist").
+        want = str(self.current.get("target", "") or "").strip()
+        m = re.fullmatch(r"min\s*(\d+)\s*%?", want, re.I)
+        min_success = float(m.group(1)) if m else tcfg.get("min_success", 50)
+        if want.lower() == "safest" or (want and not m and want.lower() not in ("auto", "best")):
+            self.best_thieving_location(min_success)  # keeps the survey fresh
+            spots = self.thief_survey.get("spots", {})
+            if want.lower() == "safest":
+                cands = [(s, x or 0, loc, n) for loc, npcs in spots.items() for n, s, x, _ in npcs if s is not None]
+                pick = max(cands, default=None)
+                loc, npc, floor = (pick[2], pick[3], 0) if pick else (None, None, 0)
+            else:
+                loc = next((l for l, npcs in spots.items() if any(similar(n, want) >= 0.85 for n, *_ in npcs)), None)
+                npc, floor = want, tcfg.get("npc_min_success", 30)
+            name = self.g.start_thieving_npc(npc, floor) if loc and self.g.go_thieving_location(loc) else None
+            self.target_name = name or ""
+            if not name:
+                self.skip_reason = f"Thieving: {want} not found (or under {floor}%)"
+            return name is not None
         seed = tcfg.get("herb_seeds", {"location": "Farmers Market", "npc": "Herbalist", "min_success": 45})
-        if seed and "Herbs" in self.g.seedless_tabs:
+        if seed and "Herbs" in self.g.seedless_tabs and not m:
             # Herb seeds are sold nowhere; the Herbalist drops them. Riskier than the usual 90%: the
             # backup eating (auto-eat line, 1.1x the max hit) and the HP watch handle the failures.
             if self.g.go_thieving_location(seed["location"]):
@@ -1651,8 +1691,8 @@ class Bot:
                     if self.announced != f"Thieving: {name}":
                         self.event("activity", f"Thieving the {name} for herb seeds (the herb plots are empty)")
                     return True
-        others = self.best_thieving_location(tcfg.get("min_success", 50))
-        name = self.g.start_thieving(tcfg.get("min_success", 50))
+        others = self.best_thieving_location(min_success)
+        name = self.g.start_thieving(min_success)
         for loc in others[:2]:
             # The best location read nothing safe this time (Farmers Market at 01:27, after its survey said
             # otherwise): try the next ones instead of skipping Thieving with food in the bank.
@@ -1660,11 +1700,11 @@ class Bot:
                 break
             log.info("thieving: nothing safe read here - trying %s", loc)
             if self.g.go_thieving_location(loc):
-                name = self.g.start_thieving(tcfg.get("min_success", 50))
+                name = self.g.start_thieving(min_success)
         self.target_name = name or ""
         if name is None:
             # Not a failure that three tries can fix: move on in the rotation at once.
-            self.skip_reason = f"no Thieving target with a success chance of {tcfg.get('min_success', 90)}% or more"
+            self.skip_reason = f"no Thieving target with a success chance of {min_success:.0f}% or more"
         return name is not None
 
     def best_thieving_location(self, min_success: float) -> list[str]:
