@@ -1,0 +1,303 @@
+//! Fishing in the rotation, ported from `Bot` in `bot/main.py`: `start_fishing` (spot choice with the
+//! fish table, waiting fish and the food goal), `read_food`, `waiting_fish`, `food_heals_if_low` and the
+//! bait look every `fishing.bait_minutes` while the user is away.
+//!
+//! The real mouse back-off after a refusal lives here for now (Python keeps `real_failed_at` on the
+//! game and checks it in `real_mouse_ok`); it belongs to a bot-wide `real_mouse_ok` once that is ported.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+
+use anyhow::Result;
+use melvor_game::fishing::{FishSpot, FishTable, SpotRules, choose_spot, waiting_fish};
+use melvor_game::{Recipe, similar};
+use melvor_store::Step;
+use melvor_window::{FrameSource, InputTarget};
+use regex::Regex;
+use serde_json::Value;
+use tracing::{info, warn};
+
+use crate::{Bot, now};
+
+/// Food names the Cooking page gives that are real names ("Shrimp", "Raw Beef"), not misreads.
+static FOOD_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Z][a-z']+(?: [A-Za-z']+)*$").unwrap());
+
+/// What the bot keeps about Fishing while it runs (not in the state file, as in Python).
+#[derive(Debug, Default)]
+pub struct FishingRun {
+    /// Bait ran out: the next fishing run goes to the bait-box spot.
+    pub bait_needed: bool,
+    /// Every spot name a survey has read; one survey can miss a location.
+    pub known_spots: BTreeSet<String>,
+    pub last_bait_check: f64,
+    /// When Windows last refused the real mouse (0: not since the user was back).
+    pub real_failed_at: f64,
+    refused_noted: bool,
+}
+
+/// The `fishing` section's weights for `choose_spot`, with Python's defaults.
+pub fn spot_rules(f: &Value) -> SpotRules {
+    let d = SpotRules::default();
+    let num = |key: &str, default: f64| f.get(key).and_then(Value::as_f64).unwrap_or(default);
+    SpotRules {
+        bait_spot: f.get("bait_spot").and_then(Value::as_str).unwrap_or("").to_string(),
+        rares_done_weight: num("rares_done_weight", d.rares_done_weight),
+        backlog_limit: num("backlog_limit", d.backlog_limit as f64) as i64,
+        cookable_boost: num("cookable_boost", d.cookable_boost),
+        backlog_weight: num("backlog_weight", d.backlog_weight),
+        heal_scale: num("heal_scale", d.heal_scale),
+        variety: num("variety", d.variety),
+    }
+}
+
+/// Food -> HP while good food runs low (fewer than `food_goal` pieces healing `good_heal` or more), so
+/// Fishing goes for Lobster and Salmon instead of the spot with the most xp.
+pub fn food_heals_if_low(food: &BTreeMap<String, (Option<i64>, Option<i64>)>, f: &Value) -> Option<BTreeMap<String, i64>> {
+    let good = f.get("good_heal").and_then(Value::as_i64).unwrap_or(150);
+    let goal = f.get("food_goal").and_then(Value::as_i64).unwrap_or(300);
+    let stock: i64 = food.values().filter(|(_, h)| h.unwrap_or(0) >= good).map(|(s, _)| s.unwrap_or(0)).sum();
+    if food.is_empty() || stock >= goal {
+        return None;
+    }
+    info!("good food low ({stock} pieces healing {good}+): fishing prefers fish that heals more");
+    Some(food.iter().filter_map(|(name, (_, h))| h.filter(|h| *h != 0).map(|h| (name.clone(), h))).collect())
+}
+
+impl<S: FrameSource + InputTarget> Bot<S> {
+    fn fishing_cfg(&self) -> Value {
+        self.cfg.rest.get("fishing").cloned().unwrap_or(Value::Object(Default::default()))
+    }
+
+    /// The recipes show the raw fish left: keep the fish table current.
+    pub(crate) fn note_raw_fish(&mut self, recipes: &[Recipe]) {
+        for r in recipes {
+            for spot_fish in self.rs.fish_table.values_mut() {
+                for (fish, have) in spot_fish.iter_mut() {
+                    if similar(fish, &r.name) >= 0.85 {
+                        *have = Some(r.raw);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Survey the Cooking page: the food stock (Thieving uses it) and which fish can be cooked.
+    pub(crate) fn read_food(&mut self) -> Result<Vec<Recipe>> {
+        let categories: Vec<String> = self
+            .cfg
+            .rest
+            .get("cooking")
+            .and_then(|c| c.get("categories"))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .unwrap_or_else(|| vec!["Basic Food".into()]);
+        let recipes = self.g.survey_cooking(&categories)?;
+        for r in &recipes {
+            self.rs.food.insert(r.name.clone(), (r.stock, r.heals));
+        }
+        self.note_raw_fish(&recipes);
+        if !recipes.is_empty() {
+            self.rs.food.retain(|k, _| FOOD_NAME.is_match(k) && k.split(' ').next().is_some_and(|w| w.chars().count() > 2));
+            self.save_state();
+        }
+        Ok(recipes)
+    }
+
+    /// Fish piled up in the bank that Cooking cannot cook yet (its level is too low).
+    pub fn waiting_fish(&self) -> BTreeMap<String, i64> {
+        if self.rs.fish_table.is_empty() || self.rs.food.is_empty() {
+            return BTreeMap::new();
+        }
+        let limit = spot_rules(&self.fishing_cfg()).backlog_limit;
+        let cookable: BTreeSet<String> = self.rs.food.keys().cloned().collect();
+        waiting_fish(&self.rs.fish_table, &cookable, limit)
+    }
+
+    /// May the real mouse be tried? After Windows refused it (screen locked, or the display went off
+    /// after an hour away) every retry fails until the user is back: try again only after input since
+    /// the refusal. Before, it failed every 10 minutes all night.
+    fn real_mouse_may(&mut self) -> bool {
+        let failed = self.fishing.real_failed_at;
+        if failed > 0.0 {
+            if melvor_window::desktop::user_idle_seconds() > now() - failed {
+                if !self.fishing.refused_noted {
+                    info!("real mouse not now: refused while the screen was locked or off - waiting for the user to come back");
+                    self.fishing.refused_noted = true;
+                }
+                return false;
+            }
+            (self.fishing.real_failed_at, self.fishing.refused_noted) = (0.0, false);
+        }
+        true
+    }
+
+    /// Pick a spot and fish there. `recheck` (already fishing): only move for a newly unlocked best spot.
+    pub(crate) fn start_fishing(&mut self, step: &Step, recheck: bool) -> Result<bool> {
+        let f = self.fishing_cfg();
+        let flag = |key: &str, default: bool| f.get(key).and_then(Value::as_bool).unwrap_or(default);
+        if !flag("auto_spot", true) {
+            return if recheck { Ok(true) } else { self.g.start_fishing() };
+        }
+        let rules = spot_rules(&f);
+        let steady = SpotRules { variety: 0.0, ..rules.clone() };
+        let aware = flag("cooking_aware", true);
+        if aware && self.rs.food.is_empty() {
+            self.read_food()?; // which recipes are unlocked = which fish can be cooked
+        }
+        let spots = self.g.survey_fishing()?;
+        let known = self.fishing.known_spots.clone();
+        self.fishing.known_spots.extend(spots.iter().map(|s| s.name.clone())); // accumulate: one survey can miss a location
+        let (mut fish, mut cookable): (Option<FishTable>, Option<BTreeSet<String>>) = (None, None);
+        if aware && !spots.is_empty() && !self.rs.food.is_empty() {
+            let entry = |table: &FishTable, name: &str| {
+                table.iter().find(|(k, _)| similar(k, name) >= 0.8).map(|(_, v)| v.clone())
+            };
+            let age = now() - self.rs.fish_read_at;
+            if self.rs.fish_table.is_empty()
+                || age > 3.0 * 3600.0
+                || (age > 3600.0 && spots.iter().any(|s| entry(&self.rs.fish_table, &s.name).is_none()))
+            {
+                // Slow (every spot is opened): rarely. A spot the survey could not read keeps its earlier
+                // entry: the v0.11.8 spot list often does not read, and an empty survey wiped the table, so
+                // every Fishing start surveyed again (2.5 min each).
+                let fresh = self.g.survey_fish(&spots)?;
+                self.rs.fish_table.extend(fresh.into_iter().filter(|(_, v)| !v.is_empty()));
+                self.rs.fish_read_at = now();
+                self.save_state();
+            }
+            fish = Some(spots.iter().map(|s| (s.name.clone(), entry(&self.rs.fish_table, &s.name).unwrap_or_default())).collect());
+            cookable = Some(self.rs.food.keys().cloned().collect());
+            let waiting = self.waiting_fish();
+            if !waiting.is_empty() {
+                let level = self.levels.get("Cooking").copied();
+                let next = self.g.recipes.cooking_locked.iter().copied().filter(|n| level.is_none_or(|l| *n > l)).min();
+                let mut piles: Vec<(&String, &i64)> = waiting.iter().collect();
+                piles.sort_by_key(|(_, c)| -**c);
+                info!(
+                    "cannot be cooked yet (Cooking {}, next recipe at {}): {} -> prefer spots with fish Cooking can use",
+                    level.map_or("?".into(), |l| l.to_string()),
+                    next.map_or("?".into(), |n| n.to_string()),
+                    piles.iter().map(|(n, c)| format!("{n} {c}")).collect::<Vec<_>>().join(", ")
+                );
+            }
+        }
+        let spot: Option<FishSpot> = if recheck {
+            let best = choose_spot(&spots, &steady, false, fish.as_ref(), cookable.as_ref(), None).cloned();
+            let current = self.status.as_ref().map(|s| s.detail.clone()).unwrap_or_default();
+            // Stay when already on the best spot, or when the best one is not new (the bot may have chosen
+            // another spot on purpose, for variety or bait). With no earlier survey (bot just started)
+            // "not the best" is enough to move.
+            let stay = match &best {
+                None => true,
+                Some(b) => similar(&b.name, &current) >= 0.8 || known.iter().any(|k| similar(&b.name, k) >= 0.8),
+            };
+            if stay {
+                self.g.location_popup(false)?;
+                return Ok(true);
+            }
+            let best = best.unwrap();
+            info!("better fishing spot: {} (+{} xp)", best.name, best.xp);
+            Some(best)
+        } else {
+            // The row's target: "auto" (xp, food fish while good food runs low), "food" (always the fish that
+            // heals most), "xp" (most xp, food ignored) or a spot by name.
+            let want = step.target.as_deref().unwrap_or("").trim().to_string();
+            let bait_needed = self.fishing.bait_needed;
+            // Python's max: the first of equal ones.
+            let mut named: Option<&FishSpot> = None;
+            for s in spots.iter().filter(|s| !want.is_empty() && similar(&s.name, &want) >= 0.8) {
+                if named.is_none_or(|n| similar(&s.name, &want) > similar(&n.name, &want)) {
+                    named = Some(s);
+                }
+            }
+            if let Some(s) = named {
+                Some(s.clone())
+            } else if want.eq_ignore_ascii_case("food") {
+                let heals: BTreeMap<String, i64> =
+                    self.rs.food.iter().filter_map(|(n, (_, h))| h.filter(|h| *h != 0).map(|h| (n.clone(), h))).collect();
+                choose_spot(&spots, &steady, bait_needed, fish.as_ref(), cookable.as_ref(), Some(&heals)).cloned()
+            } else if want.eq_ignore_ascii_case("xp") {
+                choose_spot(&spots, &steady, bait_needed, None, None, None).cloned()
+            } else {
+                let heals = food_heals_if_low(&self.rs.food, &f);
+                choose_spot(&spots, &rules, bait_needed, fish.as_ref(), cookable.as_ref(), heals.as_ref()).cloned()
+            }
+        };
+        let Some(spot) = spot else {
+            warn!("Fishing: no spots read; fishing at the current spot");
+            return self.g.start_fishing();
+        };
+        if self.fishing.bait_needed && similar(&spot.name, &rules.bait_spot) >= 0.8 {
+            info!("out of bait: fishing at {} for bait boxes (open them in the bank)", spot.name);
+        }
+        let may = self.real_mouse_may();
+        let out = self.g.start_fishing_at(&spot, flag("use_bait", false), may)?;
+        if out.real_failed {
+            self.fishing.real_failed_at = now();
+        }
+        self.fishing.bait_needed = out.bait_needed;
+        if out.bait_needed {
+            let to = if rules.bait_spot.is_empty() { "the best spot" } else { rules.bait_spot.as_str() };
+            warn!("no bait left: next fishing run goes to {to}");
+        }
+        self.target_name = if out.started { spot.name.clone() } else { String::new() };
+        Ok(out.started)
+    }
+
+    /// While fishing and the user is away: move to the biggest bait stack now and then, so every bait
+    /// gets used and an empty stack never stays selected.
+    pub(crate) fn tend_bait(&mut self) -> Result<()> {
+        let f = self.fishing_cfg();
+        let fishing_now = self.status.as_ref().is_some_and(|st| st.skill.as_deref() == Some("Fishing"));
+        let every = f.get("bait_minutes").and_then(Value::as_f64).unwrap_or(15.0) * 60.0;
+        if !f.get("use_bait").and_then(Value::as_bool).unwrap_or(false)
+            || !fishing_now
+            || now() - self.fishing.last_bait_check < every
+            || !self.real_mouse_may()
+            || !self.g.real_allowed()
+        {
+            return Ok(());
+        }
+        self.fishing.last_bait_check = now();
+        info!("choosing the bait");
+        if self.g.open_skill("Fishing")? {
+            let (left, real_failed) = self.g.choose_bait(true)?;
+            if real_failed {
+                self.fishing.real_failed_at = now();
+            }
+            if !left {
+                self.event("warn", "Fishing: every bait stack is empty");
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_from_config_with_python_defaults() {
+        let f: Value = serde_json::from_str(r#"{"variety": 0.1, "bait_spot": "Dock Waters", "backlog_limit": 150}"#).unwrap();
+        let r = spot_rules(&f);
+        assert_eq!((r.variety, r.bait_spot.as_str(), r.backlog_limit), (0.1, "Dock Waters", 150));
+        assert_eq!((r.rares_done_weight, r.cookable_boost, r.backlog_weight, r.heal_scale), (0.6, 2.0, 0.2, 150.0));
+    }
+
+    #[test]
+    fn heals_only_while_good_food_is_low() {
+        let f = Value::Object(Default::default());
+        let mut food = BTreeMap::from([
+            ("Lobster".to_string(), (Some(100), Some(200))),
+            ("Shrimp".to_string(), (Some(900), Some(30))),
+            ("Junk".to_string(), (Some(5), None)),
+        ]);
+        // 100 pieces healing 150+ < 300: the heals of every food that heals.
+        let heals = food_heals_if_low(&food, &f).unwrap();
+        assert_eq!(heals, BTreeMap::from([("Lobster".to_string(), 200), ("Shrimp".to_string(), 30)]));
+        food.insert("Swordfish".into(), (Some(250), Some(250)));
+        assert_eq!(food_heals_if_low(&food, &f), None);
+        assert_eq!(food_heals_if_low(&BTreeMap::new(), &f), None);
+    }
+}

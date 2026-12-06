@@ -4,6 +4,7 @@
 //! `read` / `read_union`, the status bar (`Game::status`), the GP rate in it and the sidebar levels.
 //! Regions are fractions of the client size; pixel offsets are reference px through `Game::px`.
 
+pub mod fishing;
 pub mod grid;
 pub mod nav;
 pub mod recipe;

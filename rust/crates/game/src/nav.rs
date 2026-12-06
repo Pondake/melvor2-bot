@@ -322,7 +322,8 @@ impl<S: FrameSource + InputTarget> Game<S> {
         Ok(if self.measure_scale()?.is_some() { StartScreen::Game } else { StartScreen::Loading })
     }
 
-    fn real_allowed(&mut self) -> bool {
+    /// May the real mouse be used now (`real_ok`, never in a dry run)?
+    pub fn real_allowed(&mut self) -> bool {
         !self.dry_run && self.real_ok.as_mut().is_some_and(|ok| ok())
     }
 
