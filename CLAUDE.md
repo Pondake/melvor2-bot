@@ -60,6 +60,11 @@ into bars by rule. No game files are modified.
   game's monitor; without room there it slides the game right. Docked, bringing either window to the
   front pulls the other right behind it. Both are kept in `config.json` > `gui`.
 
+- `rust/`: a Rust port in progress (Cargo workspace, design in `rust/ARCHITECTURE.md`). Not shipped and
+  not used by the bot. So far only read-only: `cargo run --release -p melvor-probe` reads the live status
+  bar (`--frame <png>` reads a saved frame, `--save <png>` keeps the frame it read). Never publish a Rust
+  build under a `v*` tag or as `MelvorBot.exe`: the self-updater would install it.
+
 ## Pitfalls
 
 - The UI scale is **measured**, not derived from the window width: `Game.ui` takes it from the

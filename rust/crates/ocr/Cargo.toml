@@ -1,0 +1,19 @@
+[package]
+name = "melvor-ocr"
+description = "Text recognition with the OCR engine built into Windows (Windows.Media.Ocr)."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+image.workspace = true
+windows = { workspace = true, features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Win32_System_WinRT",
+] }

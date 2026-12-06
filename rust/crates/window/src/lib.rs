@@ -1,0 +1,242 @@
+//! Find the Melvor Idle 2 window and capture it without touching the real mouse or keyboard.
+//!
+//! Capture uses `PrintWindow` with `PW_CLIENTONLY | PW_RENDERFULLCONTENT`, so the game may be
+//! covered by other windows. It must not be minimized: a minimized window has no client area.
+//!
+//! This crate is read-only on purpose for now. Input (posted clicks, wheel, `WM_CHAR`, the real
+//! mouse) comes in a later step of the port; see `rust/ARCHITECTURE.md`.
+
+use anyhow::{Context, Result};
+use image::RgbImage;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GetDIBits, GetWindowDC, HGDIOBJ, ReleaseDC, SelectObject,
+};
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+use windows::Win32::UI::HiDpi::{PROCESS_PER_MONITOR_DPI_AWARE, SetProcessDpiAwareness};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClientRect, IsIconic, IsWindow};
+use windows::core::HSTRING;
+
+pub const WINDOW_TITLE: &str = "Melvor2";
+const PW_CLIENTONLY_RENDERFULL: u32 = 3; // PW_CLIENTONLY | PW_RENDERFULLCONTENT
+
+/// Why the window could not be read. The bot reacts per kind (wait, restore, restart the game).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowErrorKind {
+    NotFound,
+    Minimized,
+    CaptureFailed,
+}
+
+#[derive(Debug)]
+pub struct WindowError {
+    pub kind: WindowErrorKind,
+    pub message: String,
+}
+
+impl std::fmt::Display for WindowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for WindowError {}
+
+fn fail(kind: WindowErrorKind, message: &str) -> anyhow::Error {
+    WindowError { kind, message: message.to_string() }.into()
+}
+
+/// Client pixels must be physical pixels, as in the Python bot (`SetProcessDpiAwareness(2)`).
+/// Call once at start, before any window is measured. A second call fails harmlessly.
+pub fn set_dpi_aware() {
+    unsafe {
+        let _ = SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
+    }
+}
+
+/// Something that yields raw game frames: the live window, or a saved picture for tests.
+pub trait FrameSource {
+    /// The client area as RGB, at the game's own size.
+    fn capture(&mut self) -> Result<RgbImage>;
+    /// Client size in pixels (width, height).
+    fn size(&mut self) -> Result<(u32, u32)>;
+}
+
+/// The live game window. The handle is found lazily, so the bot can start before the game.
+pub struct GameWindow {
+    pub title: String,
+    hwnd: HWND,
+}
+
+impl Default for GameWindow {
+    fn default() -> Self {
+        Self::new(WINDOW_TITLE)
+    }
+}
+
+impl GameWindow {
+    pub fn new(title: &str) -> Self {
+        Self { title: title.to_string(), hwnd: HWND::default() }
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    pub fn refresh(&mut self) -> Result<()> {
+        let hwnd = unsafe { FindWindowW(None, &HSTRING::from(self.title.as_str())) }.unwrap_or_default();
+        if hwnd.is_invalid() {
+            return Err(fail(
+                WindowErrorKind::NotFound,
+                &format!("Window '{}' not found. Is the game running?", self.title),
+            ));
+        }
+        self.hwnd = hwnd;
+        Ok(())
+    }
+
+    fn ensure(&mut self) -> Result<()> {
+        if self.hwnd.is_invalid() || !unsafe { IsWindow(Some(self.hwnd)) }.as_bool() {
+            self.refresh()?;
+        }
+        Ok(())
+    }
+
+    pub fn minimized(&self) -> bool {
+        unsafe { IsIconic(self.hwnd) }.as_bool()
+    }
+}
+
+impl FrameSource for GameWindow {
+    fn size(&mut self) -> Result<(u32, u32)> {
+        self.ensure()?;
+        let mut rect = RECT::default();
+        unsafe { GetClientRect(self.hwnd, &mut rect) }.context("GetClientRect")?;
+        Ok(((rect.right - rect.left).max(0) as u32, (rect.bottom - rect.top).max(0) as u32))
+    }
+
+    fn capture(&mut self) -> Result<RgbImage> {
+        self.ensure()?;
+        if self.minimized() {
+            return Err(fail(
+                WindowErrorKind::Minimized,
+                "Game window is minimized; restore it (it may stay behind other windows).",
+            ));
+        }
+        let (w, h) = self.size()?;
+        if w == 0 || h == 0 {
+            return Err(fail(WindowErrorKind::CaptureFailed, "Game window has no client area"));
+        }
+        let bgra = unsafe { print_window(self.hwnd, w as i32, h as i32) }?;
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        for px in bgra.as_chunks::<4>().0 {
+            rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+        }
+        Ok(RgbImage::from_raw(w, h, rgb).expect("buffer matches the size"))
+    }
+}
+
+/// PrintWindow into a memory bitmap and read it back top-down as BGRA.
+unsafe fn print_window(hwnd: HWND, w: i32, h: i32) -> Result<Vec<u8>> {
+    unsafe {
+        let hdc = GetWindowDC(Some(hwnd));
+        let mem = CreateCompatibleDC(Some(hdc));
+        let bmp = CreateCompatibleBitmap(hdc, w, h);
+        let old = SelectObject(mem, HGDIOBJ(bmp.0));
+        let result = (|| {
+            if !PrintWindow(hwnd, mem, PRINT_WINDOW_FLAGS(PW_CLIENTONLY_RENDERFULL)).as_bool() {
+                return Err(fail(WindowErrorKind::CaptureFailed, "PrintWindow failed"));
+            }
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h, // top-down rows
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut buf = vec![0u8; (w * h * 4) as usize];
+            // The bitmap must not be selected into a DC while GetDIBits reads it.
+            SelectObject(mem, old);
+            let rows = GetDIBits(mem, bmp, 0, h as u32, Some(buf.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS);
+            if rows != h {
+                return Err(fail(WindowErrorKind::CaptureFailed, "GetDIBits failed"));
+            }
+            Ok(buf)
+        })();
+        SelectObject(mem, old);
+        let _ = DeleteObject(HGDIOBJ(bmp.0));
+        let _ = DeleteDC(mem);
+        ReleaseDC(Some(hwnd), hdc);
+        result
+    }
+}
+
+/// A saved frame (PNG) that stands in for the window: for tests and for comparing with the Python bot.
+pub struct ImageSource {
+    pub image: RgbImage,
+}
+
+impl ImageSource {
+    pub fn open(path: &std::path::Path) -> Result<Self> {
+        let image = image::open(path).with_context(|| format!("open {}", path.display()))?.to_rgb8();
+        Ok(Self { image })
+    }
+}
+
+impl FrameSource for ImageSource {
+    fn capture(&mut self) -> Result<RgbImage> {
+        Ok(self.image.clone())
+    }
+
+    fn size(&mut self) -> Result<(u32, u32)> {
+        Ok(self.image.dimensions())
+    }
+}
+
+/// Python's `round()`: halves go to the even neighbour. Sizes and offsets must match the Python bot.
+pub fn py_round(v: f64) -> i64 {
+    v.round_ties_even() as i64
+}
+
+/// The game window as the bot wants to see it: every frame resized by `factor`.
+///
+/// The user can set the game's UI scale to anything. Every text height, offset and OCR setting
+/// was tuned at one scale (`TUNED_SCALE` in the game crate), so the frame is brought to that scale
+/// and click positions are mapped back (`to_raw`).
+pub struct ScaledWindow<S: FrameSource> {
+    pub raw: S,
+    pub factor: f64,
+}
+
+impl<S: FrameSource> ScaledWindow<S> {
+    pub fn new(raw: S) -> Self {
+        Self { raw, factor: 1.0 }
+    }
+
+    pub fn size(&mut self) -> Result<(u32, u32)> {
+        let (w, h) = self.raw.size()?;
+        Ok((py_round(w as f64 * self.factor) as u32, py_round(h as f64 * self.factor) as u32))
+    }
+
+    pub fn capture(&mut self) -> Result<RgbImage> {
+        let img = self.raw.capture()?;
+        if (self.factor - 1.0).abs() < 0.01 {
+            return Ok(img);
+        }
+        let (w, h) = img.dimensions();
+        let (nw, nh) = (py_round(w as f64 * self.factor) as u32, py_round(h as f64 * self.factor) as u32);
+        // PIL's BICUBIC is a Catmull-Rom style cubic as well.
+        Ok(image::imageops::resize(&img, nw, nh, image::imageops::FilterType::CatmullRom))
+    }
+
+    /// A point in scaled-frame coordinates as a point in the raw window.
+    pub fn to_raw(&self, x: f64, y: f64) -> (i32, i32) {
+        (py_round(x / self.factor) as i32, py_round(y / self.factor) as i32)
+    }
+}

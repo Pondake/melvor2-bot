@@ -1,0 +1,154 @@
+# Rust port: architecture
+
+The Python bot in `bot/` is the production version and stays so until the Rust version does
+everything it does. This workspace grows next to it and replaces nothing until then. Every
+pitfall in the top-level `CLAUDE.md` applies to the port: it is the specification. Where the
+Rust code deliberately differs from the Python code, a comment says why.
+
+## Size of what is being ported
+
+| Python module | Lines | What it is |
+|---|---:|---|
+| `bot/game.py` | 4,495 | every read and action on the game's pages (OCR heuristics, card grids, skills, bank, shop) |
+| `bot/main.py` | 3,766 | the `Bot` loop: rotation, errands, food, gear, selling, journal, state file |
+| `bot/gui.py` | 2,283 | tkinter control window |
+| `bot/window.py` | 352 | find, capture (`PrintWindow`), posted input, real mouse, `ScaledWindow` |
+| `bot/desktop.py`, `steam.py`, `update.py`, `install.py`, `autostart.py`, `paths.py`, `ocr.py` | ~790 | idle time, Steam manifest, self-update, installer, OCR wrapper |
+| total | ~11,800 | |
+
+## Crates
+
+```
+rust/
+  crates/
+    window/   capture and (later) input: FindWindow, PrintWindow, PostMessage, SendInput, ScaledWindow
+    ocr/      Windows.Media.Ocr on RGB frames; the OpenCV cubic resize the bot's OCR was tuned on
+    game/     reads and actions on the game's pages, built on window + ocr (Python: game.py)
+    store/    config.json and logs/state.json, compatible with the Python bot
+    probe/    `probe` binary: read-only facts from the live game or a saved frame
+  (later)
+    bot/      the loop: rotation, errands, food, gear, selling, journal (Python: main.py)
+    desktop/  user idle time, locked screen, other apps playing sound, Steam manifest and launch
+    gui/      the control window
+    app/      MelvorBot.exe: entry point, install / uninstall, self-update, autostart
+```
+
+Dependencies point one way: `app -> gui -> bot -> game -> (window, ocr)`, and `store` beside them.
+The game crate never knows about the rotation; the bot crate never touches pixels or OCR directly.
+
+### window
+
+- `FrameSource` trait: `capture()` and `size()`. `GameWindow` is the live window, `ImageSource` a saved PNG.
+  Every read in `game` works on either, so saved frames are test fixtures.
+- `ScaledWindow` resizes every frame to the tuned UI scale (0.866) and maps points back (`to_raw`).
+- Capture: `GetWindowDC` + `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)` into a memory bitmap,
+  `GetDIBits` top-down BGRA, converted to RGB. Works while the game is covered; not while minimized.
+- The process is per-monitor DPI aware (`SetProcessDpiAwareness`), so client pixels are physical pixels.
+- Later: posted input (`WM_MOUSEMOVE`, `WM_LBUTTONDOWN/UP`, `WM_MOUSEWHEEL` with screen coordinates,
+  `WM_CHAR`, `WM_KEYDOWN/UP`), hold, `restore` (no activation, `HWND_BOTTOM`), `close`, and the
+  `RealMouse` guard (topmost lift, `SendInput`, everything put back in `Drop`, which also covers a panic).
+  Input stays out of this crate until the bot crate exists, so nothing built now can click.
+
+### ocr
+
+- `Ocr::read(img, region, scale) -> Vec<Line>`: the same contract as `bot/ocr.py`, boxes in source pixels,
+  a line's box is the union of its word boxes.
+- The enlargement is OpenCV's `INTER_CUBIC` (a = -0.75, half-pixel centres, replicated edges), ported in
+  `resize_cubic`. With the `image` crate's Catmull-Rom the Windows OCR missed a GP rate the Python bot read
+  on the same frame; with the OpenCV filter both read the same text.
+- `RoInitialize(MTA)` once; `RecognizeAsync(...).join()` blocks the calling thread (the bot thread).
+
+### game
+
+- `text`: `norm`, `similar` (a port of `difflib.SequenceMatcher.ratio`, autojunk included, unit-tested
+  against numbers printed by Python), `find`, `find_vs`, `split_merged_skill`.
+- `Game<S: FrameSource>`: `ui()` (scale from the sidebar pitch, re-measured every 10 min, 15 s back-off
+  without a sidebar), `px`, `ocr_scale`, `read`, `read_union`, `status`, `gp_per_hour`, `skill_levels`.
+- Later one module per area, mirroring `game.py`: `grid` (card grids, `GridSpec`), `fishing`, `recipes`
+  (Cooking frame, Smithing, Firemaking), `farm`, `ranch`, `thieving`, `combat`, `agility`, `hunting`,
+  `bank`, `shop`, `quests`, `popups`. Each keeps its Python function names so a pitfall in `CLAUDE.md`
+  can be found in both code bases.
+- Rules that carry over: Python's `round()` is round-half-even (`py_round`); `int()` truncates; regions
+  are fractions of the scaled frame; lookaround regexes (not in the `regex` crate) are written out by hand.
+
+### store
+
+- Same files, same folder: `%LOCALAPPDATA%\MelvorBot\config.json` and `logs\state.json`.
+- Typed serde views for what the Rust code uses, `#[serde(flatten)] rest: Map<String, Value>` for
+  everything else, so a load + save never drops a key (a test round-trips `config.default.json`).
+- `serde_json` with `preserve_order`, so the files keep the key order the Python bot wrote. Numbers that
+  may be written as integers stay `serde_json::Number`, not `f64` (8 must not come back as 8.0).
+- Saves go through a temp file and a rename.
+- New keys get defaults on read, so a state file from the Python bot is always a valid start.
+
+### bot (later)
+
+- One thread runs the loop (`tick`, as in Python: status, the rotation's own step, then the errands).
+- `Controls` (pause, stop, skip, choose crops) as atomics plus a condvar for the waits; hotkeys with
+  `RegisterHotKey` on a small message-loop thread.
+- The user guard (`UserActive`) becomes an error variant that unwinds the tick with `?`.
+- The GUI gets a snapshot (`Arc<Mutex<Snapshot>>` or a channel) after every tick; it never calls into the game.
+- Logging: `tracing` with a file writer in the same line format as `logs/bot.log`.
+
+### gui (later)
+
+- `eframe` / `egui`: immediate mode redraws only what changed and has none of Tk's widget create and
+  destroy cost (the "window speed" pitfall). Custom painting replaces the PIL-drawn checkboxes and arrows.
+  The `THEMES` tokens ("game", "light") become an egui `Visuals` per theme; the dark title bar through
+  `DwmSetWindowAttribute`. Docking next to the game is plain Win32 (`SetWindowPos`) on the same thread.
+
+### app (later)
+
+- One static exe: `MelvorBot.exe`, built with `-C target-feature=+crt-static` and a resource file
+  (icon, manifest with per-monitor DPI awareness) via `winresource` in `build.rs`. No unpack folder, so the
+  PyInstaller `_MEI` trap (0.2.1) cannot happen, and starting a second copy needs no special environment.
+- Version: the release tag, passed in as an environment variable at build time (`env!`), not a file in git.
+- Same command line as the Python exe: `--start`, `--install`, `--uninstall`, `--portable`,
+  `--updated-from <old>`; same install folder, Start menu shortcut and Apps entry.
+
+## Self-update and the switch-over
+
+The Python updater installs whatever `MelvorBot.exe` the latest GitHub release carries (after checking
+`SHA256SUMS.txt`), then starts it with `--updated-from <old> --start`. So:
+
+- The switch from Python to Rust is one release: a `v*` tag whose `MelvorBot.exe` is the Rust build. The
+  installed Python bot updates itself into the Rust bot; data and settings stay where they are.
+- Until the port is complete no Rust build may be published under a `v*` tag or as `MelvorBot.exe`:
+  the user's machine would install it within the hour. Development builds stay local (or use another
+  tag prefix and asset name, which the updater ignores).
+- The Rust updater does the same as `bot/update.py`: GitHub API (`ureq` with rustls), size limit,
+  SHA-256 (`sha2`), rename the running exe to `.exe.old`, move the new one in, start it detached, exit.
+- The release workflow then runs `cargo build --release` in `rust/` instead of PyInstaller.
+
+## Never two bots on the game
+
+The installed Python bot plays around the clock. Until the switch-over:
+
+- Only read-only tools touch the live game (`probe`: capture and OCR, no input).
+- The Rust bot, once it exists, refuses to start while another bot runs (a named mutex that both bots
+  take, plus a process check for `MelvorBot.exe` and `pythonw -m bot.gui` for the Python versions that
+  have no mutex).
+- Testing actions live means stopping the Python bot first (see `CLAUDE.md`, "Starting the bot from an
+  agent session") and starting it again afterwards.
+
+## Testing
+
+- Unit tests for the text helpers against values printed by Python (`difflib`).
+- Saved frames as fixtures: `probe --save <png>` stores the raw frame it read; `probe --frame <png>` reads
+  it again. Golden outputs come from the Python bot's own functions run on the same frames (read-only),
+  so a difference is either a port bug or a documented deliberate change.
+- Live checks only with read-only tools while the Python bot runs.
+
+## Crate choices
+
+| Crate | Why |
+|---|---|
+| `windows` | Microsoft's own bindings: Win32 (`PrintWindow`, `PostMessage`, `SendInput`, DPI) and WinRT (`Windows.Media.Ocr`, `SoftwareBitmap`) in one crate, the same OCR engine the Python bot uses |
+| `image` (png only) | frames, crops, PNG load/save for fixtures and debug pictures (`stuck.png`) |
+| `regex` | the bot's text parsing is regex-heavy; linear time, no catastrophic backtracking |
+| `serde`, `serde_json` (`preserve_order`) | config and state files, key order kept, unknown keys kept |
+| `anyhow` | error context up to the loop; typed errors (`WindowError`) where the bot reacts per kind |
+| later: `eframe`/`egui` | GUI, see above |
+| later: `tracing` | logs |
+| later: `ureq` + `sha2` | self-update without an async runtime |
+| later: `winresource` | icon and manifest in the exe |

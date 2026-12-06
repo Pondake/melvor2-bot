@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/window", "crates/ocr", "crates/game", "crates/store", "crates/probe"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+windows = "0.101"
+melvor-window = { path = "crates/window" }
+melvor-ocr = { path = "crates/ocr" }
+melvor-game = { path = "crates/game" }
+melvor-store = { path = "crates/store" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
