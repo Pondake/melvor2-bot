@@ -69,6 +69,8 @@ pub struct Smithy {
     /// A smelt the bot started (or found running) holds the rotation.
     pub smelting: bool,
     pub since: f64,
+    /// The bar the bot's own smelt makes (None for one found running).
+    pub bar: Option<String>,
     pub last_check: f64,
     /// Bar -> (ore in the bank, ore per bar), as the Smelting tab last showed it.
     pub counts: BTreeMap<String, (i64, i64)>,
@@ -169,7 +171,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                         continue;
                     }
                 }
-                (self.smithy.smelting, self.smithy.since) = (true, now());
+                (self.smithy.smelting, self.smithy.since, self.smithy.bar) = (true, now(), Some(bar.clone()));
                 self.event("smelt", &format!("Smelting {bar} ({have} {ore})"));
                 return Ok(true);
             }
@@ -186,7 +188,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             // A smelt that runs when the bot starts is left to finish; smithed gear is not (it would use
             // every bar and hold the rotation for hours).
             info!("smelting {} is running: letting it finish", if st.detail.is_empty() { "bars" } else { &st.detail });
-            (self.smithy.smelting, self.smithy.since) = (true, now());
+            (self.smithy.smelting, self.smithy.since, self.smithy.bar) = (true, now(), None);
         }
         if !self.smithy.smelting {
             return Ok(false);
@@ -200,6 +202,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             info!("smelting for {:.0} min: back to the rotation, next smelt in an hour", cap / 60.0);
             self.smithy.last_check = now() + 3600.0 - self.sub_num("smelting", "check_minutes", 10.0) * 60.0;
+        } else if now() - self.smithy.since < 60.0 {
+            // Done within a minute: a second ingredient ran out at once (Mithril Bar at 1 Coal stopped after
+            // 6 s, and the next errand round would start it again). Rest it like a bar that did not start.
+            info!("smelting stopped within a minute (an ingredient ran out?) - that bar not again for 2 h");
+            if let Some(bar) = self.smithy.bar.take() {
+                self.smithy.failed.insert(bar, now());
+            }
         } else {
             info!("smelting finished");
         }

@@ -1,9 +1,9 @@
 //! The bot loop, ported from `Bot` in `bot/main.py`: the rotation, turn lengths, standing back for the
 //! user, pop-ups and the window's troubles.
 //!
-//! So far the card skills (Mining, Woodcutting, Astrology) and the recipe skills (Cooking, Firemaking,
-//! Fletching, Runecrafting, Crafting, Herblore, Smithing) are started; every other step is skipped
-//! with "not ported to Rust yet". Of the errands only smelting is here (farm, bank, shop are not).
+//! So far the card skills (Mining, Woodcutting, Astrology), the recipe skills (Cooking, Firemaking,
+//! Fletching, Runecrafting, Crafting, Herblore, Smithing), Agility and Hunting are started; every other
+//! step is skipped with "not ported to Rust yet". Of the errands only smelting is here (farm, bank, shop are not).
 //! Levels and bank counts come from the game's save file (`melvor-save`) when it can be read.
 
 use std::collections::BTreeMap;
