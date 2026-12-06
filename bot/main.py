@@ -130,6 +130,23 @@ class Hotkeys(threading.Thread):
                     self.ctl.stop.set()
 
 
+QUEST_FIGHT = re.compile(r"Slay\s+([\dOo]+)\s*/\s*([\dOo]+)\s+(.+?)\s+using\s+(\w+)\s+Combat", re.I)
+
+
+def quest_task(text: str) -> str:
+    """A quest step's text as a short task for the user: "Slay 0 / 1 Tainted Treant in Combat" ->
+    "slay 1 Tainted Treant"; any other step keeps its own words (cut to 90 characters)."""
+    text = " ".join((text or "").split())
+    m = re.match(r"Slay\s+(?:([\dOo]+)\s*/\s*)?([\dOo]+)\s+(.+?)(?:\s+(?:in|with|using)\s+.*)?$", text, re.I)
+    if m:
+        num = lambda s: int(re.sub(r"[Oo]", "0", s))
+        left = num(m.group(2)) - (num(m.group(1)) if m.group(1) else 0)
+        return f"slay {max(left, 1)} {m.group(3).strip()}"
+    if not text:
+        return "open Quests in the game: this step needs you"
+    return text[:1].lower() + text[1:90] + ("…" if len(text) > 90 else "")
+
+
 class Bot:
     def __init__(self, game: Game, cfg: dict, controls: Controls):
         self.g = game
@@ -297,6 +314,7 @@ class Bot:
         self.drop_misread_too_hard()
         self.item_catalog = data.get("item_catalog", {})
         self.quest = data.get("quest", {})                 # {quest, step, item, have, need}: last read
+        self.user_action = data.get("user_action")         # a quest step left to the user, for the window
         self.recipe_index = data.get("recipe_index", {})   # {"t", "items": {name: [skill, category]}}
         self.gear_req = data.get("gear_req", {})           # {"Mithril Helmet": 20}: level to wear, from the recipe
         self.gear_req_skill = data.get("gear_req_skill", {})  # {"Hard Leather Body": "Ranged"}: the skill of that level
@@ -336,7 +354,7 @@ class Bot:
         v = self.vitals
         data = {"food": self.food, "food_read_at": self.food_read_at, "fish_table": self.fish_table,
                 "fish_read_at": self.fish_read_at, "cooking_level": self.cooking_level,
-                "cooking_next": self.cooking_next, "fire_logs": self.fire_logs, "fire_next": self.fire_next, "known_targets": self.known_targets, "shop": self.shop, "ranch": self.ranch, "ranch_lands": getattr(self, "ranch_lands", []), "cards": self.cards, "gear": self.gear, "events": self.events[-400:], "slayer": self.slayer, "gold_seen": self.gold_seen, "plot_prices": self.plot_prices, "cycle": self.cycle_state(), "recipe_raw": self.recipe_raw, "thief_survey": getattr(self, "thief_survey", {}), "thief_xp": getattr(self, "thief_xp", {}), "thief_phase": getattr(self, "thief_phase", []), "stall_runs": getattr(self, "stall_runs", {}), "max_hits": getattr(self, "max_hits", {}), "auto_eat_short": getattr(self, "auto_eat_short", {}), "too_hard": getattr(self, "too_hard", {}), "item_catalog": getattr(self, "item_catalog", {}), "quest": getattr(self, "quest", {}), "recipe_index": getattr(self, "recipe_index", {}), "gear_req": getattr(self, "gear_req", {}), "gear_req_skill": getattr(self, "gear_req_skill", {}), "goals_done": getattr(self, "goals_done", {}), "weapon": getattr(self, "weapon", {}), "hunt_survey": getattr(self, "hunt_survey", {}), "jars_on": getattr(self, "jars_on", {}), "jars_locked": getattr(self, "jars_locked", {}), "stance_map": getattr(self, "stance_map", {}), "recipes_made": getattr(self, "recipes_made", {}), "gp_rate": getattr(self, "gp_rate", {}), "game_build": getattr(self, "game_build", None), "bar_extent": dict(self.g.bar_extent),
+                "cooking_next": self.cooking_next, "fire_logs": self.fire_logs, "fire_next": self.fire_next, "known_targets": self.known_targets, "shop": self.shop, "ranch": self.ranch, "ranch_lands": getattr(self, "ranch_lands", []), "cards": self.cards, "gear": self.gear, "events": self.events[-400:], "slayer": self.slayer, "gold_seen": self.gold_seen, "plot_prices": self.plot_prices, "cycle": self.cycle_state(), "recipe_raw": self.recipe_raw, "thief_survey": getattr(self, "thief_survey", {}), "thief_xp": getattr(self, "thief_xp", {}), "thief_phase": getattr(self, "thief_phase", []), "stall_runs": getattr(self, "stall_runs", {}), "max_hits": getattr(self, "max_hits", {}), "auto_eat_short": getattr(self, "auto_eat_short", {}), "too_hard": getattr(self, "too_hard", {}), "item_catalog": getattr(self, "item_catalog", {}), "quest": getattr(self, "quest", {}), "user_action": getattr(self, "user_action", None), "recipe_index": getattr(self, "recipe_index", {}), "gear_req": getattr(self, "gear_req", {}), "gear_req_skill": getattr(self, "gear_req_skill", {}), "goals_done": getattr(self, "goals_done", {}), "weapon": getattr(self, "weapon", {}), "hunt_survey": getattr(self, "hunt_survey", {}), "jars_on": getattr(self, "jars_on", {}), "jars_locked": getattr(self, "jars_locked", {}), "stance_map": getattr(self, "stance_map", {}), "recipes_made": getattr(self, "recipes_made", {}), "gp_rate": getattr(self, "gp_rate", {}), "game_build": getattr(self, "game_build", None), "bar_extent": dict(self.g.bar_extent),
                 "learn_queue": getattr(self, "learn_queue", []), "step_runs": getattr(self, "step_runs", {}), "armour_checked": getattr(self, "armour_checked", None), "inventory": self.inventory, "shop_read_at": self.shop_read_at, "catalog": self.catalog, "levels": self.levels,
                 "vitals": [v.hp, v.hp_max, v.food_heal, v.food_count] if v else None}
         try:
@@ -632,6 +650,7 @@ class Bot:
         if q.get("claimed") or q.get("started"):
             self.event("game", f"Quest {q['quest']} " + ("complete: rewards claimed" if q.get("claimed") else "started"))
             self.quest = {"quest": q["quest"], "step": q["step"]}
+            self.set_user_action(None)
             self.save_state()
             self.quest_checked = 0.0  # the next step (or quest) on the next round
             return
@@ -643,24 +662,46 @@ class Bot:
             need = f": {q['have']}/{q['need']} {q['item'] or 'items'}" if q["need"] else ""
             self.event("game", f"Quest {q['quest']}, step {q['step']}{need}" + (f" ({q['text']})" if q["text"] else ""))
         self.quest = {k: q[k] for k in ("quest", "step", "item", "have", "need")}
+        if not same_step:
+            self.set_user_action(None)  # a new step: whatever the old one asked of the user is over
         self.save_state()
-        fight = re.search(r"Slay\s+([\dOo]+)\s*/\s*([\dOo]+)\s+(.+?)\s+using\s+(\w+)\s+Combat", q["text"] or "", re.I)
-        if fight and self.current["skill"] not in ("Thieving", "Combat"):
-            self.quest_fight(q["quest"], fight.group(3).strip(), fight.group(4).capitalize())
+        label = f"Quest {q['quest']} {q['step']}"
+        fight = QUEST_FIGHT.search(q["text"] or "")
+        if fight:  # a fight with a named style: the bot's part (later, when Thieving or Combat runs now)
+            self.set_user_action(None)
+            if self.current["skill"] not in ("Thieving", "Combat"):
+                self.quest_fight(q["quest"], fight.group(3).strip(), fight.group(4).capitalize())
             return
         if not q["need"]:
-            return  # a step without items (talk, reach a level): the user's part
+            # A step without items (talk, reach a level) or a fight without a style ("in Combat"): the user's part.
+            self.set_user_action(f"{label}: {quest_task(q['text'])}")
+            return
         if q.get("enough", q["have"] >= q["need"]):  # the colour of "have" decides
             if self.g.give_quest_items(q):
                 self.event("game", f"Quest {q['quest']}: gave {q['need']} {q['item'] or 'items'}")
+                self.set_user_action(None)
                 self.quest_checked = 0.0  # look at the next step on the next round
             return
+        short = q["need"] - q["have"]
         if not q["item"]:
             log.info("quests: %s needs %d more of an item whose name is not known yet (the real mouse reads it)",
-                     q["quest"], q["need"] - q["have"])
+                     q["quest"], short)
+            self.set_user_action(f"{label}: give {short} more of an item the bot cannot name yet")
             return
-        made = self.make_item(q["item"], q["need"] - q["have"])
+        made = self.make_item(q["item"], short)
         log.info("quests: %s %s for %s", "made" if made else "could not make", q["item"], q["quest"])
+        self.set_user_action(None if made else f"{label}: get {short} more {q['item']} (the bot cannot make it)")
+
+    def set_user_action(self, text: str | None) -> None:
+        """A quest step the bot leaves to the user, shown in the window until the step changes or the bot
+        handles it. Noted in the journal once: a re-read with a slightly different OCR text is the same."""
+        old = getattr(self, "user_action", None)
+        if text == old:
+            return
+        self.user_action = text
+        if text and not (old and similar(old, text) >= 0.9):
+            self.event("warn", f"Action for you: {text}")
+        self.save_state()
 
     def quest_fight(self, quest: str, monster: str, style: str) -> None:
         """A step like "Slay 0 / 3 Archery Target using Ranged Combat Style": switch to that loadout,

@@ -816,6 +816,9 @@ into bars by rule. No game files are modified.
   `quests.fight_minutes` (4), runs, and restores the loadout. `start_fight` now always clicks its tab
   first: the popup reopens on the last tab, and after Quests "Corrupted Farmlands" was not in the list.
   With the Ranged loadout the melee stance logic is skipped.
+- Quest steps the bot cannot do go to `Bot.user_action` (state file), shown as "Action for you" in the status card
+  (`_sync_action`) and once in the journal: a fight without "using <Style> Combat" ("Slay 0 / 1 Tainted Treant in
+  Combat"), a step without items, an item it cannot name or make. Cleared on a new step or when the bot handles it.
 - A goal whose Shop card is not found three looks in a row counts as done (the user bought The Grain
   Mill by hand): saving stops and its materials may be sold again.
 - Goals (`goals` in config, e.g. "The Grain Mill": Farming, materials Oak Log, Stone, Molten Glass in
