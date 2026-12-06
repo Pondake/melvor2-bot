@@ -30,10 +30,12 @@ macro_rules! re {
 
 re!(RARES, r"(\d+)\s*/\s*(\d+)");
 re!(SPOT_TITLE, r"^[A-Za-z' ]{4,}$");
-re!(NOT_SPOT_TITLE, r"(?i)locked|unlock|level|special|output|fishing");
+// "Raw Striped Mullet" (a fish in the tooltip) was once taken for a spot.
+re!(NOT_SPOT_TITLE, r"(?i)locked|unlock|level|special|output|fishing|^\s*raw\b");
 re!(XP_PLUS, r"\+(\d+)");
 re!(SELECT_SPOT, r"(?i)^\s*select\s*spot\s*:?\s*");
-re!(RAW_FISH, r"^Raw ([A-Za-z' ]{3,})$");
+// OCR can drop the space ("RawStriped Mullet") and read the fish icon in front as a letter ("B Raw ...").
+re!(RAW_FISH, r"^(?:\S{1,2}\s+)?Raw\s*([A-Z][A-Za-z' ]{2,})$");
 re!(AMOUNT, r"^[\d,.]+\s*[KkMm]?$");
 re!(TRAILING_JUNK, r"[\d\W]+$");
 
@@ -217,7 +219,7 @@ pub fn choose_spot<'a>(
 
 impl<S: FrameSource> Game<S> {
     /// Unlocked location cards in the open popup: (name line, all rares found).
-    fn location_cards(&mut self, lines: &[Line]) -> Result<Vec<(Line, bool)>> {
+    pub fn location_cards(&mut self, lines: &[Line]) -> Result<Vec<(Line, bool)>> {
         let (p70, p150, p14, p50, p140, p280) =
             (self.px(70.0)?, self.px(150.0)?, self.px(14.0)?, self.px(50.0)?, self.px(140.0)?, self.px(280.0)?);
         let mut locations = Vec::new();
@@ -230,6 +232,10 @@ impl<S: FrameSource> Game<S> {
                         && (ln.cx() - spots_line.cx()).abs() < p150
                         && ln.h >= p14
                         && letters(&ln.text) >= 4
+                        // `read_union` can give the "Spots Unlocked" line twice a few px apart: the upper
+                        // copy was taken for the name ("Spots Unlocked: I" as a location).
+                        && !ln.text.to_lowercase().contains("unlocked")
+                        && !ln.text.to_lowercase().contains("located")
                 })
                 .collect();
             let rares: Vec<&Line> = lines
@@ -300,7 +306,8 @@ impl<S: FrameSource> Game<S> {
             self.px(80.0)?,
             self.px(30.0)?,
         );
-        let lines = self.read_union(0.68, 0.15, 0.95, 0.62)?;
+        // From 0.62: the fish names start at 0.66 of the width (UI 0.866); a read from 0.68 found none.
+        let lines = self.read_union(0.62, 0.15, 0.95, 0.62)?;
         let mut fish = BTreeMap::new();
         // The Output table; "Special Items" below has its own header.
         let Some(hdr) = lines.iter().filter(|ln| similar(&ln.text, "You Have") >= 0.8).min_by_key(|ln| ln.cy()).cloned()
@@ -556,7 +563,9 @@ impl<S: FrameSource + InputTarget> Game<S> {
         {
             self.click(&cur, "open spot list", PAGE_SETTLE, false)?;
             let below = cur.cy() + self.px(20.0)?;
-            let items: Vec<Line> = self.read(0.68, 0.15, 1.0, 0.90, 1.0)?.into_iter().filter(|ln| ln.cy() > below).collect();
+            // From 0.60: the list opens left of the dropdown; its names start at 0.65 of the width (UI 0.866),
+            // and a read from 0.68 cut every one of them ("spot ... not in the list" for every spot).
+            let items: Vec<Line> = self.read(0.60, 0.15, 1.0, 0.90, 1.0)?.into_iter().filter(|ln| ln.cy() > below).collect();
             let Some(target) = find(&items, &spot.name, 0.8).cloned() else {
                 warn!("Fishing: spot {} not in the list", spot.name);
                 self.click(&cur, "close spot list", PAGE_SETTLE, false)?;
@@ -799,5 +808,20 @@ mod tests {
     fn equal_scores_keep_the_survey_order() {
         let spots = [spot("A", "First", 10, false), spot("B", "Second", 10, false)];
         assert_eq!(rank_spots(&spots, &no_variety(), None, None, None)[0].1.name, "First");
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+
+    #[test]
+    fn fish_names_are_no_spot_titles() {
+        assert!(NOT_SPOT_TITLE.is_match("Raw Striped Mullet"));
+        assert_eq!(&RAW_FISH.captures("RawStriped Mullet").unwrap()[1], "Striped Mullet");
+        assert!(RAW_FISH.captures("Rawhide").is_none());
+        assert_eq!(&RAW_FISH.captures("B RawStriped Mullet").unwrap()[1], "Striped Mullet");
+        assert!(!NOT_SPOT_TITLE.is_match("Windy Bay"));
+        assert!(!NOT_SPOT_TITLE.is_match("Rawhide Rapids"));
     }
 }
