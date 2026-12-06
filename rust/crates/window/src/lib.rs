@@ -74,6 +74,15 @@ pub fn game_user_idle(title: &str) -> Option<f64> {
     Some(desktop::user_idle_seconds())
 }
 
+/// Process id of the window titled `title`; None when there is no such window.
+pub fn window_pid(title: &str) -> Option<u32> {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let hwnd = unsafe { FindWindowW(None, &HSTRING::from(title)) }.ok()?;
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    (pid != 0).then_some(pid)
+}
+
 /// Something that yields raw game frames: the live window, or a saved picture for tests.
 pub trait FrameSource {
     /// The client area as RGB, at the game's own size.

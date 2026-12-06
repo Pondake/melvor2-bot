@@ -313,6 +313,28 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         })
     }
 
+    /// May the bot use the real mouse now? Only while the user is away (`real_mouse.idle_minutes`), the
+    /// screen is not locked and no other app makes sound. Changes of the answer are logged, not every look.
+    pub fn make_real_ok(&self) -> Box<dyn FnMut() -> bool> {
+        let rcfg = self.cfg.rest.get("real_mouse");
+        let enabled = rcfg.and_then(|r| r.get("enabled")).and_then(Value::as_bool).unwrap_or(true);
+        let idle = rcfg.and_then(|r| r.get("idle_minutes")).and_then(Value::as_f64).unwrap_or(2.0) * 60.0;
+        let mut note = String::new();
+        Box::new(move || {
+            if !enabled {
+                return false;
+            }
+            let Some(pid) = melvor_window::window_pid(melvor_window::WINDOW_TITLE) else { return false };
+            let (ok, why) = melvor_window::desktop::may_use_real_mouse(pid, idle);
+            let key = if ok { "ok".to_string() } else { why.split(' ').next().unwrap_or("").to_string() };
+            if key != note {
+                info!("real mouse {}: {why}", if ok { "allowed" } else { "not now" });
+                note = key;
+            }
+            ok
+        })
+    }
+
     /// Background thread: note when the user last had the game in front with recent input.
     pub fn watch_front(&self) {
         let (front, ctl) = (self.game_front_at.clone(), self.ctl.clone());
@@ -668,6 +690,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// The loop. `max_ticks` 0 = until stopped.
     pub fn run(&mut self, max_ticks: u64) {
         self.g.guard = Some(self.make_guard());
+        self.g.real_ok = Some(self.make_real_ok());
         self.watch_front();
         let mut done = 0;
         while !self.ctl.stop.load(Ordering::SeqCst) && (max_ticks == 0 || done < max_ticks) {
