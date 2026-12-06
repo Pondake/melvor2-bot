@@ -59,30 +59,53 @@ pub fn parse_ranch_stats(text: &str) -> BTreeMap<String, i64> {
     STATS.captures_iter(text).filter_map(|c| Some((c[1].to_lowercase(), c[2].parse().ok()?))).collect()
 }
 
+/// A "%" next to small digits is often read as "0/0" ("98%" -> "980/0").
+pub fn norm_percent(text: &str) -> String {
+    text.replace("0/0", "%")
+}
+
+/// An enclosure's tier is a roman numeral; OCR reads the I as 1, l or | ("Pig Pen 11"). Only the last word of
+/// a name of two words or more, and only when it is made of such glyphs.
+pub fn fix_roman(name: &str) -> String {
+    let mut words: Vec<String> = name.split_whitespace().map(str::to_string).collect();
+    if words.len() >= 2
+        && let Some(last) = words.last_mut()
+        && last.chars().all(|c| "IVXl1|".contains(c))
+        && last.chars().any(|c| "1l|".contains(c))
+    {
+        *last = last.chars().map(|c| if "1l|".contains(c) { 'I' } else { c }).collect();
+    }
+    words.join(" ")
+}
+
 impl<S: FrameSource> Game<S> {
     /// Ranching page open: (price, Purchase button) of the next land for sale, or None.
     pub fn ranch_land(&mut self) -> Result<Option<(i64, Line)>> {
-        let lines = self.read_union(0.10, 0.06, 0.80, 0.60)?;
+        // Down to 0.95: the Purchase button of the second row sits at 0.61 of the height.
+        let lines = self.read_union(0.10, 0.06, 0.80, 0.95)?;
         let (p60, p120, p110, p80) = (self.px(60.0)?, self.px(120.0)?, self.px(110.0)?, self.px(80.0)?);
-        let mut heads: Vec<&Line> = lines.iter().filter(|ln| similar(ln.text.trim(), "Purchase Land") >= 0.85).collect();
-        heads.sort_by_key(|ln| ln.cx());
-        for head in heads {
-            let price_line = lines.iter().find(|ln| {
-                0 < ln.cy() - head.cy() && ln.cy() - head.cy() < p60 && (ln.cx() - head.cx()).abs() < p120 && ln.text.contains('/')
-            });
+        let mut best: Option<(i64, Line)> = None;
+        for head in lines.iter().filter(|ln| similar(ln.text.trim(), "Purchase Land") >= 0.85) {
+            // The price can come as two lines ("249.76K /" and "/ 400,000"): the first that parses.
+            let price = lines
+                .iter()
+                .filter(|ln| {
+                    0 < ln.cy() - head.cy() && ln.cy() - head.cy() < p60 && (ln.cx() - head.cx()).abs() < p120 && ln.text.contains('/')
+                })
+                .find_map(|ln| parse_amount(ln.text.rsplit('/').next().unwrap_or("").trim()).filter(|p| *p != 0));
             let button = lines.iter().find(|ln| {
                 similar(ln.text.trim(), "Purchase") >= 0.9
                     && 0 < ln.cy() - head.cy()
                     && ln.cy() - head.cy() < p110
                     && (ln.cx() - head.cx()).abs() < p80
             });
-            if let (Some(price_line), Some(button)) = (price_line, button)
-                && let Some(price) = parse_amount(price_line.text.rsplit('/').next().unwrap_or("").trim()).filter(|p| *p != 0)
+            if let (Some(price), Some(button)) = (price, button)
+                && best.as_ref().is_none_or(|(p, _)| price < *p)
             {
-                return Ok(Some((price, button.clone())));
+                best = Some((price, button.clone()));
             }
         }
-        Ok(None)
+        Ok(best)
     }
 
     /// Ranching overview (page open): per land its name, animals and the four bars as percent.
@@ -94,7 +117,7 @@ impl<S: FrameSource> Game<S> {
     pub fn ranch_lands(&mut self) -> Result<Vec<RanchLand>> {
         let lines = self.read_union(0.18, 0.08, 0.80, 0.95)?;
         let img = self.frame()?;
-        let (p90, p170, p50, p150, p40, p215, p430, p45, p1) = (
+        let (p90, p170, p50, p150, p40, p215, p430, p45, p1, p300) = (
             self.px(90.0)?,
             self.px(170.0)?,
             self.px(50.0)?,
@@ -104,6 +127,7 @@ impl<S: FrameSource> Game<S> {
             self.px(430.0)?,
             self.px(45.0)?,
             self.px(1.0)?.max(1) as f64,
+            self.px(300.0)?,
         );
         let manage: Vec<&Line> = lines.iter().filter(|ln| ln.text.contains("View") && ln.text.contains("Manage")).collect();
         let mut lands: Vec<&Line> = lines.iter().filter(|ln| LAND.is_match(ln.text.trim())).collect();
@@ -117,10 +141,11 @@ impl<S: FrameSource> Game<S> {
                 Some((m[1].parse().ok()?, m[2].parse().ok()?))
             });
             below.sort_by_key(|ln| ln.cy());
-            let name = below.iter().find(|ln| !ln.text.starts_with("Animals")).map_or(String::new(), |ln| ln.text.trim().to_string());
+            let name = below.iter().find(|ln| !ln.text.starts_with("Animals")).map_or(String::new(), |ln| fix_roman(ln.text.trim()));
+            // The button under this land's own header: one above it belongs to the land over it.
             let vm = manage
                 .iter()
-                .filter(|m| (m.cx() + p50 - land.cx()).abs() < p150)
+                .filter(|m| (m.cx() + p50 - land.cx()).abs() < p150 && 0 < m.cy() - land.cy() && m.cy() - land.cy() < p300)
                 .min_by_key(|m| (m.cy() - land.cy()).abs());
             let mut stats: BTreeMap<String, i64> = BTreeMap::new();
             if let Some(vm) = vm {
@@ -145,7 +170,7 @@ impl<S: FrameSource> Game<S> {
                     }
                     let x = land.cx() + self.px((centre - 45) as f64)?;
                     for text in self.white_text_reads(&img, x, y, p90, p45)? {
-                        if let Some(v) = PERCENT_SMALL.captures(&text).and_then(|m| m[1].parse::<i64>().ok())
+                        if let Some(v) = PERCENT_SMALL.captures(&norm_percent(&text)).and_then(|m| m[1].parse::<i64>().ok())
                             && v <= 100
                         {
                             stats.insert(key.to_string(), v);
@@ -236,6 +261,57 @@ mod tests {
         assert_eq!(ranch_slot(-35.0), "food");
         assert_eq!(ranch_slot(50.0), "maintenance");
         assert_eq!(ranch_slot(122.0), "health");
+    }
+
+    fn ranching_game() -> Game<melvor_window::ImageSource> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/ranching_overview.png");
+        Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap()
+    }
+
+    /// Live frame of 2026-12-06: Land 4 (second row, bars lower on the page) used to get Land 1's numbers.
+    #[test]
+    fn overview_lands_read_their_own_bars() {
+        let lands = ranching_game().ranch_lands().unwrap();
+        let by = |n: &str| lands.iter().find(|l| l.land == n).unwrap_or_else(|| panic!("{n} missing: {lands:?}"));
+        let stats = |l: &RanchLand| ["happiness", "food", "maintenance", "health"].map(|k| l.stats.get(k).copied());
+        assert_eq!(by("Land 1").name, "Pig Pen II");
+        assert_eq!(stats(by("Land 1")), [Some(103), Some(100), Some(99), Some(108)]);
+        assert_eq!(stats(by("Land 2")), [Some(98), Some(100), Some(99), Some(94)]);
+        assert_eq!(stats(by("Land 3")), [Some(100); 4]);
+        assert_eq!(by("Land 4").name, "Bee Box I");
+        assert_eq!(stats(by("Land 4")), [Some(100); 4]);
+    }
+
+    /// The cheapest land for sale is 400,000; its Purchase button sits at 0.61 of the height.
+    #[test]
+    fn cheapest_land_for_sale() {
+        let (price, button) = ranching_game().ranch_land().unwrap().expect("a land for sale");
+        assert_eq!(price, 400_000);
+        assert!(button.text.contains("Purchase"));
+    }
+
+    /// The maintenance timers of the right-hand panel ("19m 41s") are not farm timers.
+    #[test]
+    fn ranching_timers_are_not_farm_timers() {
+        let mut g = ranching_game();
+        g.note_timers().unwrap();
+        assert_eq!(g.farm.next_ready, None);
+    }
+
+    #[test]
+    fn roman_tiers_survive_ocr() {
+        assert_eq!(fix_roman("Pig Pen 11"), "Pig Pen II");
+        assert_eq!(fix_roman("Bee Box l"), "Bee Box I");
+        assert_eq!(fix_roman("Cows & Sheep Pasture VI"), "Cows & Sheep Pasture VI");
+        assert_eq!(fix_roman("Chicken Coop V"), "Chicken Coop V");
+        assert_eq!(fix_roman("Pen"), "Pen");
+    }
+
+    #[test]
+    fn percent_sign_read_as_zero_slash_zero() {
+        assert_eq!(norm_percent("980/0"), "98%");
+        assert_eq!(norm_percent("X 99%"), "X 99%");
+        assert_eq!(norm_percent("1000/0"), "100%");
     }
 
     #[test]
