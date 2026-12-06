@@ -279,7 +279,7 @@ class Bot:
         self.saved_cycle = data.get("cycle")
         self.recipe_raw = data.get("recipe_raw", {})
         self.thief_survey = data.get("thief_survey", {})
-        self.thief_xp = data.get("thief_xp", {})
+        self.thief_xp = {k: v for k, v in data.get("thief_xp", {}).items() if (v[0] or 0) <= self.THIEF_XP_MAX}
         self.thief_phase = data.get("thief_phase", [])
         self.stall_runs = data.get("stall_runs", {})
         self.auto_eat_short = data.get("auto_eat_short", {})
@@ -1769,7 +1769,7 @@ class Bot:
         level = self.levels.get("Thieving")
         survey = self.thief_survey
         if (not survey.get("spots") or time.time() - survey.get("t", 0) > 3 * 3600
-                or survey.get("level") != level or survey.get("v") != 3):  # v2: stalls; v3: known xp kept
+                or survey.get("level") != level or survey.get("v") != 4):  # v2: stalls; v3: known xp kept; v4: xp misreads
             spots = {}
             names = [n for n, _ in self.g.thieving_locations()]
             old_spots = survey.get("spots", {})
@@ -1784,7 +1784,7 @@ class Bot:
                 elif old_spots.get(name):  # the switch was not confirmed: keep what was read there before
                     spots[name] = old_spots[name]
             if spots:
-                self.thief_survey = survey = {"t": time.time(), "level": level, "spots": spots, "v": 3}
+                self.thief_survey = survey = {"t": time.time(), "level": level, "spots": spots, "v": 4}
                 self.save_state()
                 log.info("thieving: %s", "; ".join(
                     f"{loc}: " + ", ".join(f"{n} {s or 0:.0f}% +{x or '?'}" for n, s, x, _ in npcs)
@@ -1849,11 +1849,20 @@ class Bot:
         game window the sidebar covers the "+xp" under the portraits: a survey then gave every NPC "+?",
         rate 0, and a stall won (Market Seed Stall 2.65 xp/s over Craftsman 4.10)."""
         known = self.thief_xp.get(t.name) or next((v for n, v in self.thief_xp.items() if similar(n, t.name) >= 0.9), None)
-        xp = t.xp or (known[0] if known else None)
+        read = t.xp
+        # A misread "+xp" once gave Citizen 7111 and Bandit 2311 (real: single and low double digits), and the
+        # bot thieved from Citizen for half an hour at "2495 xp/s". No target gives over THIEF_XP_MAX, and a
+        # read more than three times the known value is a misread too.
+        if read and (read > self.THIEF_XP_MAX or (known and known[0] and read > 3 * known[0])):
+            log.info("thieving: %s +%s xp read - ignored (known %s)", t.name, read, known[0] if known else "?")
+            read = None
+        xp = read or (known[0] if known and (known[0] or 0) <= self.THIEF_XP_MAX else None)
         secs = t.seconds or (known[1] if known else None)
-        if t.xp:
+        if read:
             self.thief_xp[t.name] = [xp, secs]
         return xp, secs
+
+    THIEF_XP_MAX = 400  # xp per success of the best targets (Miner +56 at Thieving 65)
 
     @staticmethod
     def thief_rate(success: float, xp: int | None, seconds: float | None, stun: float) -> float:
