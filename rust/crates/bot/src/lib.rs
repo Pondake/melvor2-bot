@@ -4,7 +4,7 @@
 //! So far the card skills (Mining, Woodcutting, Astrology), Fishing, the recipe skills (Cooking, Firemaking,
 //! Fletching, Runecrafting, Crafting, Herblore, Smithing), Thieving, Agility and Hunting are started; every
 //! other step (Combat) is skipped with "not ported to Rust yet". Errands: smelting, farm and ranch, the Shop
-//! with selling and goals. Containers are opened. Not yet: gear and armour, quests.
+//! with selling and goals. Containers are opened, Toolbelt gear and the scarecrow kept on. Not yet: armour, fireflies, quests.
 //! Levels and bank counts come from the game's save file (`melvor-save`) when it can be read.
 
 use std::collections::BTreeMap;
@@ -25,6 +25,7 @@ use tracing::{info, warn};
 mod activities;
 mod farm;
 mod fishing;
+mod gear;
 mod makes;
 mod recipes;
 mod shop;
@@ -238,6 +239,7 @@ pub struct Bot<S: FrameSource + InputTarget> {
     farm: farm::FarmRun,
     /// The Shop errand's memory.
     shop: shop::ShopRun,
+    gear: gear::GearRun,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -276,6 +278,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             thief: Default::default(),
             farm: Default::default(),
             shop: Default::default(),
+            gear: Default::default(),
         }
     }
 
@@ -726,6 +729,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(());
         }
         self.shop_errand()?;
+        self.gear_errand()?;
         if skill == "Firemaking" && self.tend_fire()? {
             return Ok(());
         }

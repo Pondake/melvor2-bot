@@ -398,7 +398,7 @@ fn strings(v: Option<&Value>) -> Option<Vec<String>> {
 const ALWAYS_OPEN: [&str; 1] = ["Small Survey Findings"];
 
 impl<S: FrameSource + InputTarget> Bot<S> {
-    fn sub_flag(&self, section: &str, key: &str, default: bool) -> bool {
+    pub(crate) fn sub_flag(&self, section: &str, key: &str, default: bool) -> bool {
         self.cfg.rest.get(section).and_then(|s| s.get(key)).and_then(Value::as_bool).unwrap_or(default)
     }
 
