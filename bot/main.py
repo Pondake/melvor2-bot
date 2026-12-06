@@ -1662,7 +1662,12 @@ class Bot:
         # The max-hit marker is not always read: at a Crafting Stall it came back as None, the limit fell to the
         # auto-eat line (97 of 400), and a hit of up to 109 killed the character (2026-12-06 09:42). A target's
         # max hit does not change: keep the highest one seen for it.
-        key = (self.status.detail if self.status and self.status.detail else "") or getattr(self, "target_name", "")
+        # The status bar detail is not always the target's plain name: match it, and the target the bot
+        # started, against the names already known. With no key the limit fell back to 60% of max HP
+        # (2026-12-06: eating at 234/400 at the Craftsman, max hit 53).
+        names = [n for n in ((self.status.detail if self.status else "") or "", getattr(self, "target_name", ""))
+                 if n]
+        key = next((k for n in names for k in self.max_hits if same_item(n, k)), names[0] if names else "")
         if key:
             if max_hit:
                 if max_hit > self.max_hits.get(key, 0) and not (v.hp_max and max_hit >= v.hp_max * 0.6):
@@ -1671,6 +1676,9 @@ class Bot:
                 max_hit = self.max_hits[key]
         if auto is None and max_hit is None:
             hp_max = v.hp_max or getattr(self, "last_hp_max", None) or 0
+            if (None, None) != getattr(self, "last_markers", None):
+                self.last_markers = (None, None)
+                log.info("HP bar: no markers read for %r -> the bot eats below %d%%", key, eat_below_pct)
             return hp_max * eat_below_pct / 100  # no markers read: the old percentage
         limit = max(auto or 0, round((max_hit or 0) * 1.1))
         if auto and max_hit and max_hit >= auto:
