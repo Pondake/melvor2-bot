@@ -25,6 +25,7 @@ mod activities;
 mod fishing;
 mod makes;
 mod recipes;
+mod shop;
 mod smithing;
 
 pub use activities::{HuntSurvey, hunt_order};
@@ -119,6 +120,9 @@ pub struct RustState {
     pub fish_table: melvor_game::fishing::FishTable,
     #[serde(default)]
     pub fish_read_at: f64,
+    /// The Shop errand: last look, price votes, failed purchases, goals done, item prices.
+    #[serde(default)]
+    pub shop: shop::ShopState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +193,8 @@ pub struct Bot<S: FrameSource + InputTarget> {
     /// The smelting errand's memory.
     smithy: smithing::Smithy,
     fishing: fishing::FishingRun,
+    /// The Shop errand's memory.
+    shop: shop::ShopRun,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -222,6 +228,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             fire_look: 0.0,
             smithy: smithing::Smithy::default(),
             fishing: Default::default(),
+            shop: Default::default(),
         }
     }
 
@@ -506,7 +513,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(false);
         }
         let ok = if grid(skill).is_some() {
-            let target = if skill == "Mining" && target.split_whitespace().next() == Some("smeltable") {
+            let target = if let Some(saving) = self.goal_target(&step, &target) {
+                saving // a Shop goal's material, or Normal Logs for the ranch
+            } else if skill == "Mining" && target.split_whitespace().next() == Some("smeltable") {
                 self.smeltable_ore()?.unwrap_or_else(|| "best Ore Vein".into())
             } else {
                 target
@@ -656,6 +665,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if self.smelt_errand()? {
             return Ok(());
         }
+        self.shop_errand()?;
         if skill == "Firemaking" && self.tend_fire()? {
             return Ok(());
         }
