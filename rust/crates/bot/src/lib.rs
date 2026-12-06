@@ -2,8 +2,9 @@
 //! user, pop-ups and the window's troubles.
 //!
 //! So far the card skills (Mining, Woodcutting, Astrology), Fishing, the recipe skills (Cooking, Firemaking,
-//! Fletching, Runecrafting, Crafting, Herblore, Smithing), Agility and Hunting are started; every other
-//! step is skipped with "not ported to Rust yet". Of the errands only smelting is here (farm, bank, shop are not).
+//! Fletching, Runecrafting, Crafting, Herblore, Smithing), Thieving, Agility and Hunting are started; every
+//! other step (Combat) is skipped with "not ported to Rust yet". Errands: smelting, farm and ranch, the Shop
+//! with selling and goals. Not yet: opening containers, gear and armour, quests.
 //! Levels and bank counts come from the game's save file (`melvor-save`) when it can be read.
 
 use std::collections::BTreeMap;
@@ -26,6 +27,7 @@ mod farm;
 mod fishing;
 mod makes;
 mod recipes;
+mod shop;
 mod smithing;
 mod thieving;
 
@@ -156,6 +158,9 @@ pub struct RustState {
     /// Price of the next Ranching land for sale.
     #[serde(default)]
     pub land_price: Option<i64>,
+    /// The Shop errand: last look, price votes, failed purchases, goals done, item prices.
+    #[serde(default)]
+    pub shop: shop::ShopState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +233,8 @@ pub struct Bot<S: FrameSource + InputTarget> {
     fishing: fishing::FishingRun,
     thief: thieving::ThiefRun,
     farm: farm::FarmRun,
+    /// The Shop errand's memory.
+    shop: shop::ShopRun,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -265,6 +272,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             fishing: Default::default(),
             thief: Default::default(),
             farm: Default::default(),
+            shop: Default::default(),
         }
     }
 
@@ -549,7 +557,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(false);
         }
         let ok = if grid(skill).is_some() {
-            let target = if skill == "Mining" && target.split_whitespace().next() == Some("smeltable") {
+            let target = if let Some(saving) = self.goal_target(&step, &target) {
+                saving // a Shop goal's material, or Normal Logs for the ranch
+            } else if skill == "Mining" && target.split_whitespace().next() == Some("smeltable") {
                 self.smeltable_ore()?.unwrap_or_else(|| "best Ore Vein".into())
             } else {
                 target
@@ -700,13 +710,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if skill == "Thieving" && self.tend_thief()? {
             return Ok(());
         }
-        // The errands come after the activity. Farm, bank and shop are not ported yet.
+        // The errands come after the activity: smithy, farm and ranch, shop.
         if self.smelt_errand()? {
             return Ok(());
         }
         if self.farm_errand()? {
             return Ok(());
         }
+        self.shop_errand()?;
         if skill == "Firemaking" && self.tend_fire()? {
             return Ok(());
         }
