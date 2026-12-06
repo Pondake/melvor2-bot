@@ -21,8 +21,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{info, warn};
 
+mod activities;
 mod recipes;
 
+pub use activities::{HuntSurvey, hunt_order};
 pub use recipes::{RECIPE_SKILLS, goal_level, recipe_order};
 
 /// Skills whose page shows in the status bar while it is open.
@@ -97,6 +99,13 @@ pub struct RustState {
     /// "skill|recipe" -> when it did not start (left alone for two hours).
     #[serde(default)]
     pub failed_recipes: BTreeMap<String, f64>,
+    /// The last look at every Hunting location.
+    #[serde(default)]
+    pub hunt_survey: HuntSurvey,
+    /// Hunting: animal -> when it last would not start (passed over for 3 hours). Python keeps this in
+    /// memory only; kept here so a restart does not try a hopeless animal again at once.
+    #[serde(default)]
+    pub hunt_failed: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -474,6 +483,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.start_cooking(&step)?
         } else if skill == "Firemaking" {
             self.start_firemaking()?
+        } else if skill == "Agility" {
+            self.start_agility()?
+        } else if skill == "Hunting" {
+            self.start_hunting(&step)?
         } else if RECIPE_SKILLS.contains(&skill) {
             self.start_recipe_skill(&step)?
         } else {
