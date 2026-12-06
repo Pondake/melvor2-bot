@@ -146,6 +146,9 @@ pub struct RustState {
     /// Food -> when the bank search did not find it (passed over for an hour).
     #[serde(default)]
     pub food_missing: BTreeMap<String, f64>,
+    /// Thieving target or monster -> the highest max hit seen on the HP bar.
+    #[serde(default)]
+    pub max_hits: BTreeMap<String, i64>,
     /// Bar -> when it last did not start (rests 2 h).
     #[serde(default)]
     pub smelt_failed: BTreeMap<String, f64>,

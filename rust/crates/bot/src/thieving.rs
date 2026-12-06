@@ -214,8 +214,29 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// HP under which the bot eats itself, next to the game's own auto-eat.
     pub(crate) fn backup_eat_limit(&mut self, v: &Vitals, eat_below_pct: f64) -> Result<f64> {
         let hp_max = v.hp_max.unwrap_or(0);
-        let (auto, max_hit) = self.g.hp_markers(v.hp, hp_max)?;
+        let (auto, mut max_hit) = self.g.hp_markers(v.hp, hp_max)?;
         self.sync_bar_extent();
+        // The max-hit marker is not always read: at a Crafting Stall it came back as None, the limit fell to
+        // the auto-eat line (97 of 400), and a hit of up to 109 killed the character (2026-12-06 09:42). A
+        // target's max hit does not change: keep the highest one seen for it (not one near max HP: a misread).
+        let detail = self.status.as_ref().map(|s| s.detail.clone()).unwrap_or_default();
+        let key = if detail.is_empty() { self.target_name.clone() } else { detail };
+        if !key.is_empty() {
+            match max_hit {
+                Some(m) if m > 0 => {
+                    let known = self.rs.max_hits.get(&key).copied().unwrap_or(0);
+                    if m > known && (hp_max == 0 || (m as f64) < hp_max as f64 * 0.6) {
+                        self.rs.max_hits.insert(key, m);
+                        self.save_state();
+                    }
+                }
+                _ => {
+                    if let Some(&m) = self.rs.max_hits.get(&key) {
+                        max_hit = Some(m);
+                    }
+                }
+            }
+        }
         if auto.is_none() && max_hit.is_none() {
             return Ok(hp_max as f64 * eat_below_pct / 100.0); // no markers read: the old percentage
         }
@@ -422,6 +443,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let mut spots = BTreeMap::new();
             for name in names {
                 if self.g.go_thieving_location(&name)? {
+                    // Already there: the switch returns at once and leaves the panel open over the cards.
+                    self.g.close_thieving_locations()?;
                     let mut found = self.g.thieving_targets("")?;
                     if found.is_empty() {
                         sleep(Duration::from_millis(800)); // the page can still be drawing

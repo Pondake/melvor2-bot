@@ -75,6 +75,18 @@ static NOT_NPC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(chest|hei
 static PERCENT_ANY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d\s*%").unwrap());
 static PERCENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+(?:[., ]\d+)?)\s*%").unwrap());
 static XP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\+\s*(\d+)").unwrap());
+
+/// xp per success under the portrait ("+25"). The xp icon after the number reads as "II" or "11", and
+/// glued on it made "+2511" (Bandit) and "+4711" (Blacksmith) on 2026-12-06; Python saw "Citizen 7111".
+/// No target gives more than a few hundred, so a long number ending in "11" loses those two digits.
+pub fn parse_xp(text: &str) -> Option<i64> {
+    let digits = &XP.captures(text.trim())?[1];
+    let value: i64 = digits.parse().ok()?;
+    if value > 400 && digits.len() >= 3 && digits.ends_with("11") {
+        return digits[..digits.len() - 2].parse().ok();
+    }
+    Some(value)
+}
 static SECONDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+[.,]\d+)\s*s\b").unwrap());
 static SECONDS_NO_DOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\D)(\d)(\d{2})\s*s\b").unwrap());
 
@@ -289,8 +301,7 @@ impl<S: FrameSource> Game<S> {
                     let (dx, dy) = (ln.cx() - btn.cx(), btn.cy() - ln.cy());
                     -xp_l < dx && dx < -xp_r && xp_up0 < dy && dy < xp_up1
                 })
-                .find_map(|ln| XP.captures(ln.text.trim()))
-                .and_then(|c| c[1].parse().ok());
+                .find_map(|ln| parse_xp(&ln.text));
             let seconds = lines
                 .iter()
                 .filter(|ln| {
@@ -542,6 +553,16 @@ mod tests {
         assert_eq!(parse_chance("3664"), Some(36.64));
         assert_eq!(parse_chance("100,00"), Some(100.0));
         assert_eq!(parse_chance("123456"), None);
+    }
+
+    #[test]
+    fn xp_without_the_icon() {
+        assert_eq!(parse_xp("+15"), Some(15));
+        assert_eq!(parse_xp("+2511"), Some(25));
+        assert_eq!(parse_xp("+4711"), Some(47));
+        assert_eq!(parse_xp("+43 II,"), Some(43));
+        assert_eq!(parse_xp("+311"), Some(311));
+        assert_eq!(parse_xp("Your Stats"), None);
     }
 
     #[test]
