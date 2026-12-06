@@ -3675,11 +3675,13 @@ class Bot:
                 if ready_in is not None:
                     # Come back when the first plot is done (its timer), not on the next hourly round:
                     # potatoes stood ready while the badge was ignored after a visit seconds too early.
-                    self.farm_ready_at = now + ready_in + 15
+                    # The timers read whole minutes: 15 s of margin came back a minute early, twice in a row.
+                    self.farm_ready_at = now + ready_in + 45
                     log.info("farming: next plot ready in %d min", ready_in // 60 + 1)
+                # The badge stays lit without work (Allotments keeps its dot): after any visit, ignore it until
+                # the next timer, at most 30 min. Muting only after an idle visit gave four visits in four minutes.
+                self.badge_muted_until = min(now + 30 * 60, getattr(self, "farm_ready_at", now + 1800))
                 if not done:
-                    # The badge looked lit every minute once without work: ignore it until the next timer.
-                    self.badge_muted_until = min(now + 30 * 60, getattr(self, "farm_ready_at", now + 1800))  # 10 min cost a 40 s visit every 10 min (Allotments stays dotted)
                     log.info("farming: nothing to do - the sidebar badge is ignored until the next plot is ready")
             levels = self.save_levels()
             self.note_levels(levels or self.g.skill_levels(), exact=bool(levels))
