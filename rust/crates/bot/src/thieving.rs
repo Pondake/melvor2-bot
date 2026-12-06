@@ -1,0 +1,667 @@
+//! Thieving in the rotation, ported from `Bot` in `bot/main.py`: `start_thieving`, `_thieving_fed`,
+//! `eat_up`, `food_choices`, `best_thieving_location`, `stall_turn`, `thief_xp_of`, `backup_eat_limit`,
+//! `note_auto_eat_short`, `tend_thief`, `stop_thieving` and `emergency_eat`.
+//!
+//! Thieving costs HP: it starts only with enough food equipped (equipped from the bank when short),
+//! eats up to `eat_up_to` of max HP first, and while it runs the bot eats as a backup next to the
+//! game's own auto-eat and leaves when the food is gone.
+//!
+//! Not ported yet: the herb-seed turn (the Herbalist while the Herbs tab has plots without seeds),
+//! which needs the farm's `seedless_tabs`.
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+use std::thread::sleep;
+use std::time::Duration;
+
+use anyhow::Result;
+use melvor_game::thieving::{ThiefTarget, Vitals, thief_rate};
+use melvor_game::{norm, similar};
+use melvor_store::Step;
+use melvor_window::{FrameSource, InputTarget};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tracing::{info, warn};
+
+use crate::{Bot, now};
+
+/// xp per success of the best targets (Miner +56 at Thieving 65); a read above is a misread.
+pub const THIEF_XP_MAX: i64 = 400;
+/// Every location is read again after this long, or on a Thieving level-up.
+const SURVEY_SECONDS: f64 = 3.0 * 3600.0;
+/// Version of the survey format (Python: v2 stalls, v3 known xp kept, v4 xp misreads).
+const SURVEY_V: u32 = 4;
+
+static MIN_TARGET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^min\s*(\d+)\s*%?$").unwrap());
+static STALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bstall\b").unwrap());
+
+/// One target as the survey read it: (name, success %, xp per success, seconds per attempt).
+pub type SurveyTarget = (String, Option<f64>, Option<i64>, Option<f64>);
+
+/// The last look at every Thieving location (`thief_survey` in the Python state file).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ThiefSurvey {
+    #[serde(default)]
+    pub t: f64,
+    #[serde(default)]
+    pub level: Option<u32>,
+    /// location -> its NPCs and stalls.
+    #[serde(default)]
+    pub spots: BTreeMap<String, Vec<SurveyTarget>>,
+    #[serde(default)]
+    pub v: u32,
+}
+
+/// An opponent that hits past the auto-eat line (`auto_eat_short` in the Python state file).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AutoEatShort {
+    pub t: f64,
+    pub who: String,
+    pub max_hit: i64,
+    pub auto: i64,
+}
+
+/// What a Thieving turn keeps in memory.
+#[derive(Debug, Default)]
+pub struct ThiefRun {
+    /// (location, name) of the survey's best target.
+    pub best: Option<(String, String)>,
+    pub hp_unread: u32,
+    pub last_hp_frac: Option<f64>,
+    pub dud_eats: u32,
+    pub food_zero: u32,
+    pub last_emergency: f64,
+    pub last_markers: Option<(Option<i64>, Option<i64>)>,
+    pub saved_vitals: Option<(Option<i64>, Option<i64>)>,
+    pub food_read_at: f64,
+    pub eats: u64,
+    pub vitals: Option<Vitals>,
+}
+
+/// The best target per location and over all, at `min_success`: ((rate, location, name), other
+/// locations best first).
+pub fn rank_survey(survey: &ThiefSurvey, min_success: f64, stun: f64) -> (Option<(f64, String, String)>, Vec<String>) {
+    let mut best: Option<(f64, String, String)> = None;
+    let mut by_loc: Vec<(String, f64)> = Vec::new();
+    for (loc, npcs) in &survey.spots {
+        for (n, s, x, secs) in npcs {
+            let Some(s) = s.filter(|s| *s >= min_success) else { continue };
+            let rate = thief_rate(s, *x, *secs, stun);
+            if best.as_ref().is_none_or(|b| rate > b.0) {
+                best = Some((rate, loc.clone(), n.clone()));
+            }
+            match by_loc.iter_mut().find(|(l, _)| l == loc) {
+                Some(e) => e.1 = e.1.max(rate),
+                None => by_loc.push((loc.clone(), rate)),
+            }
+        }
+    }
+    by_loc.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let others = by_loc.into_iter().map(|(l, _)| l).filter(|l| best.as_ref().is_none_or(|b| *l != b.1)).collect();
+    (best, others)
+}
+
+impl<S: FrameSource + InputTarget> Bot<S> {
+    fn thieving_cfg(&self) -> Value {
+        self.cfg.rest.get("thieving").cloned().unwrap_or(Value::Object(Default::default()))
+    }
+
+    fn thieving_num(&self, key: &str, default: f64) -> f64 {
+        self.thieving_cfg().get(key).and_then(Value::as_f64).unwrap_or(default)
+    }
+
+    /// Keep the measured HP bar ends in the state file.
+    pub(crate) fn sync_bar_extent(&mut self) {
+        let now: BTreeMap<_, _> = self.g.bar_extent.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        if now != self.rs.bar_extent {
+            self.rs.bar_extent = now;
+            self.save_state();
+        }
+    }
+
+    /// Foods to equip, best healing first: at least `need` cooked, and not missing from the bank in the
+    /// last hour. The Cooking page counts food in the slots too, and a food that ran out once stayed in
+    /// the list: Salmon and Pike were tried while Sardine (334) and Beef (629) waited.
+    pub(crate) fn food_choices(&mut self, need: i64) -> Result<Vec<(i64, String)>> {
+        if self.rs.food.is_empty() || now() - self.thief.food_read_at > 600.0 {
+            self.read_food()?;
+            self.thief.food_read_at = now();
+        }
+        let t = now();
+        let mut out: Vec<(i64, String)> = self
+            .rs
+            .food
+            .iter()
+            .filter(|(name, (stock, _))| {
+                stock.unwrap_or(0) >= need && t - self.rs.food_missing.get(*name).copied().unwrap_or(0.0) > 3600.0
+            })
+            .map(|(name, (_, heals))| (heals.unwrap_or(0), name.clone()))
+            .collect();
+        out.sort_by(|a, b| b.cmp(a));
+        Ok(out)
+    }
+
+    fn note_food_missing(&mut self) {
+        if let Some(name) = self.g.bank_missing().map(String::from) {
+            self.rs.food_missing.insert(name, now());
+        }
+    }
+
+    /// Eat before starting: after a fight that ended at 6 of 320 HP the first hit could end the next one.
+    /// Eats up to `eat_up_to` of max HP (the game's auto-eat does the rest).
+    fn eat_up(&mut self, mut v: Vitals, what: &str) -> Result<Vitals> {
+        let up_to = self.num("eat_up_to", 0.6);
+        let Some(limit) = v.hp_max.map(|m| m as f64 * up_to) else { return Ok(v) };
+        let (mut eaten, mut duds) = (0, 0);
+        while v.hp.is_some_and(|hp| (hp as f64) < limit) && v.food_count.unwrap_or(0) > 0 && eaten < 10 {
+            let before = v.hp.unwrap_or(0);
+            if !self.g.eat(true)? || self.g.dry_run {
+                break;
+            }
+            eaten += 1;
+            self.thief.eats += 1;
+            sleep(Duration::from_millis(500));
+            v = self.g.read_vitals()?;
+            duds = if v.hp.is_some_and(|hp| hp <= before) { duds + 1 } else { 0 };
+            if duds >= 3 {
+                // Eating that does not heal means no food is left, whatever the header count says: on
+                // 2026-12-05 the bot ate ten times at 169/400, started a stall, and the character died.
+                warn!("{what}: ate {duds} times without healing (HP {:?}) - no food left", v.hp);
+                v.food_count = Some(0);
+                break;
+            }
+        }
+        if eaten > 0 {
+            info!("{what}: ate {eaten} before starting, HP {:?}/{:?}", v.hp, v.hp_max);
+        }
+        self.thief.vitals = Some(v);
+        Ok(v)
+    }
+
+    /// The opponent hits harder than the auto-eat line: one hit can go past it. From then on the Auto Eat
+    /// upgrades in the Shop get priority (for a week after the last such fight).
+    fn note_auto_eat_short(&mut self, max_hit: i64, auto: i64) {
+        let t = now();
+        let who = if self.target_name.is_empty() { self.current().skill.clone() } else { self.target_name.clone() };
+        let first = self.rs.auto_eat_short.as_ref().is_none_or(|a| t - a.t > 7.0 * 86400.0);
+        if first || self.rs.auto_eat_short.as_ref().is_some_and(|a| a.who != who) {
+            let text = format!(
+                "{who} hits up to {max_hit}, auto-eat only starts at {auto} HP: Auto Eat upgrades get priority in the Shop"
+            );
+            self.event("warn", &text);
+        }
+        self.rs.auto_eat_short = Some(AutoEatShort { t, who, max_hit, auto });
+        self.save_state();
+    }
+
+    /// HP under which the bot eats itself, next to the game's own auto-eat.
+    pub(crate) fn backup_eat_limit(&mut self, v: &Vitals, eat_below_pct: f64) -> Result<f64> {
+        let hp_max = v.hp_max.unwrap_or(0);
+        let (auto, max_hit) = self.g.hp_markers(v.hp, hp_max)?;
+        self.sync_bar_extent();
+        if auto.is_none() && max_hit.is_none() {
+            return Ok(hp_max as f64 * eat_below_pct / 100.0); // no markers read: the old percentage
+        }
+        let mut limit = (auto.unwrap_or(0) as f64).max((max_hit.unwrap_or(0) as f64 * 1.1).round());
+        if let (Some(a), Some(m)) = (auto, max_hit)
+            && a > 0
+            && m >= a
+        {
+            self.note_auto_eat_short(m, a);
+            // The game's auto-eat cannot catch a hit that goes from above its line to 0, and HP also drops
+            // between two looks: a Crafting Stall (max hit 109, auto-eat 98) left HP at 101-117 of 400 six
+            // times in ten minutes. Keep a hit and a half in hand.
+            limit = limit.max((m as f64 * 1.6).round());
+        }
+        if self.thief.last_markers != Some((auto, max_hit)) {
+            self.thief.last_markers = Some((auto, max_hit));
+            info!("HP bar: auto-eat at {auto:?}, max hit {max_hit:?} -> the bot eats below {limit}");
+        }
+        Ok(limit)
+    }
+
+    /// Thieving costs HP: only with enough food equipped; equip the best cooked food if needed.
+    pub(crate) fn start_thieving(&mut self, step: &Step) -> Result<bool> {
+        let need = self.thieving_num("min_food", 20.0) as i64;
+        if !self.g.open_skill("Thieving")? {
+            return Ok(false);
+        }
+        let mut v = self.g.read_vitals()?;
+        for _ in 0..2 {
+            // A low count is read again before a trip to the bank.
+            if v.food_count.unwrap_or(0) >= need {
+                break;
+            }
+            sleep(Duration::from_millis(600));
+            let again = self.g.read_vitals()?;
+            if again.food_count.unwrap_or(0) > v.food_count.unwrap_or(0) {
+                v = again;
+            }
+        }
+        self.thief.vitals = Some(v);
+        self.thieving_fed(step, v, need, true)
+    }
+
+    /// Equip food when short, eat up, then pick and start the target (the rest of `start_thieving`).
+    fn thieving_fed(&mut self, step: &Step, mut v: Vitals, need: i64, retry: bool) -> Result<bool> {
+        if v.food_count.unwrap_or(0) < need {
+            // The Cooking page counts food in the slots too: all Trout sat in the Combat slot and the bank
+            // had none ("Trout not found"). Try the next food then.
+            let choices = self.food_choices(need)?;
+            for (heals, name) in choices.into_iter().take(6) {
+                info!("thieving: {} food equipped, need {need} -> equip {name} (+{heals} HP)", v.food_count.unwrap_or(0));
+                self.g.equip_food(&name, "Thieving")?;
+                self.note_food_missing();
+                if !self.g.open_skill("Thieving")? {
+                    return Ok(false);
+                }
+                v = self.g.read_vitals()?;
+                if v.food_count.unwrap_or(0) >= need || self.g.bank.food_already_equipped {
+                    break;
+                }
+            }
+        }
+        if v.food_count.unwrap_or(0) < need && self.g.bank.food_already_equipped {
+            info!("thieving: the header reads {:?} food but the bank says it is equipped - going on", v.food_count);
+            v.food_count = Some(need);
+        }
+        if v.food_count.unwrap_or(0) < need {
+            self.skip_reason = format!("Thieving needs {need} food, {} equipped", v.food_count.unwrap_or(0));
+            return Ok(false);
+        }
+        v = self.eat_up(v, "thieving")?;
+        if v.food_count == Some(0) {
+            self.stop_thieving();
+            if retry {
+                // The header showed food that is not there (an empty slot read as "80"), so the count never
+                // asked for new food and Thieving was skipped every round with 700 Glowfin in the bank.
+                info!("thieving: the header count was wrong - equipping food");
+                return self.thieving_fed(step, v, need, false);
+            }
+            self.skip_reason = "no food left (eating did not heal)".into();
+            return Ok(false);
+        }
+        if let (Some(hp), Some(hp_max)) = (v.hp, v.hp_max)
+            && hp >= hp_max
+        {
+            self.g.hp_markers(v.hp, hp_max)?; // full HP: measure the bar for the auto-eat markers
+            self.sync_bar_extent();
+        }
+        // The row's target: "auto" (most xp at the minimum chance), "safest" (highest chance), "min 70%" (own
+        // minimum) or an NPC by name ("Herbalist").
+        let want = step.target.clone().unwrap_or_default().trim().to_string();
+        let own_min = MIN_TARGET.captures(&want).and_then(|c| c[1].parse::<f64>().ok());
+        let min_success = own_min.unwrap_or_else(|| self.thieving_num("min_success", 50.0));
+        let lower = want.to_lowercase();
+        if lower == "safest" || (!want.is_empty() && own_min.is_none() && lower != "auto" && lower != "best") {
+            self.best_thieving_location(min_success)?; // keeps the survey fresh
+            let spots = &self.rs.thief_survey.spots;
+            let (loc, npc, floor) = if lower == "safest" {
+                let pick = spots
+                    .iter()
+                    .flat_map(|(loc, npcs)| {
+                        npcs.iter().filter_map(move |(n, s, x, _)| s.map(|s| (s, x.unwrap_or(0), loc.clone(), n.clone())))
+                    })
+                    .max_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
+                match pick {
+                    Some((_, _, loc, n)) => (Some(loc), n, 0.0),
+                    None => (None, String::new(), 0.0),
+                }
+            } else {
+                let loc = spots.iter().find(|(_, npcs)| npcs.iter().any(|(n, ..)| similar(n, &want) >= 0.85)).map(|(l, _)| l.clone());
+                (loc, want.clone(), self.thieving_num("npc_min_success", 30.0))
+            };
+            let name = match loc {
+                Some(loc) if self.g.go_thieving_location(&loc)? => self.g.start_thieving_npc(&npc, floor)?,
+                _ => None,
+            };
+            self.target_name = name.clone().unwrap_or_default();
+            if name.is_none() {
+                self.skip_reason = format!("Thieving: {want} not found (or under {floor}%)");
+            }
+            return Ok(name.is_some());
+        }
+        // TODO(farming): the herb-seed turn (Herbalist in Farmers Market while the Herbs tab has plots
+        // without seeds) needs `seedless_tabs` from the farm port.
+        let others = self.best_thieving_location(min_success)?;
+        if let Some((loc, stall)) = self.stall_turn() {
+            if self.g.go_thieving_location(&loc)? {
+                let floor = self.thieving_num("stall_min_success", 40.0);
+                if let Some(name) = self.g.start_thieving_npc(&stall, floor)? {
+                    self.target_name = name;
+                    return Ok(true);
+                }
+            }
+            self.rs.thief_phase = Some(("npc".into(), now(), String::new())); // the stall would not start
+            self.save_state();
+        }
+        // The survey's pick by name: a fresh read of the page can miss the "+xp" under the portraits (at a
+        // narrow window the sidebar covers them), and the plain start then fell back to the last card.
+        let stun = self.thieving_num("stun_seconds", 3.0);
+        let mut name = match self.thief.best.clone() {
+            Some((_, npc)) => self.g.start_thieving_npc(&npc, min_success)?,
+            None => None,
+        };
+        if name.is_none() {
+            name = self.g.start_thieving(min_success, stun)?;
+        }
+        for loc in others.iter().take(2) {
+            // The best location read nothing safe this time: try the next ones instead of skipping
+            // Thieving with food in the bank.
+            if name.is_some() {
+                break;
+            }
+            info!("thieving: nothing safe read here - trying {loc}");
+            if self.g.go_thieving_location(loc)? {
+                name = self.g.start_thieving(min_success, stun)?;
+            }
+        }
+        self.target_name = name.clone().unwrap_or_default();
+        if name.is_none() {
+            // Not a failure that three tries can fix: move on in the rotation at once.
+            self.skip_reason = format!("no Thieving target with a success chance of {min_success:.0}% or more");
+        }
+        Ok(name.is_some())
+    }
+
+    /// xp and seconds of a target: as read, else as read before. They are fixed per NPC, but at a narrow
+    /// game window the sidebar covers the "+xp" under the portraits: a survey then gave every NPC "+?",
+    /// rate 0, and a stall won (Market Seed Stall 2.65 xp/s over Craftsman 4.10).
+    fn thief_xp_of(&mut self, t: &ThiefTarget) -> (Option<i64>, Option<f64>) {
+        let known = self
+            .rs
+            .thief_xp
+            .get(&t.name)
+            .or_else(|| self.rs.thief_xp.iter().find(|(n, _)| similar(n, &t.name) >= 0.9).map(|(_, v)| v))
+            .copied();
+        let mut read = t.xp.filter(|&x| x != 0);
+        // A misread "+xp" once gave Citizen 7111 and Bandit 2311 (real: single and low double digits), and
+        // the bot thieved from Citizen for half an hour at "2495 xp/s". No target gives over THIEF_XP_MAX,
+        // and a read more than three times the known value is a misread too.
+        if let Some(r) = read {
+            let known_xp = known.and_then(|k| k.0).filter(|&k| k != 0);
+            if r > THIEF_XP_MAX || known_xp.is_some_and(|k| r > 3 * k) {
+                info!("thieving: {} +{r} xp read - ignored (known {known_xp:?})", t.name);
+                read = None;
+            }
+        }
+        let xp = read.or_else(|| known.and_then(|k| k.0).filter(|&k| k <= THIEF_XP_MAX));
+        let secs = t.seconds.or_else(|| known.and_then(|k| k.1));
+        if read.is_some() {
+            self.rs.thief_xp.insert(t.name.clone(), (xp, secs));
+        }
+        (xp, secs)
+    }
+
+    /// Go to the location whose best safe target gives the most xp per second. Every location is looked
+    /// at again every few hours and after a Thieving level-up; in between the last survey decides.
+    /// Returns the other locations with a safe target, best first (fallbacks).
+    fn best_thieving_location(&mut self, min_success: f64) -> Result<Vec<String>> {
+        let level = self.levels.get("Thieving").copied();
+        let survey = &self.rs.thief_survey;
+        if survey.spots.is_empty() || now() - survey.t > SURVEY_SECONDS || survey.level != level || survey.v != SURVEY_V {
+            let names: Vec<String> = self.g.thieving_locations()?.into_iter().map(|(n, _)| n).collect();
+            let old = self.rs.thief_survey.spots.clone();
+            let mut spots = BTreeMap::new();
+            for name in names {
+                if self.g.go_thieving_location(&name)? {
+                    let mut found = self.g.thieving_targets("")?;
+                    if found.is_empty() {
+                        sleep(Duration::from_millis(800)); // the page can still be drawing
+                        found = self.g.thieving_targets("")?;
+                    }
+                    let mut read = Vec::new();
+                    for t in &found {
+                        let (xp, secs) = self.thief_xp_of(t);
+                        read.push((t.name.clone(), t.success, xp, secs));
+                    }
+                    if read.is_empty() {
+                        read = old.get(&name).cloned().unwrap_or_default();
+                    }
+                    spots.insert(name, read);
+                } else if let Some(before) = old.get(&name).filter(|v| !v.is_empty()) {
+                    spots.insert(name, before.clone()); // the switch was not confirmed: keep the last reading
+                }
+            }
+            if !spots.is_empty() {
+                let text = spots
+                    .iter()
+                    .map(|(loc, npcs)| {
+                        let list = npcs
+                            .iter()
+                            .map(|(n, s, x, _)| {
+                                format!("{n} {:.0}% +{}", s.unwrap_or(0.0), x.map_or("?".into(), |x| x.to_string()))
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("{loc}: {list}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                info!("thieving: {text}");
+                self.rs.thief_survey = ThiefSurvey { t: now(), level, spots, v: SURVEY_V };
+                self.save_state();
+            }
+        }
+        let stun = self.thieving_num("stun_seconds", 3.0);
+        let (best, others) = rank_survey(&self.rs.thief_survey, min_success, stun);
+        self.thief.best = None;
+        if let Some((rate, loc, npc)) = best {
+            info!("thieving: best target {npc} in {loc} ({rate:.2} xp/s)");
+            if self.g.go_thieving_location(&loc)? {
+                self.thief.best = Some((loc, npc));
+            }
+        }
+        Ok(others)
+    }
+
+    /// The stall to steal from now, or None for the best NPC. Stalls give less xp per second but have loot
+    /// of their own, so they get `thieving.stall_share` (0.3) of the Thieving time: turns of `stall_minutes`
+    /// (15), the stall visited longest ago first, any stall with at least `stall_min_success` (40%).
+    fn stall_turn(&mut self) -> Option<(String, String)> {
+        let share = self.thieving_num("stall_share", 0.3);
+        let floor = self.thieving_num("stall_min_success", 40.0);
+        let stalls: Vec<(String, String)> = self
+            .rs
+            .thief_survey
+            .spots
+            .iter()
+            .flat_map(|(loc, npcs)| {
+                npcs.iter()
+                    .filter(|(n, ch, ..)| STALL.is_match(n) && ch.is_some_and(|c| c >= floor))
+                    .map(move |(n, ..)| (loc.clone(), n.clone()))
+            })
+            .collect();
+        if share <= 0.0 || stalls.is_empty() {
+            return None;
+        }
+        let t = now();
+        let stall_len = self.thieving_num("stall_minutes", 15.0) * 60.0;
+        let npc_len = stall_len * (1.0 - share.min(0.95)) / share;
+        let (mode, since, name) = self.rs.thief_phase.clone().unwrap_or(("npc".into(), t, String::new()));
+        if mode == "stall" {
+            if t - since < stall_len {
+                return stalls.into_iter().find(|p| p.1 == name);
+            }
+            self.rs.thief_phase = Some(("npc".into(), t, String::new()));
+            self.save_state();
+            return None;
+        }
+        if self.rs.thief_phase.is_none() {
+            self.rs.thief_phase = Some(("npc".into(), t, String::new()));
+        }
+        if t - since < npc_len {
+            return None;
+        }
+        let pick = stalls
+            .into_iter()
+            .min_by(|a, b| {
+                let ra = self.rs.stall_runs.get(&a.1).copied().unwrap_or(0.0);
+                let rb = self.rs.stall_runs.get(&b.1).copied().unwrap_or(0.0);
+                ra.total_cmp(&rb)
+            })
+            .unwrap();
+        self.rs.stall_runs.insert(pick.1.clone(), t);
+        self.rs.thief_phase = Some(("stall".into(), t, pick.1.clone()));
+        self.save_state();
+        let text = format!("Thieving: {} in {} for its loot ({:.0} min)", pick.1, pick.0, stall_len / 60.0);
+        self.event("activity", &text);
+        Some(pick)
+    }
+
+    /// While thieving: eat when HP is low, leave when the food is gone. True = left Thieving.
+    pub(crate) fn tend_thief(&mut self) -> Result<bool> {
+        let eat_below = self.thieving_num("eat_below", 60.0);
+        if !self.g.open_skill("Thieving")? {
+            return Ok(false);
+        }
+        let mut v = self.g.read_vitals()?;
+        for _ in 0..2 {
+            // One unreadable look is common; read again before giving up.
+            if v.hp.is_some() && v.hp_max.is_some_and(|m| m > 0) {
+                break;
+            }
+            sleep(Duration::from_millis(500));
+            v = self.g.read_vitals()?;
+        }
+        self.thief.vitals = Some(v);
+        let (Some(mut hp), Some(hp_max)) = (v.hp, v.hp_max.filter(|m| *m > 0)) else {
+            self.thief.hp_unread += 1;
+            let low_before = self.thief.last_hp_frac.is_some_and(|f| f < eat_below / 100.0);
+            if self.thief.hp_unread >= 3 || low_before {
+                // HP 22/180 once stayed unread for minutes while Thieving went on: eat blind rather than
+                // let the character die. Food is cheap.
+                warn!("thieving: HP unreadable {} times -> eat to be safe", self.thief.hp_unread);
+                self.g.eat(true)?;
+            }
+            return Ok(false);
+        };
+        self.thief.hp_unread = 0;
+        self.thief.last_hp_frac = Some(hp as f64 / hp_max as f64);
+        let limit = self.backup_eat_limit(&v, eat_below)?;
+        let mut eaten = 0;
+        while (hp as f64) < limit && v.food_count.unwrap_or(0) > 0 && eaten < 2 {
+            info!("thieving: HP {hp}/{hp_max} -> eat");
+            let before = hp;
+            if !self.g.eat(true)? || self.g.dry_run {
+                break;
+            }
+            eaten += 1;
+            self.thief.eats += 1;
+            v = self.g.read_vitals()?;
+            self.thief.vitals = Some(v);
+            match v.hp {
+                Some(now_hp) => {
+                    self.thief.dud_eats = if now_hp <= before { self.thief.dud_eats + 1 } else { 0 };
+                    hp = now_hp;
+                }
+                None => break,
+            }
+        }
+        if self.thief.dud_eats >= 4 {
+            // Eating does not heal: the food is gone even if the header still shows a count. HP went 169,
+            // 67, 56, 20 and the character died while the bot kept clicking Eat (2026-12-05).
+            self.thief.dud_eats = 0;
+            warn!("thieving: eating does not heal (HP {:?}/{hp_max}) - no food left, stopping Thieving", v.hp);
+            let text = format!("Thieving stopped at {}/{hp_max} HP: eating did not heal, the food is gone", hp);
+            self.event("warn", &text);
+            self.stop_thieving();
+            self.thief.food_zero = 0;
+            if self.cfg.rotation.len() > 1 {
+                self.next_activity("out of food")?;
+            }
+            return Ok(true);
+        }
+        if self.thief.saved_vitals != Some((v.hp, v.food_count)) {
+            self.thief.saved_vitals = Some((v.hp, v.food_count));
+        }
+        self.thief.food_zero = if v.food_count == Some(0) { self.thief.food_zero + 1 } else { 0 };
+        if self.thief.food_zero >= 3 && self.cfg.rotation.len() > 1 {
+            self.thief.food_zero = 0;
+            self.next_activity("out of food")?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Press Stop on the running Thieving target: leaving the page keeps it running in the game.
+    pub(crate) fn stop_thieving(&mut self) {
+        let result = (|| -> Result<()> {
+            let running = self.g.thieving_targets("")?.into_iter().find(|t| t.active && norm(&t.button.text) == "stop");
+            if let Some(t) = running {
+                self.g.click(&t.button, &format!("stop Thieving ({})", t.name), 0.0, true)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            // Stopping is a safety step; the next activity replaces it anyway.
+            warn!("thieving: could not press Stop: {e:#}");
+        }
+    }
+
+    /// While the user plays: eat during Thieving when HP is low, without leaving their page. Only when the
+    /// Thieving page is already open (the header with HP and Eat is there).
+    pub(crate) fn emergency_eat(&mut self) {
+        let thieving = self.status.as_ref().is_some_and(|st| st.skill.as_deref() == Some("Thieving"));
+        if !thieving || self.current().skill != "Thieving" || now() - self.thief.last_emergency < 3.0 {
+            return;
+        }
+        self.thief.last_emergency = now();
+        let eat_below = self.thieving_num("eat_below", 60.0);
+        let Ok(Some(v)) = self.g.read_vitals_here() else { return };
+        if let (Some(hp), Some(hp_max)) = (v.hp, v.hp_max.filter(|m| *m > 0))
+            && (hp as f64) < hp_max as f64 * eat_below / 100.0
+        {
+            info!("thieving: HP {hp}/{hp_max} while you play -> eat");
+            if let Err(e) = self.g.eat(false) {
+                warn!("thieving: emergency eat failed: {e:#}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn survey() -> ThiefSurvey {
+        let mut spots = BTreeMap::new();
+        spots.insert(
+            "Lowtown".to_string(),
+            vec![("Thug".to_string(), Some(100.0), Some(9), Some(3.0)), ("Bandit".to_string(), Some(40.0), Some(30), Some(3.0))],
+        );
+        spots.insert(
+            "Farmers Market".to_string(),
+            vec![
+                ("Craftsman".to_string(), Some(80.0), Some(20), Some(3.0)),
+                ("Cooking Stall".to_string(), Some(100.0), Some(10), Some(6.0)),
+            ],
+        );
+        ThiefSurvey { t: 0.0, level: Some(40), spots, v: SURVEY_V }
+    }
+
+    #[test]
+    fn best_target_by_rate_with_stun() {
+        let (best, others) = rank_survey(&survey(), 50.0, 3.0);
+        let (rate, loc, npc) = best.unwrap();
+        assert_eq!((loc.as_str(), npc.as_str()), ("Farmers Market", "Craftsman"));
+        assert!((rate - 16.0 / 3.6).abs() < 1e-9);
+        assert_eq!(others, vec!["Lowtown".to_string()]);
+    }
+
+    #[test]
+    fn floor_keeps_risky_targets_out() {
+        let (best, _) = rank_survey(&survey(), 90.0, 3.0);
+        assert_eq!(best.unwrap().2, "Thug");
+    }
+
+    #[test]
+    fn python_survey_loads() {
+        let s: ThiefSurvey = serde_json::from_str(
+            r#"{"t": 1.5, "level": 47, "spots": {"Lowtown": [["Thug", 100.0, 9, 3.0], ["Bandit", null, null, null]]}, "v": 4}"#,
+        )
+        .unwrap();
+        assert_eq!(s.spots["Lowtown"][1], ("Bandit".to_string(), None, None, None));
+    }
+}

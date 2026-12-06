@@ -15,6 +15,7 @@ pub mod recipe;
 pub mod small;
 pub mod smithing;
 pub mod text;
+pub mod thieving;
 
 use std::sync::LazyLock;
 use std::time::Instant;
@@ -29,6 +30,7 @@ pub use bank::{BANK_PANEL_X, BankMemory, GearPanel, ItemInfo};
 pub use nav::UserActive;
 pub use recipe::{Recipe, RecipeMemory};
 pub use smithing::RecipeIo;
+pub use thieving::{ThiefTarget, Vitals, thief_rate};
 pub use text::{SKILLS, find, find_all, find_vs, is_button, norm, same_item, similar, split_merged_skill};
 
 /// Sidebar skill rows are this many px apart at UI scale 1.0; their pitch gives the real UI scale.
@@ -144,6 +146,8 @@ pub struct Game<S: FrameSource> {
     pub recipes: RecipeMemory,
     /// What the bank pages learned (search box, the last item not found).
     pub bank: BankMemory,
+    /// Where the own HP bar runs per page ("combat", "thieving"), measured at full HP.
+    pub bar_extent: thieving::BarExtents,
 }
 
 impl<S: FrameSource> Game<S> {
@@ -165,6 +169,7 @@ impl<S: FrameSource> Game<S> {
             last_cards: Default::default(),
             recipes: RecipeMemory::default(),
             bank: BankMemory::default(),
+            bar_extent: Default::default(),
         })
     }
 

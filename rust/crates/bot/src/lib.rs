@@ -26,11 +26,13 @@ mod fishing;
 mod makes;
 mod recipes;
 mod smithing;
+mod thieving;
 
 pub use activities::{HuntSurvey, hunt_order};
 pub use makes::{INDEX_SKILLS, RecipeIndex};
 pub use recipes::{RECIPE_SKILLS, goal_level, recipe_order};
 pub use smithing::{BAR_ORDER, better_bars, ore_for_bar};
+pub use thieving::{ThiefSurvey, rank_survey};
 
 /// Skills whose page shows in the status bar while it is open.
 pub const PAGE_SKILLS: &[&str] = &["Farming"];
@@ -119,6 +121,27 @@ pub struct RustState {
     pub fish_table: melvor_game::fishing::FishTable,
     #[serde(default)]
     pub fish_read_at: f64,
+    /// The last look at every Thieving location.
+    #[serde(default)]
+    pub thief_survey: thieving::ThiefSurvey,
+    /// Thieving target -> (xp per success, seconds per attempt), as last read (fixed per target).
+    #[serde(default)]
+    pub thief_xp: BTreeMap<String, (Option<i64>, Option<f64>)>,
+    /// ("npc" or "stall", since, stall name): the stall share's clock, in wall time.
+    #[serde(default)]
+    pub thief_phase: Option<(String, f64, String)>,
+    /// Stall -> when it was last stolen from.
+    #[serde(default)]
+    pub stall_runs: BTreeMap<String, f64>,
+    /// Own HP bar ends per page (combat, thieving): (left, right, frame width, row y).
+    #[serde(default)]
+    pub bar_extent: BTreeMap<String, (i32, i32, u32, i32)>,
+    /// The last opponent that hit past the auto-eat line.
+    #[serde(default)]
+    pub auto_eat_short: Option<thieving::AutoEatShort>,
+    /// Food -> when the bank search did not find it (passed over for an hour).
+    #[serde(default)]
+    pub food_missing: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,11 +212,13 @@ pub struct Bot<S: FrameSource + InputTarget> {
     /// The smelting errand's memory.
     smithy: smithing::Smithy,
     fishing: fishing::FishingRun,
+    thief: thieving::ThiefRun,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
-    pub fn new(g: Game<S>, cfg: Config, ctl: Arc<Controls>, state_path: Option<PathBuf>) -> Self {
-        let rs = state_path.as_ref().and_then(|p| melvor_store::load(p).ok()).unwrap_or_default();
+    pub fn new(mut g: Game<S>, cfg: Config, ctl: Arc<Controls>, state_path: Option<PathBuf>) -> Self {
+        let rs: RustState = state_path.as_ref().and_then(|p| melvor_store::load(p).ok()).unwrap_or_default();
+        g.bar_extent.extend(rs.bar_extent.iter().map(|(k, v)| (k.clone(), *v)));
         Self {
             g,
             cfg,
@@ -222,6 +247,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             fire_look: 0.0,
             smithy: smithing::Smithy::default(),
             fishing: Default::default(),
+            thief: Default::default(),
         }
     }
 
@@ -528,6 +554,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.start_cooking(&step)?
         } else if skill == "Firemaking" {
             self.start_firemaking()?
+        } else if skill == "Thieving" {
+            self.start_thieving(&step)?
         } else if skill == "Agility" {
             self.start_agility()?
         } else if skill == "Hunting" {
@@ -652,6 +680,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.verify = false;
             return self.try_start();
         }
+        if skill == "Thieving" && self.tend_thief()? {
+            return Ok(());
+        }
         // The errands come after the activity. Farm, bank and shop are not ported yet.
         if self.smelt_errand()? {
             return Ok(());
@@ -723,6 +754,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                         info!("you are using the game - standing back");
                     }
                     self.state = RunState::Yielding;
+                    self.emergency_eat();
                     0.3
                 }
                 Err(e) => match e.downcast_ref::<WindowError>() {
