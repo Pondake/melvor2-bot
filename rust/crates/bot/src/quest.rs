@@ -1,6 +1,7 @@
 //! Following the quest in progress (`check_quest` in `bot/main.py`): note its step in the journal,
 //! press Give once enough items are there, and otherwise make the item (and what goes into it) on the
-//! recipe pages. Quest fights ("Slay 0 / 3 ... using Ranged Combat Style") wait for the Combat port.
+//! recipe pages. A quest fight ("Slay 0 / 3 Archery Target using Ranged Combat Style") switches to
+//! that loadout, fights in the popup's Quests tab for `quests.fight_minutes` and puts the loadout back.
 
 use std::sync::LazyLock;
 
@@ -8,7 +9,8 @@ use anyhow::Result;
 use melvor_window::{FrameSource, InputTarget};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use tracing::info;
+use melvor_game::similar;
+use tracing::{info, warn};
 
 use crate::{Bot, now};
 
@@ -78,9 +80,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         self.rs.quest = Some(QuestMemory { quest: q.quest.clone(), step: q.step.clone(), item: q.item.clone(), have: q.have, need: q.need });
         self.save_state();
-        if FIGHT.is_match(&q.text) {
-            info!("quests: {} wants a fight ({}): not ported to Rust yet", q.quest, q.text);
-            return Ok(());
+        if let Some(m) = FIGHT.captures(&q.text) {
+            let (monster, style) = (m[3].trim().to_string(), capitalize(&m[4]));
+            return self.quest_fight(&q.quest, &monster, &style);
         }
         let (Some(have), Some(need)) = (q.have, q.need) else { return Ok(()) }; // a step without items: the user's part
         if q.enough.unwrap_or(have >= need) {
@@ -99,6 +101,61 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         info!("quests: {} {item} for {}", if made { "made" } else { "could not make" }, q.quest);
         Ok(())
     }
+
+    /// A step like "Slay 0 / 3 Archery Target using Ranged Combat Style": switch to that loadout, fight the
+    /// monster in the popup's Quests tab (an area per quest), tend the fight for `quests.fight_minutes` (4),
+    /// run, and put the loadout back. The quest is read again on the next round.
+    pub(crate) fn quest_fight(&mut self, quest: &str, monster: &str, style: &str) -> Result<()> {
+        if !self.g.open_combat()? {
+            return Ok(());
+        }
+        let before = self.g.loadout()?;
+        if !self.g.set_loadout(style)? {
+            self.event("warn", &format!("Quest {quest}: no {style} loadout to fight {monster} with"));
+            return Ok(());
+        }
+        if similar(style, "Ranged") >= 0.9 {
+            self.ensure_ammo(true)?;
+            self.g.open_combat()?;
+        }
+        let fought = self.quest_fight_run(quest, monster, style);
+        // The loadout goes back also when the fight failed half way.
+        if let Some(before) = before.filter(|b| similar(b, style) < 0.9)
+            && self.g.open_combat()?
+            && !self.g.set_loadout(&before)?
+        {
+            warn!("quests: could not put the {before} loadout back");
+        }
+        self.quest_at = 0.0; // look at the quest again on the next round
+        fought
+    }
+
+    fn quest_fight_run(&mut self, quest: &str, monster: &str, style: &str) -> Result<()> {
+        if !self.g.start_fight(quest, monster, "Quests")? {
+            info!("quests: {monster} not found under Quests");
+            return Ok(());
+        }
+        self.event("game", &format!("Quest {quest}: fighting {monster} with the {style} loadout"));
+        // No food budget of an earlier fight: quest monsters are weak, and the backup eating covers them.
+        self.combat.fight = None;
+        let end = now() + self.sub_num("quests", "fight_minutes", 4.0) * 60.0;
+        while now() < end {
+            if self.ctl.wait(1.0) {
+                break;
+            }
+            if self.tend_fight()? {
+                return Ok(()); // the fight was left already
+            }
+        }
+        self.run_from_fight()
+    }
+}
+
+/// "RANGED" or "ranged" -> "Ranged", as the loadout is named.
+fn capitalize(word: &str) -> String {
+    let low = word.to_lowercase();
+    let mut chars = low.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -110,5 +167,6 @@ mod tests {
         let m = FIGHT.captures("Slay 0 / 3 Archery Target using Ranged Combat Style").unwrap();
         assert_eq!((&m[3], &m[4]), ("Archery Target", "Ranged"));
         assert!(!FIGHT.is_match("Gather 24 Stone Arrows"));
+        assert_eq!(capitalize("RANGED"), "Ranged");
     }
 }

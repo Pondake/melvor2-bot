@@ -12,7 +12,7 @@
 //! ported: the guard is never bypassed here. While the user plays, `emergency_eat_fight` only eats, unguarded,
 //! when the Combat page is already open, as Thieving's emergency eat does.
 //!
-//! Not ported: quest fights (`quest_fight`).
+//! Quest fights (`quest_fight`) live in `quest.rs` and use `tend_fight` from here.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
