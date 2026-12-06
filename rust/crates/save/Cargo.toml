@@ -1,0 +1,10 @@
+[package]
+name = "melvor-save"
+description = "Read the game's own save file (state without OCR). Read-only; see rust/SAVE_FORMAT.md."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+brotli = "9"

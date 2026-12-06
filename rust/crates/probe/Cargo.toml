@@ -14,5 +14,6 @@ anyhow.workspace = true
 image.workspace = true
 melvor-game.workspace = true
 melvor-ocr.workspace = true
+melvor-save.workspace = true
 melvor-store.workspace = true
 melvor-window.workspace = true

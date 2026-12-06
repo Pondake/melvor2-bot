@@ -10,6 +10,7 @@
 //!   probe --save <png>        also save the raw frame that was read
 //!   probe --levels            also read the sidebar levels (a slower, thorough read)
 //!   probe --config            also show the rotation from config.json in the data folder
+//!   probe --no-save           skip the game's save file (read by default, next to the OCR reads)
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -23,10 +24,11 @@ struct Args {
     save: Option<PathBuf>,
     levels: bool,
     config: bool,
+    save_file: bool,
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { frame: None, save: None, levels: false, config: false };
+    let mut a = Args { frame: None, save: None, levels: false, config: false, save_file: true };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -34,8 +36,9 @@ fn args() -> Result<Args> {
             "--save" => a.save = it.next().map(PathBuf::from),
             "--levels" => a.levels = true,
             "--config" => a.config = true,
+            "--no-save" => a.save_file = false,
             "-h" | "--help" => {
-                println!("probe [--frame <png>] [--save <png>] [--levels] [--config]");
+                println!("probe [--frame <png>] [--save <png>] [--levels] [--config] [--no-save]");
                 std::process::exit(0);
             }
             other => bail!("unknown argument {other:?} (try --help)"),
@@ -62,12 +65,63 @@ fn run<S: FrameSource>(mut source: S, a: &Args) -> Result<()> {
     let t = Instant::now();
     let st = g.status()?;
     println!("status: {}  ({} ms)", st.python_repr(), t.elapsed().as_millis());
+    if a.save_file
+        && let Err(e) = show_save(&st) {
+            println!("save: not read ({e:#})");
+        }
     if a.levels {
         let t = Instant::now();
         let levels = g.skill_levels()?;
         let body: Vec<String> = levels.iter().map(|(n, l)| format!("{}: {l}", py_str(n))).collect();
         println!("levels: {{{}}}  ({} ms)", body.join(", "), t.elapsed().as_millis());
     }
+    Ok(())
+}
+
+/// The game's own save next to what OCR read: the same facts from two sources.
+fn show_save(st: &melvor_game::Status) -> Result<()> {
+    use melvor_save::{Save, display_name, find_save};
+    let path = find_save().ok_or_else(|| anyhow::anyhow!("no save file found"))?;
+    let t = Instant::now();
+    let save = Save::load(&path)?;
+    let h = &save.header;
+    println!(
+        "save: format {}, written {:.0} s ago, read in {} ms; total level {}, {} GP, {} slayer coins",
+        h.version,
+        h.age_seconds(),
+        t.elapsed().as_millis(),
+        h.total_level,
+        h.gp,
+        h.slayer_coins
+    );
+    let ocr_skill = st.skill.as_deref().unwrap_or("None");
+    println!("  action:  save {} / {}    ocr {} / {}", py_str(&h.active_entity), py_str(&h.active_action), ocr_skill, py_str(&st.detail));
+    let levels = save.skill_levels();
+    if let Some(skill) = &st.skill {
+        let saved = levels.iter().find(|(s, _)| s == skill).map(|(_, l)| *l);
+        println!("  level:   save {}    ocr {}", saved.map_or("None".into(), |l| l.to_string()),
+            st.level.map_or("None".into(), |l| l.to_string()));
+    }
+    let bank = save.bank()?;
+    let filled = bank.iter().filter(|s| s.quantity > 0).count();
+    println!(
+        "  bank:    save {} stacks ({filled} with pieces, {} placeholders)    ocr {}/{}",
+        bank.len(),
+        bank.len() - filled,
+        st.bank_used.map_or("None".into(), |v| v.to_string()),
+        st.bank_max.map_or("None".into(), |v| v.to_string())
+    );
+    let mut foods = Vec::new();
+    for activity in ["Combat", "Thieving", "Agility"] {
+        match save.selected_food(activity)? {
+            Some(item) => foods.push(format!("{activity} {} x{}", display_name(&item), save.bank_count(&item)?)),
+            None => foods.push(format!("{activity} none")),
+        }
+    }
+    println!("  food:    {}", foods.join(", "));
+    println!("  hp:      {} (current; the maximum is not in the save)", save.hp()?);
+    let body: Vec<String> = levels.iter().map(|(n, l)| format!("{}: {l}", py_str(n))).collect();
+    println!("  levels:  {{{}}}", body.join(", "));
     Ok(())
 }
 

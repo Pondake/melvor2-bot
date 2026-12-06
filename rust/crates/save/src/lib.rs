@@ -1,0 +1,360 @@
+//! Read the game's own save file: state without OCR (levels, bank, current action, food, HP).
+//!
+//! Read-only: the file is read into memory with sharing on and never opened for writing. The format
+//! is described in `rust/SAVE_FORMAT.md`. The game rewrites the save about every 10 s, so values can
+//! be that old; the screen stays the source for anything within a fight or a click sequence.
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use anyhow::{Context, Result, bail};
+
+/// Save format versions this reader was checked against (the game's `SaveVersion` enum value).
+/// 33 = Alpha 0.11.8. A newer game may change the layout: refuse rather than misread.
+pub const KNOWN_VERSIONS: &[i32] = &[33];
+
+/// The newest `save_*.sav` of any Steam account under the game's data folder, if there is one.
+pub fn find_save() -> Option<PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    let steam = PathBuf::from(appdata).join("Games By Malcs").join("Melvor Idle 2").join("steam");
+    let mut best: Option<(SystemTime, PathBuf)> = None;
+    for account in std::fs::read_dir(steam).ok()?.flatten() {
+        let Ok(saves) = std::fs::read_dir(account.path().join("saves")) else { continue };
+        for f in saves.flatten() {
+            let path = f.path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            if !(name.starts_with("save_") && name.ends_with(".sav")) {
+                continue; // .bak and .tmp.stmp are the game's backup and half-written copies
+            }
+            let modified = f.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+            if best.as_ref().is_none_or(|(t, _)| modified > *t) {
+                best = Some((modified, path));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// The decompressed save. The game flushes its Brotli stream without closing it, so the stream has
+/// no final block: everything up to the end of the input is the data.
+pub fn decompress(compressed: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(compressed.len() * 16);
+    let mut dec = brotli::Decompressor::new(compressed, 1 << 16);
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        match dec.read(&mut buf) {
+            Ok(0) | Err(_) => break, // Err: the unfinished end of the stream
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+        }
+    }
+    out
+}
+
+/// A cursor over .NET `BinaryWriter` output: little-endian numbers, strings with a 7-bit length prefix.
+pub struct Reader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    pub fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
+        let end = self.pos.checked_add(n).filter(|&e| e <= self.data.len()).context("save: read past the end")?;
+        let out = &self.data[self.pos..end];
+        self.pos = end;
+        Ok(out)
+    }
+
+    pub fn u8(&mut self) -> Result<u8> {
+        Ok(self.bytes(1)?[0])
+    }
+
+    pub fn bool(&mut self) -> Result<bool> {
+        Ok(self.u8()? != 0)
+    }
+
+    pub fn i32(&mut self) -> Result<i32> {
+        Ok(i32::from_le_bytes(self.bytes(4)?.try_into()?))
+    }
+
+    pub fn i64(&mut self) -> Result<i64> {
+        Ok(i64::from_le_bytes(self.bytes(8)?.try_into()?))
+    }
+
+    pub fn f64(&mut self) -> Result<f64> {
+        Ok(f64::from_le_bytes(self.bytes(8)?.try_into()?))
+    }
+
+    /// A length as written by `Write(int)`; negative is corrupt.
+    pub fn count(&mut self) -> Result<usize> {
+        let n = self.i32()?;
+        if n < 0 {
+            bail!("save: negative length {n}");
+        }
+        Ok(n as usize)
+    }
+
+    pub fn string(&mut self) -> Result<String> {
+        let (mut n, mut shift) = (0usize, 0);
+        loop {
+            let b = self.u8()?;
+            n |= ((b & 0x7f) as usize) << shift;
+            if b < 0x80 {
+                break;
+            }
+            shift += 7;
+            if shift > 28 {
+                bail!("save: bad string length");
+            }
+        }
+        Ok(String::from_utf8_lossy(self.bytes(n)?).into_owned())
+    }
+
+    /// A length-prefixed region (the game's `WriteInRegion`).
+    pub fn region(&mut self) -> Result<Reader<'a>> {
+        let n = self.count()?;
+        Ok(Reader::new(self.bytes(n)?))
+    }
+}
+
+/// The header the game writes before the state (also used for its save list).
+#[derive(Debug, Clone, Default)]
+pub struct Header {
+    pub version: i32,
+    pub character: String,
+    pub gamemode: String,
+    /// When the game wrote the save, as Unix seconds (UTC). The file's own modified time lags behind
+    /// by about 20 s (Windows updates that metadata lazily), so the age comes from here.
+    pub written_unix: f64,
+    /// What runs, as the save list shows it: "Thieving" / "Crafting Stall".
+    pub active_entity: String,
+    pub active_action: String,
+    pub total_level: i32,
+    pub gp: i64,
+    pub slayer_coins: i64,
+}
+
+/// One item stack in the bank. `item` is the game's id ("MelvorBase:Glowfin").
+#[derive(Debug, Clone)]
+pub struct Stack {
+    pub item: String,
+    pub quantity: i32,
+    pub placeholder: bool,
+    pub locked: bool,
+    pub tab: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Save {
+    pub header: Header,
+    /// Entity id -> component key -> raw component bytes (for components not decoded yet).
+    pub entities: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+}
+
+pub const NS: &str = "MelvorBase:";
+
+impl Save {
+    /// Read and decode the save at `path` (read-only, into memory).
+    pub fn load(path: &Path) -> Result<Self> {
+        let compressed = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+        Self::parse(&decompress(&compressed))
+    }
+
+    pub fn parse(raw: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(raw);
+        let version = r.i32()?;
+        if !KNOWN_VERSIONS.contains(&version) {
+            bail!("save format version {version} is not known to this reader (known: {KNOWN_VERSIONS:?})");
+        }
+        r.bytes(16)?; // save id
+        let character = r.string()?;
+        let gamemode = r.string()?;
+        let written_unix = dotnet_binary_to_unix(r.i64()?);
+        let active_entity = r.string()?;
+        r.string()?; // its icon path
+        let active_action = r.string()?;
+        r.string()?; // its icon path
+        let total_level = r.i32()?;
+        let gp = r.i64()?;
+        let slayer_coins = r.i64()?;
+        r.bool()?; // demo
+        let header =
+            Header { version, character, gamemode, written_unix, active_entity, active_action, total_level, gp, slayer_coins };
+        let mut entities = BTreeMap::new();
+        for _ in 0..r.count()? {
+            let id = r.string()?;
+            let mut body = r.region()?;
+            let mut comps = BTreeMap::new();
+            for _ in 0..body.count()? {
+                let key = body.string()?;
+                comps.insert(key, body.region()?.data.to_vec());
+            }
+            entities.insert(id, comps);
+        }
+        Ok(Self { header, entities })
+    }
+
+    pub fn component(&self, entity: &str, key: &str) -> Option<&[u8]> {
+        self.entities.get(&format!("{NS}{entity}"))?.get(key).map(Vec::as_slice)
+    }
+
+    /// Experience of every skill that has it, as (skill, xp), in the save's order.
+    pub fn skill_xp(&self) -> Vec<(String, f64)> {
+        let mut out = Vec::new();
+        for (id, comps) in &self.entities {
+            if let Some(xp) = comps.get("Experience").and_then(|b| Reader::new(b).f64().ok()) {
+                out.push((id.trim_start_matches(NS).to_string(), xp));
+            }
+        }
+        out
+    }
+
+    /// Level of every skill, from its xp with the game's standard table, capped at 99.
+    pub fn skill_levels(&self) -> Vec<(String, u32)> {
+        self.skill_xp().into_iter().map(|(s, xp)| (s, level_for_xp(xp, 99))).collect()
+    }
+
+    /// Every stack in the bank, tab by tab (placeholders included, with quantity 0).
+    pub fn bank(&self) -> Result<Vec<Stack>> {
+        let mut r = Reader::new(self.component("Bank", "Inventory").context("save: no bank inventory")?);
+        r.i32()?; // default tab for new items
+        let mut out = Vec::new();
+        for tab in 0..r.count()? {
+            r.i32()?; // max stacks
+            r.i32()?; // min stack quantity
+            r.i32()?; // max stack quantity
+            r.bool()?; // stack combining allowed
+            r.bool()?; // same-item stacks allowed
+            for _ in 0..r.count()? {
+                let quantity = r.i32()?;
+                let placeholder = r.bool()?;
+                let locked = r.bool()?;
+                let item = r.string()?;
+                out.push(Stack { item, quantity, placeholder, locked, tab });
+            }
+            r.string()?; // tab label
+            for _ in 0..r.count()? {
+                r.bool()?; // is product
+                r.bool()?; // is ingredient
+                r.string()?; // bank tag
+            }
+            if r.bool()? {
+                r.string()?; // icon item
+            }
+        }
+        Ok(out)
+    }
+
+    /// Pieces of an item in the bank (all stacks together), by id or by display name.
+    pub fn bank_count(&self, item: &str) -> Result<i64> {
+        Ok(self
+            .bank()?
+            .iter()
+            .filter(|s| s.item == item || display_name(&s.item).eq_ignore_ascii_case(item))
+            .map(|s| s.quantity as i64)
+            .sum())
+    }
+
+    /// The food selected for an activity ("Combat", "Thieving", "Agility"), as an item id.
+    pub fn selected_food(&self, activity: &str) -> Result<Option<String>> {
+        let Some(bytes) = self.component(activity, "Food") else { return Ok(None) };
+        let mut r = Reader::new(bytes);
+        Ok(if r.bool()? { Some(r.string()?) } else { None })
+    }
+
+    /// The player's current hitpoints (one pool for every activity). The maximum is a computed stat and
+    /// is not in the save.
+    pub fn hp(&self) -> Result<i32> {
+        let mut r = Reader::new(self.component("Combat", "Player").context("save: no player")?);
+        r.region()?.i32()
+    }
+}
+
+impl Header {
+    /// Seconds since the game wrote this save.
+    pub fn age_seconds(&self) -> f64 {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        now - self.written_unix
+    }
+}
+
+/// `DateTime.ToBinary()` to Unix seconds. The top two bits are the kind; for local and UTC times the
+/// rest is UTC ticks (100 ns since 0001-01-01).
+pub fn dotnet_binary_to_unix(v: i64) -> f64 {
+    const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
+    let ticks = v & 0x3FFF_FFFF_FFFF_FFFF;
+    (ticks - UNIX_EPOCH_TICKS) as f64 / 1e7
+}
+
+/// "MelvorBase:ThugChiefRing" -> "Thug Chief Ring". The game's own names come from its data files;
+/// this is close enough to match the names OCR reads.
+pub fn display_name(id: &str) -> String {
+    let bare = id.rsplit(':').next().unwrap_or(id);
+    let mut out = String::new();
+    let chars: Vec<char> = bare.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        let split = i > 0
+            && ((c.is_uppercase() && (chars[i - 1].is_lowercase() || chars.get(i + 1).is_some_and(|n| n.is_lowercase())))
+                || (c.is_ascii_digit() && !chars[i - 1].is_ascii_digit()));
+        if split && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        out.push(*c);
+    }
+    out
+}
+
+/// The game's standard xp table: xp needed for `level`.
+pub fn xp_for_level(level: u32) -> f64 {
+    let (mut sum, mut xp) = (0.0f64, 0.0f64);
+    for i in 1..level {
+        sum += (i as f64 + 300.0 * 2f64.powf(i as f64 / 7.0)).floor();
+        xp = (0.25 * sum).floor();
+    }
+    xp
+}
+
+/// Level for an amount of xp with the standard table.
+pub fn level_for_xp(xp: f64, cap: u32) -> u32 {
+    let mut level = 1;
+    while level < cap && xp >= xp_for_level(level + 1) {
+        level += 1;
+    }
+    level
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xp_table_matches_the_game() {
+        assert_eq!(xp_for_level(1), 0.0);
+        assert_eq!(xp_for_level(2), 83.0);
+        assert_eq!(xp_for_level(10), 1154.0);
+        assert_eq!(xp_for_level(99), 13_034_431.0);
+        assert_eq!(level_for_xp(0.0, 99), 1);
+        assert_eq!(level_for_xp(82.9, 99), 1);
+        assert_eq!(level_for_xp(83.0, 99), 2);
+        assert_eq!(level_for_xp(2e8, 99), 99);
+    }
+
+    #[test]
+    fn display_names() {
+        assert_eq!(display_name("MelvorBase:ThugChiefRing"), "Thug Chief Ring");
+        assert_eq!(display_name("MelvorBase:Glowfin"), "Glowfin");
+        assert_eq!(display_name("MelvorBase:Copper2HSword"), "Copper 2H Sword");
+    }
+
+    #[test]
+    fn strings_use_a_seven_bit_length() {
+        let mut data = vec![0x83, 0x01];
+        data.extend(std::iter::repeat_n(b'a', 131));
+        assert_eq!(Reader::new(&data).string().unwrap().len(), 131);
+    }
+}
