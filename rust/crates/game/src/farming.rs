@@ -43,6 +43,7 @@ re!(NOT_ENOUGH_SEED, r"(?i)not enough\s+seed|no product");
 re!(TIMER_MINUTES, r"(\d+)\s*m\b");
 re!(TIMER_HOURS, r"(\d+)\s*h");
 re!(TIMER_SECONDS, r"^\D{0,3}(\d{1,2})\s*s$");
+re!(TIMER_FULL, r"(?:(\d{1,2})\s*h\s*)?(\d{1,2})\s*m\s*(\d{1,2})\s*s");
 
 /// The tabs of the Farming page, in the order they are visited.
 pub const FARM_TABS: &[&str] = &["Allotments", "Herbs", "Trees", "Flowers", "Orchard", "Mill Farm", "Compost Bins"];
@@ -136,6 +137,25 @@ pub fn timer_seconds(text: &str) -> Option<f64> {
         TIMER_SECONDS.captures(text.trim())?[1].parse::<f64>().ok()? + 5.0
     };
     (0.0 < secs && secs < 48.0 * 3600.0).then_some(secs)
+}
+
+/// The timer of a clean crop ("11h 54m 42s", "9m 3s"): the full form, most reads agreeing. Seconds until
+/// ready, with a few seconds added (the game rounds down).
+pub fn best_timer(reads: &[String]) -> Option<f64> {
+    let mut votes: Vec<(f64, usize)> = Vec::new();
+    for text in reads {
+        let Some(m) = TIMER_FULL.captures(text) else { continue };
+        let hours = m.get(1).map_or(0.0, |h| h.as_str().parse::<f64>().unwrap_or(0.0));
+        let secs = hours * 3600.0 + m[2].parse::<f64>().ok()? * 60.0 + m[3].parse::<f64>().ok()? + 5.0;
+        if !(0.0 < secs && secs < 48.0 * 3600.0) {
+            continue;
+        }
+        match votes.iter_mut().find(|(v, _)| *v == secs) {
+            Some(v) => v.1 += 1,
+            None => votes.push((secs, 1)),
+        }
+    }
+    votes.iter().max_by_key(|(_, n)| *n).map(|(v, _)| *v)
 }
 
 /// ("Product:" line, chosen product) for every plot on screen; product "" when none is chosen.
@@ -275,12 +295,46 @@ impl<S: FrameSource> Game<S> {
         Ok(lines)
     }
 
+    /// The time left of every growing plot, read from a crop above its "Automations" button.
+    ///
+    /// The timer sits over the artwork, inside a spinner: page-wide OCR reads it as "hlh54m4" (the hours
+    /// lost, so it looked like 54 minutes instead of 11h 54m). A crop in light text only reads clean.
+    /// Plots whose timer does not read are left out.
+    pub fn plot_timers(&mut self, lines: &[Line]) -> Result<Vec<f64>> {
+        let (p164, p92, p29, p30) = (self.px(164.0)?, self.px(92.0)?, self.px(29.0)?, self.px(30.0)?);
+        let mut anchors: Vec<&Line> = lines.iter().filter(|ln| similar(ln.text.trim(), "Automations") >= 0.85).collect();
+        anchors.sort_by_key(|ln| (ln.x, ln.y));
+        let mut seen: Vec<(i32, i32)> = Vec::new();
+        let img = self.frame()?;
+        let mut out = Vec::new();
+        for a in anchors {
+            if seen.iter().any(|(x, y)| (a.x - x).abs() < p30 && (a.y - y).abs() < p30) {
+                continue; // the same button from another OCR pass
+            }
+            seen.push((a.x, a.y));
+            let cx = a.x + a.w / 2 + p164;
+            let reads = self.white_text_reads(&img, cx - p92, a.y - p92, 2 * p92, p92 - p29)?;
+            if let Some(secs) = best_timer(&reads) {
+                out.push(secs);
+            }
+        }
+        Ok(out)
+    }
+
     /// Growing plots show their time left ("1h 22m 22s"): keep the shortest in `farm.next_ready`.
+    /// Only with the farm tab row on screen: the Ranching page has maintenance timers too ("19m 41s").
     pub fn note_timers(&mut self) -> Result<()> {
-        for ln in self.read_union(0.10, 0.10, 0.95, 0.95)? {
-            if let Some(secs) = timer_seconds(&ln.text)
-                && self.farm.next_ready.is_none_or(|n| secs < n)
-            {
+        if self.read_farm_tabs()?.is_empty() {
+            return Ok(());
+        }
+        let lines = self.read_union(0.10, 0.10, 0.95, 0.95)?;
+        let mut found = self.plot_timers(&lines)?;
+        if found.is_empty() {
+            // No clean read: the loose line reads (minutes are the anchor) are better than nothing.
+            found = lines.iter().filter_map(|ln| timer_seconds(&ln.text)).collect();
+        }
+        for secs in found {
+            if self.farm.next_ready.is_none_or(|n| secs < n) {
                 self.farm.next_ready = Some(secs);
             }
         }
@@ -655,6 +709,29 @@ mod tests {
         assert_eq!(timer_seconds("Farming Level 15m"), None);
         assert_eq!(timer_seconds("Potato"), None);
         assert_eq!(timer_seconds("60h 0m"), None); // two days or more: a misread
+    }
+
+    #[test]
+    fn clean_timer_reads_vote() {
+        let reads = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(best_timer(&reads(&["11h 54m 42s"])), Some(11.0 * 3600.0 + 54.0 * 60.0 + 47.0));
+        assert_eq!(best_timer(&reads(&["junk", "9m 3s", "9m 3s", "9m 8s"])), Some(9.0 * 60.0 + 8.0));
+        assert_eq!(best_timer(&reads(&["hlh54m4", "54m"])), None);
+        assert_eq!(best_timer(&reads(&["60h 0m 0s"])), None);
+    }
+
+    /// Live frame of 2026-12-06 (Compost Bins tab): two growing plots, 11h 54m 42s and 21h 56m 20s.
+    #[test]
+    fn growing_plots_read_their_timers_over_the_artwork() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/farming_compost_bins.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        let lines = g.read_union(0.10, 0.10, 0.95, 0.95).unwrap();
+        let mut timers = g.plot_timers(&lines).unwrap();
+        timers.sort_by(f64::total_cmp);
+        assert_eq!(timers, vec![11.0 * 3600.0 + 54.0 * 60.0 + 47.0, 21.0 * 3600.0 + 56.0 * 60.0 + 25.0]);
+        g.note_timers().unwrap();
+        assert_eq!(g.farm.next_ready, Some(11.0 * 3600.0 + 54.0 * 60.0 + 47.0));
+        assert_eq!(g.plot_price().unwrap(), Some(300_000));
     }
 
     #[test]
