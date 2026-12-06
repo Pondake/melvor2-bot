@@ -1,0 +1,676 @@
+//! The bot loop, ported from `Bot` in `bot/main.py`: the rotation, turn lengths, standing back for the
+//! user, pop-ups and the window's troubles.
+//!
+//! So far only the card skills (Mining, Woodcutting, Astrology) are started; every other step is
+//! skipped with "not ported to Rust yet". The errands (smelting, farm, bank, shop) are not here yet.
+//! Levels and bank counts come from the game's save file (`melvor-save`) when it can be read.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::Result;
+use melvor_game::grid::grid;
+use melvor_game::{Game, Status, UserActive, similar};
+use melvor_store::{Config, Step};
+use melvor_window::{FrameSource, InputTarget, WindowError, WindowErrorKind};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tracing::{info, warn};
+
+/// Skills whose page shows in the status bar while it is open.
+pub const PAGE_SKILLS: &[&str] = &["Farming"];
+
+pub fn now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// Start/stop/pause from outside the loop (hotkeys, the window later).
+#[derive(Default)]
+pub struct Controls {
+    pub stop: AtomicBool,
+    pub paused: AtomicBool,
+    /// End the current turn at the next tick ("Next activity").
+    pub skip: AtomicBool,
+}
+
+impl Controls {
+    pub fn toggle_pause(&self) {
+        let was = self.paused.fetch_xor(true, Ordering::SeqCst);
+        info!("{}", if was { "resumed" } else { "paused" });
+    }
+
+    /// Sleep up to `seconds`; true when a stop was asked meanwhile.
+    pub fn wait(&self, seconds: f64) -> bool {
+        let end = std::time::Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
+        while std::time::Instant::now() < end {
+            if self.stop.load(Ordering::SeqCst) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100).min(end - std::time::Instant::now()));
+        }
+        self.stop.load(Ordering::SeqCst)
+    }
+}
+
+/// Where the rotation is, for the state file: a restart carries on from here.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Cycle {
+    pub idx: usize,
+    pub skill: String,
+    #[serde(default)]
+    pub target: String,
+    pub started_at: f64,
+    pub duration: f64,
+}
+
+/// A journal line.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Event {
+    pub t: f64,
+    pub kind: String,
+    pub text: String,
+}
+
+/// What the Rust bot keeps between runs. Its own file while the port is tested next to the Python bot.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RustState {
+    #[serde(default)]
+    pub cycle: Option<Cycle>,
+    #[serde(default)]
+    pub events: Vec<Event>,
+    #[serde(default)]
+    pub known_targets: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunState {
+    Starting,
+    Running,
+    Paused,
+    Yielding,
+    Waiting,
+}
+
+/// `minutes` is a number (fixed), [min, max] (random each time) or missing/0 (stay).
+pub fn minutes_range(step: &Step) -> (f64, f64) {
+    match &step.minutes {
+        Some(Value::Array(a)) if !a.is_empty() => {
+            let lo = a[0].as_f64().unwrap_or(0.0);
+            let hi = a[a.len() - 1].as_f64().unwrap_or(0.0);
+            (lo.min(hi), lo.max(hi))
+        }
+        Some(Value::Number(n)) => {
+            let m = n.as_f64().unwrap_or(0.0);
+            (m, m)
+        }
+        _ => (0.0, 0.0),
+    }
+}
+
+/// The item an "until" step counts: `item`, else its target. A tree card gives logs ("Teak Tree" counts "Teak Log").
+pub fn until_item(step: &Step) -> String {
+    let item = step.rest.get("item").and_then(Value::as_str).or(step.target.as_deref()).unwrap_or("").trim().to_string();
+    if step.skill == "Woodcutting"
+        && let Some(base) = item.strip_suffix(" Tree")
+    {
+        return format!("{base} Log");
+    }
+    item
+}
+
+pub struct Bot<S: FrameSource + InputTarget> {
+    pub g: Game<S>,
+    pub cfg: Config,
+    pub ctl: Arc<Controls>,
+    pub state: RunState,
+    pub status: Option<Status>,
+    pub rs: RustState,
+    state_path: Option<PathBuf>,
+    pub idx: usize,
+    started_at: f64,
+    duration: f64,
+    picked_start: bool,
+    failures: u32,
+    skips: usize,
+    skip_reason: String,
+    quiet_until: f64,
+    verify: bool,
+    level: Option<u32>,
+    last_reselect: f64,
+    target_name: String,
+    announced: String,
+    /// Skill levels from the save file (or the status bar).
+    pub levels: BTreeMap<String, u32>,
+    save: Option<melvor_save::Save>,
+    save_read_at: f64,
+    /// When the user last had the game in front with recent input (ms since the epoch), set by a thread.
+    pub game_front_at: Arc<AtomicU64>,
+}
+
+impl<S: FrameSource + InputTarget> Bot<S> {
+    pub fn new(g: Game<S>, cfg: Config, ctl: Arc<Controls>, state_path: Option<PathBuf>) -> Self {
+        let rs = state_path.as_ref().and_then(|p| melvor_store::load(p).ok()).unwrap_or_default();
+        Self {
+            g,
+            cfg,
+            ctl,
+            state: RunState::Starting,
+            status: None,
+            rs,
+            state_path,
+            idx: 0,
+            started_at: 0.0,
+            duration: 0.0,
+            picked_start: false,
+            failures: 0,
+            skips: 0,
+            skip_reason: String::new(),
+            quiet_until: 0.0,
+            verify: false,
+            level: None,
+            last_reselect: 0.0,
+            target_name: String::new(),
+            announced: String::new(),
+            levels: BTreeMap::new(),
+            save: None,
+            save_read_at: 0.0,
+            game_front_at: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn num(&self, key: &str, default: f64) -> f64 {
+        self.cfg.rest.get(key).and_then(Value::as_f64).unwrap_or(default)
+    }
+
+    fn flag(&self, key: &str, default: bool) -> bool {
+        self.cfg.rest.get(key).and_then(Value::as_bool).unwrap_or(default)
+    }
+
+    pub fn tick_seconds(&self) -> f64 {
+        self.cfg.tick_seconds.as_ref().and_then(|n| n.as_f64()).unwrap_or(10.0)
+    }
+
+    pub fn current(&self) -> &Step {
+        &self.cfg.rotation[self.idx]
+    }
+
+    pub fn save_state(&self) {
+        if let Some(path) = &self.state_path
+            && let Err(e) = melvor_store::save(path, &self.rs)
+        {
+            warn!("state not saved: {e:#}");
+        }
+    }
+
+    pub fn event(&mut self, kind: &str, text: &str) {
+        let mut text = text.to_string();
+        if self.g.dry_run {
+            text.push_str(" (dry run)");
+        }
+        info!("[{kind}] {text}");
+        self.rs.events.push(Event { t: now(), kind: kind.into(), text });
+        let n = self.rs.events.len();
+        if n > 400 {
+            self.rs.events.drain(..n - 400);
+        }
+        self.save_state();
+    }
+
+    /// The game's save, read again when it is older than `max_age` seconds. Levels follow it.
+    fn read_save(&mut self, max_age: f64) {
+        if now() - self.save_read_at < max_age {
+            return;
+        }
+        self.save_read_at = now();
+        let Some(path) = melvor_save::find_save() else { return };
+        match melvor_save::Save::load(&path) {
+            Ok(save) => {
+                for (skill, level) in save.skill_levels() {
+                    self.levels.insert(skill, level);
+                }
+                self.save = Some(save);
+            }
+            Err(e) => warn!("save not read: {e:#}"),
+        }
+    }
+
+    /// Pieces of an item in the bank, from the save; None when it cannot be read.
+    pub fn bank_count(&mut self, item: &str) -> Option<i64> {
+        self.read_save(30.0);
+        let save = self.save.as_ref()?;
+        let stacks = save.bank().ok()?;
+        let best = stacks
+            .iter()
+            .map(|s| (similar(&melvor_save::display_name(&s.item), item), s))
+            .filter(|(r, _)| *r >= 0.9)
+            .max_by(|a, b| a.0.total_cmp(&b.0))?;
+        let name = best.1.item.clone();
+        save.bank_count(&name).ok()
+    }
+
+    /// Stand back while the user plays: `UserActive` when they used the game moments ago.
+    pub fn make_guard(&self) -> Box<dyn FnMut() -> Result<()>> {
+        let yield_to_user = self.flag("yield_to_user", true);
+        let yield_seconds = self.num("yield_seconds", 20.0);
+        let after_leaving = self.num("yield_after_leaving", 3.0);
+        let front = self.game_front_at.clone();
+        let title = melvor_window::WINDOW_TITLE;
+        Box::new(move || {
+            if !yield_to_user {
+                return Ok(());
+            }
+            match melvor_window::game_user_idle(title) {
+                Some(idle) if idle < yield_seconds => Err(UserActive.into()),
+                Some(_) => Ok(()),
+                // The user just switched away from the game: a short pause, not the full wait.
+                None if now() * 1000.0 - (front.load(Ordering::SeqCst) as f64) < after_leaving * 1000.0 => {
+                    Err(UserActive.into())
+                }
+                None => Ok(()),
+            }
+        })
+    }
+
+    /// Background thread: note when the user last had the game in front with recent input.
+    pub fn watch_front(&self) {
+        let (front, ctl) = (self.game_front_at.clone(), self.ctl.clone());
+        let yield_seconds = self.num("yield_seconds", 20.0);
+        std::thread::spawn(move || {
+            while !ctl.stop.load(Ordering::SeqCst) {
+                let real = melvor_window::desktop::REAL_ACTIVE.load(Ordering::SeqCst);
+                if !real
+                    && let Some(idle) = melvor_window::game_user_idle(melvor_window::WINDOW_TITLE)
+                    && idle < yield_seconds
+                {
+                    front.store((now() * 1000.0) as u64, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
+    }
+
+    fn skill_rank(&self, skill: &str) -> Option<u32> {
+        if skill == "Combat" {
+            return ["Attack", "Strength", "Defence"].iter().filter_map(|s| self.levels.get(*s).copied()).min();
+        }
+        self.levels.get(skill).copied()
+    }
+
+    /// How much longer (or shorter) a turn of `skill` is than its configured minutes: compared with the
+    /// middle level of the rotation, as the square root of the ratio and within 0.6 to 1.6 times.
+    pub fn level_factor(&self, skill: &str) -> (f64, Option<u32>) {
+        let level = self.skill_rank(skill);
+        let Some(level) = level.filter(|_| self.flag("level_scaling", true)) else { return (1.0, level) };
+        let mut ranks: Vec<u32> =
+            self.cfg.rotation.iter().filter(|a| a.is_enabled()).filter_map(|a| self.skill_rank(&a.skill)).collect();
+        ranks.sort_unstable();
+        if ranks.len() < 3 {
+            return (1.0, Some(level));
+        }
+        let middle = ranks[ranks.len() / 2] as f64;
+        ((middle / level.max(1) as f64).sqrt().clamp(0.6, 1.6), Some(level))
+    }
+
+    /// Start the clock for the current activity with a fresh (random) duration.
+    fn begin_activity(&mut self) {
+        let (lo, mut hi) = minutes_range(self.current());
+        self.duration = 0.0;
+        if self.current().rest.contains_key("until") {
+            hi = 0.0; // runs until the bank holds the goal; the tick checks the count
+        }
+        let (mut factor, mut level) = (1.0, None);
+        if hi > 0.0 && self.cfg.rotation.len() > 1 {
+            (factor, level) = self.level_factor(&self.current().skill.clone());
+            let floor = self.num("min_turn_minutes", 8.0).min(lo);
+            self.duration = ((lo + (hi - lo) * fastrand::f64()) * factor).max(floor) * 60.0;
+        }
+        self.started_at = now();
+        self.failures = 0;
+        self.level = None;
+        if self.duration > 0.0 {
+            let note = if (factor - 1.0).abs() > 0.01 {
+                format!(" (level {}, x{factor:.2})", level.map_or("?".into(), |l| l.to_string()))
+            } else {
+                String::new()
+            };
+            info!("{} for {:.0} min{note}", self.current().skill, self.duration / 60.0);
+        }
+        self.rs.cycle = Some(self.cycle());
+        self.save_state();
+    }
+
+    fn cycle(&self) -> Cycle {
+        let step = self.current();
+        Cycle {
+            idx: self.idx,
+            skill: step.skill.clone(),
+            target: step.target.clone().unwrap_or_default(),
+            started_at: self.started_at,
+            duration: self.duration,
+        }
+    }
+
+    pub fn seconds_to_switch(&self) -> Option<f64> {
+        (self.duration > 0.0 && self.started_at > 0.0).then(|| (self.started_at + self.duration - now()).max(0.0))
+    }
+
+    /// First tick: carry on at the saved step with the time that was left, or with what the game is
+    /// doing if it is in the rotation, else start at the top.
+    fn pick_start(&mut self, st: &Status) {
+        self.picked_start = true;
+        if let Some(c) = self.rs.cycle.clone()
+            && let Some(step) = self.cfg.rotation.get(c.idx)
+            && step.skill == c.skill
+            && step.target.clone().unwrap_or_default() == c.target
+        {
+            (self.idx, self.started_at, self.duration) = (c.idx, c.started_at, c.duration);
+            let left = match self.seconds_to_switch() {
+                Some(l) if l <= 0.0 => "its time is up".to_string(),
+                Some(l) => format!("{:.0} min left", l / 60.0),
+                None => "no time limit".into(),
+            };
+            info!("resuming the rotation at step {} ({}), {left}", self.idx + 1, c.skill);
+            (self.verify, self.failures, self.level) = (true, 0, None);
+            return;
+        }
+        let skills: Vec<&str> = self.cfg.rotation.iter().map(|a| a.skill.as_str()).collect();
+        match st.skill.as_deref().and_then(|s| skills.iter().position(|k| *k == s)) {
+            Some(i) if self.flag("start_with_current", true) => {
+                self.idx = i;
+                info!("game is already doing {}: continuing with it", skills[i]);
+                self.verify = true; // same skill is not enough: a better card may be unlocked
+            }
+            _ => self.idx = 0,
+        }
+        self.begin_activity();
+    }
+
+    fn next_activity(&mut self, reason: &str) -> Result<()> {
+        self.idx = (self.idx + 1) % self.cfg.rotation.len();
+        info!("switch ({reason}) -> {}", self.current().skill);
+        self.begin_activity();
+        self.try_start()
+    }
+
+    /// The goal of an "until" step, when the bank holds it: (pieces, goal).
+    fn until_reached(&mut self, step: &Step) -> Option<(i64, i64)> {
+        let goal = step.rest.get("until").and_then(Value::as_i64)?;
+        let item = until_item(step);
+        if goal <= 0 || item.is_empty() {
+            return None;
+        }
+        let have = self.bank_count(&item)?;
+        (have >= goal).then_some((have, goal))
+    }
+
+    fn start_current(&mut self) -> Result<bool> {
+        let step = self.current().clone();
+        let skill = step.skill.as_str();
+        let target = step.target.clone().unwrap_or_else(|| "best".into());
+        info!("start activity {}/{}: {skill} {target}", self.idx + 1, self.cfg.rotation.len());
+        self.target_name.clear();
+        if !step.is_enabled() {
+            self.skip_reason = "switched off".into();
+            return Ok(false);
+        }
+        if let Some(cond) = step.rest.get("only_while_below").and_then(Value::as_array)
+            && let (Some(other), Some(goal)) = (cond.first().and_then(Value::as_str), cond.get(1).and_then(Value::as_u64))
+            && let Some(level) = self.levels.get(other)
+            && *level as u64 >= goal
+        {
+            self.skip_reason = format!("{other} is level {level}, no longer needed");
+            self.last_reselect = now();
+            return Ok(false);
+        }
+        if let Some((have, goal)) = self.until_reached(&step) {
+            self.skip_reason = format!("{have} {} in the bank, goal {goal} reached", until_item(&step));
+            self.last_reselect = now();
+            return Ok(false);
+        }
+        if let Some(cond) = step.rest.get("only_while_stock_below").and_then(Value::as_array)
+            && let (Some(item), Some(goal)) = (cond.first().and_then(Value::as_str), cond.get(1).and_then(Value::as_i64))
+            && let Some(have) = self.bank_count(item)
+            && have >= goal
+        {
+            self.skip_reason = format!("{have} {item} in the bank, enough (goal {goal})");
+            self.last_reselect = now();
+            return Ok(false);
+        }
+        let ok = if grid(skill).is_some() {
+            // "smeltable" needs the smithy's page (not ported yet): the best ore vein instead.
+            let target = if target.split_whitespace().next() == Some("smeltable") { "best Ore Vein".into() } else { target };
+            let name = self.g.start_card(skill, &target)?;
+            self.target_name = name.clone().unwrap_or_default();
+            if let Some(name) = name {
+                let done = self.rs.known_targets.entry(skill.to_string()).or_default();
+                done.retain(|n| *n != name);
+                done.push(name); // most recent last
+                self.save_state();
+                true
+            } else {
+                false
+            }
+        } else {
+            self.skip_reason = "not ported to Rust yet".into();
+            false
+        };
+        self.last_reselect = now();
+        Ok(ok)
+    }
+
+    fn try_start(&mut self) -> Result<()> {
+        self.skip_reason.clear();
+        if self.start_current()? {
+            (self.failures, self.skips) = (0, 0);
+            let doing = match self.target_name.as_str() {
+                "" => self.current().skill.clone(),
+                t => format!("{}: {t}", self.current().skill),
+            };
+            if doing != self.announced {
+                self.announced = doing.clone();
+                self.event("activity", &doing);
+            }
+            return Ok(());
+        }
+        let rotation = self.cfg.rotation.len();
+        if !self.skip_reason.is_empty() && rotation > 1 {
+            // Not a failure: this activity has nothing to do right now. Move on at once.
+            let reason = self.skip_reason.clone();
+            if !["switched off", "no longer needed", "reached"].iter().any(|w| reason.contains(w)) {
+                let text = format!("{} ({reason})", self.current().skill);
+                self.event("skip", &text);
+            }
+            self.skips += 1;
+            if self.skips < rotation {
+                return self.next_activity(&reason);
+            }
+            warn!("every activity was skipped (last reason: {reason}); trying again in a minute");
+            self.event("warn", &format!("Every activity was skipped (last reason: {reason})"));
+            self.skips = 0;
+            self.quiet_until = now() + 60.0;
+            return Ok(());
+        }
+        self.failures += 1;
+        if self.failures >= 3 && rotation > 1 {
+            return self.next_activity("could not start 3x");
+        }
+        Ok(())
+    }
+
+    pub fn tick(&mut self) -> Result<()> {
+        let t = now();
+        if self.g.win.clear_topmost() {
+            info!("game window was left 'always on top' - cleared");
+        }
+        match self.g.dismiss_popup()? {
+            Some(p) if p.starts_with("YOU DIED") => {
+                warn!("the character died - pressed Respawn");
+                self.event("warn", "The character died; the bot pressed Respawn");
+            }
+            Some(p) if p != "Item Opened" => {
+                let text = format!("Closed a pop-up: {}", p.chars().take(120).collect::<String>());
+                self.event("game", &text);
+            }
+            _ => {}
+        }
+        self.read_save(60.0);
+        let mut st = self.g.status()?;
+        let in_rotation = |s: &str| self.cfg.rotation.iter().any(|a| a.skill == s);
+        if let Some(skill) = st.skill.as_deref()
+            && PAGE_SKILLS.contains(&skill)
+            && !in_rotation(skill)
+        {
+            // The status bar shows Farming while its page is open; look from the activity's own page.
+            let own = self.current().skill.clone();
+            self.g.open_skill(&own)?;
+            st = self.g.status()?;
+        }
+        self.status = Some(st.clone());
+        if !self.picked_start {
+            self.pick_start(&st);
+        }
+        if self.ctl.skip.swap(false, Ordering::SeqCst) && self.cfg.rotation.len() > 1 {
+            let text = format!("Skipped the rest of {} (your button)", self.current().skill);
+            self.event("activity", &text);
+            return self.next_activity("skipped by the user");
+        }
+        if t < self.quiet_until {
+            return Ok(());
+        }
+        if let (Some(skill), Some(level)) = (&st.skill, st.level) {
+            self.levels.insert(skill.clone(), level);
+        }
+        if self.current().rest.contains_key("until")
+            && self.cfg.rotation.len() > 1
+            && let Some((have, goal)) = self.until_reached(&self.current().clone())
+        {
+            let item = until_item(self.current());
+            return self.next_activity(&format!("{have} {item}, goal {goal} reached"));
+        }
+        if self.duration > 0.0 && t - self.started_at >= self.duration {
+            return self.next_activity(&format!("{:.0} min done", self.duration / 60.0));
+        }
+        let skill = self.current().skill.clone();
+        if self.cfg.rotation.len() > 1 && !self.current().is_enabled() {
+            return self.next_activity("switched off");
+        }
+        if st.skill.as_deref() != Some(skill.as_str()) {
+            // One bad read of the status bar is not the end of an activity: look once more.
+            std::thread::sleep(Duration::from_secs(1));
+            st = self.g.status()?;
+            self.status = Some(st.clone());
+        }
+        if st.skill.as_deref() != Some(skill.as_str()) {
+            info!("not doing {skill} (now: {}) -> start", st.skill.as_deref().unwrap_or("nothing"));
+            self.verify = false;
+            return self.try_start();
+        }
+        // No errands yet (smelting, farm, bank, shop): see the port backlog.
+        let mine = st.level;
+        let leveled = matches!((mine, self.level), (Some(m), Some(l)) if m > l);
+        if let Some(m) = mine
+            && self.level.is_none_or(|l| m > l)
+        {
+            self.level = Some(m);
+        }
+        let reselect = self.num("reselect_minutes", 10.0) * 60.0;
+        if self.verify || leveled || t - self.last_reselect >= reselect {
+            let why = if self.verify {
+                "start".to_string()
+            } else if leveled {
+                format!("level {}", mine.unwrap_or(0))
+            } else {
+                "periodic".into()
+            };
+            self.verify = false;
+            info!("check {skill} target ({why})");
+            self.try_start()?;
+        }
+        Ok(())
+    }
+
+    /// The loop. `max_ticks` 0 = until stopped.
+    pub fn run(&mut self, max_ticks: u64) {
+        self.g.guard = Some(self.make_guard());
+        self.watch_front();
+        let mut done = 0;
+        while !self.ctl.stop.load(Ordering::SeqCst) && (max_ticks == 0 || done < max_ticks) {
+            if self.ctl.paused.load(Ordering::SeqCst) {
+                self.state = RunState::Paused;
+                self.ctl.wait(0.5);
+                continue;
+            }
+            done += 1;
+            let result = (|| -> Result<()> {
+                if let Some(guard) = self.g.guard.as_mut() {
+                    guard()?;
+                }
+                if self.state == RunState::Yielding {
+                    info!("you left the game alone - carrying on");
+                }
+                self.state = RunState::Running;
+                self.tick()
+            })();
+            let pause = match result {
+                Ok(()) => self.tick_seconds() * (0.8 + 0.4 * fastrand::f64()),
+                Err(e) if e.is::<UserActive>() => {
+                    // Nothing is half-done that matters: every step starts from a fresh read.
+                    if self.state != RunState::Yielding {
+                        info!("you are using the game - standing back");
+                    }
+                    self.state = RunState::Yielding;
+                    0.3
+                }
+                Err(e) => match e.downcast_ref::<WindowError>() {
+                    Some(we) if we.kind == WindowErrorKind::Minimized => {
+                        warn!("game window minimized - restoring it behind the other windows");
+                        if let Err(e) = self.g.win.restore() {
+                            warn!("could not restore the game window: {e:#}");
+                        }
+                        self.state = RunState::Waiting;
+                        1.5
+                    }
+                    Some(we) => {
+                        warn!("{we} - retry in 10 s");
+                        self.state = RunState::Waiting;
+                        10.0
+                    }
+                    None => {
+                        warn!("tick failed: {e:#}");
+                        10.0
+                    }
+                },
+            };
+            if self.ctl.wait(pause) {
+                break;
+            }
+        }
+        info!("bot stopped");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(json: &str) -> Step {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn minutes_ranges() {
+        assert_eq!(minutes_range(&step(r#"{"skill":"Mining","minutes":[30,20]}"#)), (20.0, 30.0));
+        assert_eq!(minutes_range(&step(r#"{"skill":"Mining","minutes":15}"#)), (15.0, 15.0));
+        assert_eq!(minutes_range(&step(r#"{"skill":"Mining"}"#)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn until_counts_logs_for_trees() {
+        assert_eq!(until_item(&step(r#"{"skill":"Woodcutting","target":"Teak Tree","until":5000}"#)), "Teak Log");
+        assert_eq!(until_item(&step(r#"{"skill":"Mining","target":"Iron Ore","until":3250}"#)), "Iron Ore");
+        assert_eq!(until_item(&step(r#"{"skill":"Smithing","target":"x","item":"Iron Bar"}"#)), "Iron Bar");
+    }
+}

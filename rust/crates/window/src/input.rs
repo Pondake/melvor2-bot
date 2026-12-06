@@ -70,6 +70,14 @@ pub trait InputTarget {
     fn user_idle_seconds(&mut self) -> Option<f64>;
     /// A short stretch of real mouse input. Only while `desktop::may_use_real_mouse` allows it.
     fn real_mouse(&mut self) -> Result<RealMouse>;
+    /// Take the game off "always on top" when a real-mouse stretch left it there; true when cleared.
+    fn clear_topmost(&mut self) -> bool {
+        false
+    }
+    /// Put a minimized game back, behind the other windows and without the focus.
+    fn restore(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 fn lparam_xy(x: i32, y: i32) -> LPARAM {
@@ -215,6 +223,14 @@ impl InputTarget for GameWindow {
 
     fn real_mouse(&mut self) -> Result<RealMouse> {
         RealMouse::begin(self)
+    }
+
+    fn clear_topmost(&mut self) -> bool {
+        GameWindow::clear_topmost(self)
+    }
+
+    fn restore(&mut self) -> Result<()> {
+        GameWindow::restore(self)
     }
 }
 

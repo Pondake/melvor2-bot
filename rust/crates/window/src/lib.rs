@@ -62,6 +62,18 @@ pub fn set_dpi_aware() {
     }
 }
 
+/// Seconds since the user's last input while the game window (found by title) is in front; None
+/// when another window is in front or the game is not found. For guards that cannot hold the window.
+pub fn game_user_idle(title: &str) -> Option<f64> {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
+    let game = unsafe { FindWindowW(None, &HSTRING::from(title)) }.ok()?;
+    let front = unsafe { GetForegroundWindow() };
+    if front.is_invalid() || (front != game && unsafe { GetAncestor(front, GA_ROOT) } != game) {
+        return None;
+    }
+    Some(desktop::user_idle_seconds())
+}
+
 /// Something that yields raw game frames: the live window, or a saved picture for tests.
 pub trait FrameSource {
     /// The client area as RGB, at the game's own size.
@@ -286,6 +298,14 @@ impl<S: FrameSource + InputTarget> ScaledWindow<S> {
 
     pub fn user_idle_seconds(&mut self) -> Option<f64> {
         self.raw.user_idle_seconds()
+    }
+
+    pub fn clear_topmost(&mut self) -> bool {
+        self.raw.clear_topmost()
+    }
+
+    pub fn restore(&mut self) -> Result<()> {
+        self.raw.restore()
     }
 
     /// A real-mouse stretch that takes scaled-frame coordinates.

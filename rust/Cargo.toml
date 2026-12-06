@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/window", "crates/ocr", "crates/game", "crates/store", "crates/save", "crates/probe"]
+members = ["crates/window", "crates/ocr", "crates/game", "crates/store", "crates/save", "crates/bot", "crates/probe"]
 
 [workspace.package]
 edition = "2024"
@@ -14,6 +14,7 @@ regex = "1"
 fastrand = "2"
 ab_glyph = "0.2"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 windows = "0.101"
