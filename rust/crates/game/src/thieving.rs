@@ -76,6 +76,15 @@ static PERCENT_ANY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d\s*%").unw
 static PERCENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+(?:[., ]\d+)?)\s*%").unwrap());
 static XP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\+\s*(\d+)").unwrap());
 static SECONDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+[.,]\d+)\s*s\b").unwrap());
+static SECONDS_NO_DOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\D)(\d)(\d{2})\s*s\b").unwrap());
+
+/// Seconds per attempt: "3.00s", or "@ 285s" with the dot lost after the clock icon (2026-12-06).
+pub fn parse_seconds(text: &str) -> Option<f64> {
+    if let Some(c) = SECONDS.captures(text) {
+        return c[1].replace(',', ".").parse().ok();
+    }
+    SECONDS_NO_DOT.captures(text).and_then(|c| format!("{}.{}", &c[1], &c[2]).parse().ok())
+}
 
 /// The value read most often; a tie goes to the one read first.
 fn vote(values: &[i64]) -> Option<i64> {
@@ -288,8 +297,7 @@ impl<S: FrameSource> Game<S> {
                     let dy = btn.cy() - ln.cy();
                     (ln.cx() - btn.cx()).abs() < s_x && s_up0 < dy && dy < s_up1
                 })
-                .find_map(|ln| SECONDS.captures(&ln.text))
-                .and_then(|c| c[1].replace(',', ".").parse().ok());
+                .find_map(|ln| parse_seconds(&ln.text));
             targets.push(ThiefTarget {
                 name: title_case(name_line.text.trim()),
                 success,
@@ -534,6 +542,15 @@ mod tests {
         assert_eq!(parse_chance("3664"), Some(36.64));
         assert_eq!(parse_chance("100,00"), Some(100.0));
         assert_eq!(parse_chance("123456"), None);
+    }
+
+    #[test]
+    fn seconds_with_and_without_the_dot() {
+        assert_eq!(parse_seconds("3.00s"), Some(3.0));
+        assert_eq!(parse_seconds("@ 285s"), Some(2.85));
+        assert_eq!(parse_seconds("6,00 s"), Some(6.0));
+        assert_eq!(parse_seconds("Waiting"), None);
+        assert_eq!(parse_seconds("23m 58s"), None);
     }
 
     #[test]

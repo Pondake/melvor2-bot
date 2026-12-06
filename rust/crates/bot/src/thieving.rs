@@ -111,6 +111,22 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.thieving_cfg().get(key).and_then(Value::as_f64).unwrap_or(default)
     }
 
+    /// The Thieving header's HP and food, the food count checked against the game's save. The chest icon
+    /// in front of the count can read as a digit: 1,145 Glowfin came back as "81143" (2026-12-06). The
+    /// save is up to a minute old, so a lower read (food eaten since) stands.
+    pub(crate) fn thief_vitals(&mut self) -> Result<Vitals> {
+        let mut v = self.g.read_vitals()?;
+        if let Some(saved) = self.slot_food("Thieving")
+            && v.food_count.is_none_or(|n| n > saved + 50)
+        {
+            if v.food_count.is_some() {
+                info!("thieving: header reads {:?} food, the save says {saved} - taking the save", v.food_count);
+            }
+            v.food_count = Some(saved);
+        }
+        Ok(v)
+    }
+
     /// Keep the measured HP bar ends in the state file.
     pub(crate) fn sync_bar_extent(&mut self) {
         let now: BTreeMap<_, _> = self.g.bar_extent.iter().map(|(k, v)| (k.clone(), *v)).collect();
@@ -162,7 +178,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             eaten += 1;
             self.thief.eats += 1;
             sleep(Duration::from_millis(500));
-            v = self.g.read_vitals()?;
+            v = self.thief_vitals()?;
             duds = if v.hp.is_some_and(|hp| hp <= before) { duds + 1 } else { 0 };
             if duds >= 3 {
                 // Eating that does not heal means no food is left, whatever the header count says: on
@@ -227,14 +243,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if !self.g.open_skill("Thieving")? {
             return Ok(false);
         }
-        let mut v = self.g.read_vitals()?;
+        let mut v = self.thief_vitals()?;
         for _ in 0..2 {
             // A low count is read again before a trip to the bank.
             if v.food_count.unwrap_or(0) >= need {
                 break;
             }
             sleep(Duration::from_millis(600));
-            let again = self.g.read_vitals()?;
+            let again = self.thief_vitals()?;
             if again.food_count.unwrap_or(0) > v.food_count.unwrap_or(0) {
                 v = again;
             }
@@ -256,7 +272,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 if !self.g.open_skill("Thieving")? {
                     return Ok(false);
                 }
-                v = self.g.read_vitals()?;
+                v = self.thief_vitals()?;
                 if v.food_count.unwrap_or(0) >= need || self.g.bank.food_already_equipped {
                     break;
                 }
@@ -516,14 +532,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if !self.g.open_skill("Thieving")? {
             return Ok(false);
         }
-        let mut v = self.g.read_vitals()?;
+        let mut v = self.thief_vitals()?;
         for _ in 0..2 {
             // One unreadable look is common; read again before giving up.
             if v.hp.is_some() && v.hp_max.is_some_and(|m| m > 0) {
                 break;
             }
             sleep(Duration::from_millis(500));
-            v = self.g.read_vitals()?;
+            v = self.thief_vitals()?;
         }
         self.thief.vitals = Some(v);
         let (Some(mut hp), Some(hp_max)) = (v.hp, v.hp_max.filter(|m| *m > 0)) else {
@@ -549,7 +565,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             eaten += 1;
             self.thief.eats += 1;
-            v = self.g.read_vitals()?;
+            v = self.thief_vitals()?;
             self.thief.vitals = Some(v);
             match v.hp {
                 Some(now_hp) => {

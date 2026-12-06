@@ -80,6 +80,15 @@ pub struct Smithy {
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
+    /// A bar that did not start rests 2 h; kept in the state file so a restart does not try it at once
+    /// (Mithril Bar without Coal was pressed again after every restart).
+    fn note_smelt_failed(&mut self, bar: String) {
+        let t = now();
+        self.smithy.failed.insert(bar.clone(), t);
+        self.rs.smelt_failed.insert(bar, t);
+        self.save_state();
+    }
+
     fn smelting_rules(&self) -> Vec<(String, i64, Option<i64>)> {
         let rules = self.cfg.rest.get("smelting").and_then(|s| s.get("rules")).and_then(Value::as_array);
         rules
@@ -155,7 +164,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 }
                 info!("rule: {rule_bar} ore {have} >= {min_ore} -> smelt {bar}");
                 if !self.g.smelt(&bar)? {
-                    self.smithy.failed.insert(bar, now()); // not even pressed (no Create)
+                    self.note_smelt_failed(bar); // not even pressed (no Create)
                     continue;
                 }
                 if !self.g.dry_run {
@@ -167,7 +176,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     };
                     if !started {
                         info!("smelting: {bar} did not start (another ingredient missing?) - not again for 2 h");
-                        self.smithy.failed.insert(bar, now());
+                        self.note_smelt_failed(bar);
                         continue;
                     }
                 }
@@ -207,7 +216,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             // 6 s, and the next errand round would start it again). Rest it like a bar that did not start.
             info!("smelting stopped within a minute (an ingredient ran out?) - that bar not again for 2 h");
             if let Some(bar) = self.smithy.bar.take() {
-                self.smithy.failed.insert(bar, now());
+                self.note_smelt_failed(bar);
             }
         } else {
             info!("smelting finished");

@@ -142,6 +142,9 @@ pub struct RustState {
     /// Food -> when the bank search did not find it (passed over for an hour).
     #[serde(default)]
     pub food_missing: BTreeMap<String, f64>,
+    /// Bar -> when it last did not start (rests 2 h).
+    #[serde(default)]
+    pub smelt_failed: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,6 +222,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     pub fn new(mut g: Game<S>, cfg: Config, ctl: Arc<Controls>, state_path: Option<PathBuf>) -> Self {
         let rs: RustState = state_path.as_ref().and_then(|p| melvor_store::load(p).ok()).unwrap_or_default();
         g.bar_extent.extend(rs.bar_extent.iter().map(|(k, v)| (k.clone(), *v)));
+        let smithy = smithing::Smithy { failed: rs.smelt_failed.clone(), ..Default::default() };
         Self {
             g,
             cfg,
@@ -245,7 +249,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             save_read_at: 0.0,
             game_front_at: Arc::new(AtomicU64::new(0)),
             fire_look: 0.0,
-            smithy: smithing::Smithy::default(),
+            smithy,
             fishing: Default::default(),
             thief: Default::default(),
         }

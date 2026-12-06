@@ -63,7 +63,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     /// Pieces of the food selected for an activity, from the game's save; None when it cannot be read.
-    fn slot_food(&mut self, activity: &str) -> Option<i64> {
+    pub(crate) fn slot_food(&mut self, activity: &str) -> Option<i64> {
         self.read_save(30.0);
         let save = self.save.as_ref()?;
         match save.selected_food(activity).ok()? {
