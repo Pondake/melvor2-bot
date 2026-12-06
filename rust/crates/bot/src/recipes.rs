@@ -66,7 +66,7 @@ pub fn recipe_order(recipes: &[Recipe], made: &std::collections::BTreeMap<String
 
 impl<S: FrameSource + InputTarget> Bot<S> {
     /// A number in a config section (`cooking.min_raw`).
-    fn sub_num(&self, section: &str, key: &str, default: f64) -> f64 {
+    pub(crate) fn sub_num(&self, section: &str, key: &str, default: f64) -> f64 {
         self.cfg.rest.get(section).and_then(|s| s.get(key)).and_then(Value::as_f64).unwrap_or(default)
     }
 

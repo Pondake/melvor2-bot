@@ -3,7 +3,7 @@
 //!
 //! So far the card skills (Mining, Woodcutting, Astrology) and the recipe skills (Cooking, Firemaking,
 //! Fletching, Runecrafting, Crafting, Herblore, Smithing) are started; every other step is skipped
-//! with "not ported to Rust yet". The errands (smelting, farm, bank, shop) are not here yet.
+//! with "not ported to Rust yet". Of the errands only smelting is here (farm, bank, shop are not).
 //! Levels and bank counts come from the game's save file (`melvor-save`) when it can be read.
 
 use std::collections::BTreeMap;
@@ -22,8 +22,10 @@ use serde_json::Value;
 use tracing::{info, warn};
 
 mod recipes;
+mod smithing;
 
 pub use recipes::{RECIPE_SKILLS, goal_level, recipe_order};
+pub use smithing::{BAR_ORDER, better_bars, ore_for_bar};
 
 /// Skills whose page shows in the status bar while it is open.
 pub const PAGE_SKILLS: &[&str] = &["Farming"];
@@ -164,6 +166,8 @@ pub struct Bot<S: FrameSource + InputTarget> {
     pub game_front_at: Arc<AtomicU64>,
     /// Last look at the log count while burning.
     fire_look: f64,
+    /// The smelting errand's memory.
+    smithy: smithing::Smithy,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -195,6 +199,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             save_read_at: 0.0,
             game_front_at: Arc::new(AtomicU64::new(0)),
             fire_look: 0.0,
+            smithy: smithing::Smithy::default(),
         }
     }
 
@@ -457,8 +462,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(false);
         }
         let ok = if grid(skill).is_some() {
-            // "smeltable" needs the smithy's page (not ported yet): the best ore vein instead.
-            let target = if target.split_whitespace().next() == Some("smeltable") { "best Ore Vein".into() } else { target };
+            let target = if skill == "Mining" && target.split_whitespace().next() == Some("smeltable") {
+                self.smeltable_ore()?.unwrap_or_else(|| "best Ore Vein".into())
+            } else {
+                target
+            };
             let name = self.g.start_card(skill, &target)?;
             self.target_name = name.clone().unwrap_or_default();
             if let Some(name) = name {
@@ -563,6 +571,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if t < self.quiet_until {
             return Ok(());
         }
+        if self.hold_for_smelting()? {
+            return Ok(());
+        }
         if let (Some(skill), Some(level)) = (&st.skill, st.level) {
             self.levels.insert(skill.clone(), level);
         }
@@ -591,7 +602,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.verify = false;
             return self.try_start();
         }
-        // No errands yet (smelting, farm, bank, shop): see the port backlog.
+        // The errands come after the activity. Farm, bank and shop are not ported yet.
+        if self.smelt_errand()? {
+            return Ok(());
+        }
         if skill == "Firemaking" && self.tend_fire()? {
             return Ok(());
         }

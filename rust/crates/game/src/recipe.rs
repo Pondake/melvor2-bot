@@ -355,6 +355,11 @@ impl<S: FrameSource> Game<S> {
         Ok(recipes)
     }
 
+    /// A card by its exact name on the cards' part of the page (icon scraps taken off).
+    pub(crate) fn find_named_card(&mut self, name: &str) -> Result<Option<Line>> {
+        Ok(find(&named(&self.read_union(0.24, 0.12, 0.57, 0.95)?), name, 0.85).cloned())
+    }
+
     /// A recipe card by name. At small UI scales a long name wraps ("Headless" / "Arrows") and is read
     /// whole one time and cut the next: a card whose name starts with the other counts too.
     fn find_card(&mut self, name: &str) -> Result<Option<Line>> {

@@ -8,6 +8,7 @@ pub mod grid;
 pub mod nav;
 pub mod recipe;
 pub mod small;
+pub mod smithing;
 pub mod text;
 
 use std::sync::LazyLock;
@@ -21,6 +22,7 @@ use regex::Regex;
 
 pub use nav::UserActive;
 pub use recipe::{Recipe, RecipeMemory};
+pub use smithing::RecipeIo;
 pub use text::{SKILLS, find, find_all, find_vs, is_button, norm, same_item, similar, split_merged_skill};
 
 /// Sidebar skill rows are this many px apart at UI scale 1.0; their pitch gives the real UI scale.
