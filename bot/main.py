@@ -1664,6 +1664,10 @@ class Bot:
             again = self.g.read_vitals()
             if (again.food_count or 0) > (v.food_count or 0):
                 v = self.vitals = again
+        return self._thieving_fed(v, need, tcfg)
+
+    def _thieving_fed(self, v, need: int, tcfg: dict, retry: bool = True) -> bool:
+        """Equip food when short, eat up, then pick and start the target (the rest of start_thieving)."""
         if (v.food_count or 0) < need:
             # The Cooking page counts food in the slots too: all Trout sat in the Combat slot and the
             # bank had none ("Trout not found"). Try the next food then.
@@ -1688,6 +1692,11 @@ class Bot:
         v = self.eat_up(v, self.g.eat, self.g.read_vitals, "thieving")
         if v.food_count == 0:
             self.stop_thieving()
+            if retry:
+                # The header showed food that is not there (an empty slot read as "80"), so the count never
+                # asked for new food and Thieving was skipped every round with 700 Glowfin in the bank.
+                log.info("thieving: the header count was wrong - equipping food")
+                return self._thieving_fed(v, need, tcfg, retry=False)
             self.skip_reason = "no food left (eating did not heal)"
             return False
         if v.hp is not None and v.hp_max and v.hp >= v.hp_max:
