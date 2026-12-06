@@ -4,7 +4,9 @@
 //! `read` / `read_union`, the status bar (`Game::status`), the GP rate in it and the sidebar levels.
 //! Regions are fractions of the client size; pixel offsets are reference px through `Game::px`.
 
+pub mod grid;
 pub mod nav;
+pub mod small;
 pub mod text;
 
 use std::sync::LazyLock;
@@ -120,6 +122,8 @@ pub struct Game<S: FrameSource> {
     pub stuck_count: u32,
     /// Where pictures of trouble go (`stuck.png`); None: not kept.
     pub logs_dir: Option<std::path::PathBuf>,
+    /// skill -> (card name, type) of the last grid scan.
+    pub last_cards: std::collections::HashMap<String, Vec<(String, String)>>,
 }
 
 impl<S: FrameSource> Game<S> {
@@ -138,6 +142,7 @@ impl<S: FrameSource> Game<S> {
             real_ok: None,
             stuck_count: 0,
             logs_dir: None,
+            last_cards: Default::default(),
         })
     }
 

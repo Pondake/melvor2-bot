@@ -10,6 +10,7 @@ anyhow.workspace = true
 image.workspace = true
 regex.workspace = true
 fastrand.workspace = true
+ab_glyph.workspace = true
 tracing.workspace = true
 melvor-ocr.workspace = true
 melvor-window.workspace = true
