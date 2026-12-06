@@ -120,16 +120,55 @@ The Python updater installs whatever `MelvorBot.exe` the latest GitHub release c
   SHA-256 (`sha2`), rename the running exe to `.exe.old`, move the new one in, start it detached, exit.
 - The release workflow then runs `cargo build --release` in `rust/` instead of PyInstaller.
 
+## Data sources besides the screen
+
+The screen stays the only way to know where to click. For state (numbers the bot decides on) there
+are better sources than OCR, in this order of value:
+
+1. **The save file** (approved by the user for this use). The game rewrites
+   `<save folder>\save_<uuid>.sav` (~176 KB) every 10 s. It holds the whole game state: skill levels
+   and xp, bank counts, the current action, equipped food, probably HP. The file is binary with an
+   entropy of 8.0, so compressed or encrypted (not plain zlib or JSON). The format is found by reading
+   the game's own serializer (the managed `GamesByMalcs.Melvor2.dll`, e.g. with `ilspycmd`). Rules:
+   - Read-only. Always work on a copy of the `.sav`; never write to the save or the game folder.
+   - No key, user id or save id in this public repository. If a key is needed, derive it at runtime
+     the way the game does, or read it from the game's own files at runtime.
+   - The format goes into `rust/SAVE_FORMAT.md` and a `save` crate (decode to typed structs, serde).
+   - What it should replace first: equipped food count and HP (a misread food count once let the
+     character die), skill levels (the sidebar read is fragile, see the 0.976 bug), bank counts
+     (today learned piece by piece from item notices), the current action (status bar).
+   - The save is up to 10 s old. Use it for decisions that tolerate that (levels, stock, food
+     planning); keep the screen for anything within a fight or a click sequence.
+   - A game update can change the format: the decoder checks a version field (or fails loudly) and
+     the bot falls back to OCR.
+2. **Glyph matching for numbers** (approved). The game draws its numbers in one fixed font. Template
+   matching of digit glyphs (cut from saved frames, per UI scale, after `ScaledWindow` brings frames to
+   the tuned scale) is fast and exact where Windows OCR drops a lone "0", turns "/" into "1" or loses a
+   decimal point. Windows OCR stays the fallback and stays the reader for words.
+3. **`godot.log`** (`%APPDATA%\Games By Malcs\Melvor Idle 2\logs\godot.log`): written live, e.g.
+   `Loading Game Page: '"MelvorBase:Thieving"'` and `Page Loaded in 00:00:00.06`. It only reports
+   after the fact, so it is a cheap confirmation that a page change happened (instead of an OCR pass
+   over the title), never a source for decisions. Tail the content; the file's mtime does not change.
+
+Ruled out: UI Automation (the Godot window exposes no elements) and reading process memory (brittle
+across updates and intrusive).
+
 ## Never two bots on the game
 
 The installed Python bot plays around the clock. Until the switch-over:
 
-- Only read-only tools touch the live game (`probe`: capture and OCR, no input).
+- Read-only tools (`probe`: capture and OCR, no input) may run beside it.
 - The Rust bot, once it exists, refuses to start while another bot runs (a named mutex that both bots
   take, plus a process check for `MelvorBot.exe` and `pythonw -m bot.gui` for the Python versions that
   have no mutex).
-- Testing actions live means stopping the Python bot first (see `CLAUDE.md`, "Starting the bot from an
-  agent session") and starting it again afterwards.
+- Live tests with clicks are allowed (the user's OK), with the Python bot stopped for exactly as long
+  as the test needs:
+  1. Make sure no fight runs and Thieving is not below 45% HP; otherwise press Stop in the game first.
+  2. `Stop-Process -Name MelvorBot`.
+  3. Run the test. Never press Escape in the game.
+  4. Start the bot again detached: `Invoke-CimMethod -ClassName Win32_Process -MethodName Create
+     -Arguments @{CommandLine='"<LOCALAPPDATA>\Programs\MelvorBot\MelvorBot.exe" --start';
+     CurrentDirectory='<LOCALAPPDATA>\Programs\MelvorBot'}`.
 
 ## Testing
 
