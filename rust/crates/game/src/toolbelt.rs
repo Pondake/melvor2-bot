@@ -89,7 +89,8 @@ pub fn read_toolbelt(title: &str, panel: &[Line], px: &dyn Fn(f64) -> i32) -> Op
     let start = top.iter().find(|l| l.text.to_lowercase().contains("bonuses")).map(|l| l.cy());
     let bonuses = top
         .iter()
-        .filter(|l| start.is_some_and(|s| l.cy() > s) && BONUS.is_match(l.text.trim()))
+        // A bonus has words: the sale price ("8,750") and a lone "+25" sit in the same column.
+        .filter(|l| start.is_some_and(|s| l.cy() > s) && BONUS.is_match(l.text.trim()) && l.text.chars().any(char::is_alphabetic))
         .map(|l| l.text.trim().to_string())
         .collect();
     // "Sell 1 for 8,750 GP" with a piece in the bank, "Sell 0 for 0 GP" for a placeholder (a zero
@@ -217,6 +218,7 @@ mod tests {
             l("Slot: Firemaking Utility", 40),
             l("Bonuses", 70),
             l("+5% Prayer Points", 100),
+            l("8,750", 130),
             l("Equip to Toolbelt", 200),
             l("Equip To: Firemaking Utility 1", 240),
             l("Will Replace: Fireflies in a Jar (Firemaking) (1)", 270),
