@@ -151,6 +151,7 @@ class Bot:
         self.thief_xp: dict = {}  # NPC or stall -> [xp per success, seconds per attempt], kept across surveys
         self.thief_phase: list = []  # ["npc" | "stall", since, stall name]: stalls get a share of the time
         self.stall_runs: dict[str, float] = {}  # stall -> when it was last stolen from
+        self.max_hits: dict[str, int] = {}  # Thieving target / monster -> max hit seen on the HP bar
         self.thief_best: tuple[str, str] | None = None  # (location, NPC or stall) the last survey ranking chose
         self.auto_eat_short: dict = {}  # last opponent whose max hit was above the auto-eat line
         self.too_hard: dict[str, dict] = {}  # monster -> {"t", "why"}: left because it ate the food too fast
@@ -290,6 +291,7 @@ class Bot:
         self.thief_xp = {k: v for k, v in data.get("thief_xp", {}).items() if (v[0] or 0) <= self.THIEF_XP_MAX}
         self.thief_phase = data.get("thief_phase", [])
         self.stall_runs = data.get("stall_runs", {})
+        self.max_hits = data.get("max_hits", {})
         self.auto_eat_short = data.get("auto_eat_short", {})
         self.too_hard = data.get("too_hard", {})
         self.drop_misread_too_hard()
@@ -334,7 +336,7 @@ class Bot:
         v = self.vitals
         data = {"food": self.food, "food_read_at": self.food_read_at, "fish_table": self.fish_table,
                 "fish_read_at": self.fish_read_at, "cooking_level": self.cooking_level,
-                "cooking_next": self.cooking_next, "fire_logs": self.fire_logs, "fire_next": self.fire_next, "known_targets": self.known_targets, "shop": self.shop, "ranch": self.ranch, "ranch_lands": getattr(self, "ranch_lands", []), "cards": self.cards, "gear": self.gear, "events": self.events[-400:], "slayer": self.slayer, "gold_seen": self.gold_seen, "plot_prices": self.plot_prices, "cycle": self.cycle_state(), "recipe_raw": self.recipe_raw, "thief_survey": getattr(self, "thief_survey", {}), "thief_xp": getattr(self, "thief_xp", {}), "thief_phase": getattr(self, "thief_phase", []), "stall_runs": getattr(self, "stall_runs", {}), "auto_eat_short": getattr(self, "auto_eat_short", {}), "too_hard": getattr(self, "too_hard", {}), "item_catalog": getattr(self, "item_catalog", {}), "quest": getattr(self, "quest", {}), "recipe_index": getattr(self, "recipe_index", {}), "gear_req": getattr(self, "gear_req", {}), "gear_req_skill": getattr(self, "gear_req_skill", {}), "goals_done": getattr(self, "goals_done", {}), "weapon": getattr(self, "weapon", {}), "hunt_survey": getattr(self, "hunt_survey", {}), "jars_on": getattr(self, "jars_on", {}), "jars_locked": getattr(self, "jars_locked", {}), "stance_map": getattr(self, "stance_map", {}), "recipes_made": getattr(self, "recipes_made", {}), "gp_rate": getattr(self, "gp_rate", {}), "game_build": getattr(self, "game_build", None), "bar_extent": dict(self.g.bar_extent),
+                "cooking_next": self.cooking_next, "fire_logs": self.fire_logs, "fire_next": self.fire_next, "known_targets": self.known_targets, "shop": self.shop, "ranch": self.ranch, "ranch_lands": getattr(self, "ranch_lands", []), "cards": self.cards, "gear": self.gear, "events": self.events[-400:], "slayer": self.slayer, "gold_seen": self.gold_seen, "plot_prices": self.plot_prices, "cycle": self.cycle_state(), "recipe_raw": self.recipe_raw, "thief_survey": getattr(self, "thief_survey", {}), "thief_xp": getattr(self, "thief_xp", {}), "thief_phase": getattr(self, "thief_phase", []), "stall_runs": getattr(self, "stall_runs", {}), "max_hits": getattr(self, "max_hits", {}), "auto_eat_short": getattr(self, "auto_eat_short", {}), "too_hard": getattr(self, "too_hard", {}), "item_catalog": getattr(self, "item_catalog", {}), "quest": getattr(self, "quest", {}), "recipe_index": getattr(self, "recipe_index", {}), "gear_req": getattr(self, "gear_req", {}), "gear_req_skill": getattr(self, "gear_req_skill", {}), "goals_done": getattr(self, "goals_done", {}), "weapon": getattr(self, "weapon", {}), "hunt_survey": getattr(self, "hunt_survey", {}), "jars_on": getattr(self, "jars_on", {}), "jars_locked": getattr(self, "jars_locked", {}), "stance_map": getattr(self, "stance_map", {}), "recipes_made": getattr(self, "recipes_made", {}), "gp_rate": getattr(self, "gp_rate", {}), "game_build": getattr(self, "game_build", None), "bar_extent": dict(self.g.bar_extent),
                 "learn_queue": getattr(self, "learn_queue", []), "step_runs": getattr(self, "step_runs", {}), "armour_checked": getattr(self, "armour_checked", None), "inventory": self.inventory, "shop_read_at": self.shop_read_at, "catalog": self.catalog, "levels": self.levels,
                 "vitals": [v.hp, v.hp_max, v.food_heal, v.food_count] if v else None}
         try:
@@ -1651,6 +1653,16 @@ class Bot:
     def backup_eat_limit(self, v, eat_below_pct: float) -> float:
         """HP under which the bot eats itself, next to the game's own auto-eat."""
         auto, max_hit = self.g.hp_markers(v.hp, v.hp_max)
+        # The max-hit marker is not always read: at a Crafting Stall it came back as None, the limit fell to the
+        # auto-eat line (97 of 400), and a hit of up to 109 killed the character (2026-12-06 09:42). A target's
+        # max hit does not change: keep the highest one seen for it.
+        key = (self.status.detail if self.status and self.status.detail else "") or getattr(self, "target_name", "")
+        if key:
+            if max_hit:
+                if max_hit > self.max_hits.get(key, 0) and not (v.hp_max and max_hit >= v.hp_max * 0.6):
+                    self.max_hits[key] = max_hit
+            elif self.max_hits.get(key):
+                max_hit = self.max_hits[key]
         if auto is None and max_hit is None:
             hp_max = v.hp_max or getattr(self, "last_hp_max", None) or 0
             return hp_max * eat_below_pct / 100  # no markers read: the old percentage
