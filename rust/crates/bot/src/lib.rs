@@ -683,7 +683,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(());
         }
         if let (Some(skill), Some(level)) = (&st.skill, st.level) {
-            self.levels.insert(skill.clone(), level);
+            // The save knows the level: a screen read never overrides it (the sidebar once read
+            // the Runecrafting row as Crafting, twice).
+            let saved = self.save.as_ref().is_some_and(|s| s.skill_levels().iter().any(|(k, _)| k == skill));
+            if !saved {
+                self.levels.insert(skill.clone(), level);
+            }
         }
         if self.current().rest.contains_key("until")
             && self.cfg.rotation.len() > 1
