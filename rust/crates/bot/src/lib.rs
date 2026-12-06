@@ -30,6 +30,7 @@ mod combat;
 mod farm;
 mod fishing;
 mod gear;
+mod learn;
 mod makes;
 mod quest;
 mod ranged;
@@ -170,6 +171,15 @@ pub struct RustState {
     /// Skill -> when a jar could not go on or could not be made (rests a day).
     #[serde(default)]
     pub jars_locked: BTreeMap<String, f64>,
+    /// Item ids any save's bank held (placeholders included): a new id is a new item.
+    #[serde(default)]
+    pub items_seen: std::collections::BTreeSet<String>,
+    /// New items waiting to be looked up in the bank.
+    #[serde(default)]
+    pub learn_queue: Vec<String>,
+    /// Items learned from their bank panel: name -> kind and description.
+    #[serde(default)]
+    pub item_catalog: BTreeMap<String, learn::CatalogItem>,
     /// Farming tab -> gold price of its next plot for sale.
     #[serde(default)]
     pub plot_prices: BTreeMap<String, i64>,
@@ -401,6 +411,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     self.levels.insert(skill, level);
                 }
                 self.save = Some(save);
+                self.note_new_items();
             }
             Err(e) => warn!("save not read: {e:#}"),
         }

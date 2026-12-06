@@ -63,7 +63,7 @@ re!(WILL_REPLACE, r"^.*Will Replace\W*");
 re!(COUNT_SUFFIX, r"\s*\(\d+\)\s*$");
 re!(UPGRADE_WORDS, r"Upgrades into|Upgrade Item|Select Upgrade");
 re!(DESC_STOP, r"Found in|Stack Value|Sell Item");
-re!(PANEL_TABS, r"Selected Item|Bank Settings");
+re!(PANEL_TABS, r"\S*lected Item|Bank Settings");
 re!(SPACES, r"\s+");
 re!(STACK_TAIL, r"\s\S{1,2}\s[\d,]+$");
 re!(SEEDS_NAME, r"\bSeeds?$");
@@ -403,8 +403,8 @@ pub fn item_description(panel: &[Line], name: &str, cut_y: f64) -> ItemInfo {
     let text = PANEL_TABS.replace_all(&text, " "); // the panel's tabs
     let text = SPACES.replace_all(&text, " ");
     let text = STACK_TAIL.replace(text.trim(), "").to_string(); // "[chest] 170": the stack
-    // "o o Trout 66": icons, title, price.
-    let front = Regex::new(&format!(r"^.{{0,8}}?{}\s+[\d,]+\s*", regex::escape(name))).unwrap();
+    // "o o Trout 66", "Bird Nest a 28", "Trout '66": icons, title, an icon scrap, price.
+    let front = Regex::new(&format!(r"(?i)^.{{0,8}}?{}\s+(?:\S{{1,2}}\s+)?\W?[\d,]+\s*", regex::escape(name))).unwrap();
     let text = front.replace(&text, "").trim().to_string();
     let mut kind = KIND_PATTERNS.iter().find(|(_, re)| re.is_match(&text)).map(|(k, _)| *k);
     if kind.is_none() && SEEDS_NAME.is_match(name) {
@@ -1185,6 +1185,12 @@ mod tests {
         assert_eq!(item_description(&seeds, "Potato Seeds", 1000.0).kind, "seed");
         let potion = [l("Fishing Potion P1-A", 2160, 110, 160, 24), l("Consumable: Yes", 2160, 150, 200, 18)];
         assert_eq!(item_description(&potion, "Fishing Potion P1-A", 1000.0).kind, "gear");
+        // Live 2026-12-06: the tab "Selected Item" read as "!lected Item" on the title's row.
+        let nest = [l("!lected Item Bird Nest a 28", 2100, 110, 300, 24), l("Contains low level Seeds for Farming.", 2160, 150, 300, 18)];
+        let info = item_description(&nest, "Bird Nest", 1000.0);
+        assert_eq!((info.kind.as_str(), info.text.as_str()), ("container", "Contains low level Seeds for Farming."));
+        let trout = [l("!lected Item Trout '66", 2100, 110, 300, 24), l("Food Heals for. +152", 2160, 150, 300, 18)];
+        assert_eq!(item_description(&trout, "Trout", 1000.0).text, "Food Heals for. +152");
     }
 
     #[test]

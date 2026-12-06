@@ -419,9 +419,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// none of are skipped (a bank lookup costs about 12 s). True when the bank was visited.
     fn open_containers(&mut self) -> Result<bool> {
         let mut names = self.sub_list("open_items", "names").unwrap_or_default();
-        for always in ALWAYS_OPEN {
-            if !names.iter().any(|n| n == always) {
-                names.push(always.to_string());
+        // Containers the bot learned (`item_catalog` kind "container") open without a config edit.
+        for extra in ALWAYS_OPEN.iter().map(|s| s.to_string()).chain(self.learned_containers()) {
+            if !names.contains(&extra) {
+                names.push(extra);
             }
         }
         let mut visited = false;
@@ -526,6 +527,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if t - self.shop.open_at >= open_every && !self.bank_full() {
             self.shop.open_at = t;
             visited |= self.open_containers()?;
+        }
+        if !self.rs.learn_queue.is_empty() {
+            visited |= self.learn_items()?;
         }
         if self.sub_flag("sell", "enabled", true) && t - self.shop.spare_at >= open_every {
             self.shop.spare_at = t;
