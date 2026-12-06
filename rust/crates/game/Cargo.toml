@@ -1,6 +1,6 @@
 [package]
 name = "melvor-game"
-description = "Game reads built on OCR text: UI scale, status bar, sidebar levels."
+description = "Game reads and actions built on OCR text: UI scale, status bar, navigation, pop-ups."
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
@@ -9,5 +9,7 @@ publish.workspace = true
 anyhow.workspace = true
 image.workspace = true
 regex.workspace = true
+fastrand.workspace = true
+tracing.workspace = true
 melvor-ocr.workspace = true
 melvor-window.workspace = true

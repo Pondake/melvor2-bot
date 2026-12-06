@@ -4,6 +4,7 @@
 //! `read` / `read_union`, the status bar (`Game::status`), the GP rate in it and the sidebar levels.
 //! Regions are fractions of the client size; pixel offsets are reference px through `Game::px`.
 
+pub mod nav;
 pub mod text;
 
 use std::sync::LazyLock;
@@ -15,7 +16,8 @@ use melvor_ocr::{Line, Ocr, Region};
 use melvor_window::{FrameSource, ScaledWindow, py_round};
 use regex::Regex;
 
-pub use text::{SKILLS, find, find_vs, norm, similar, split_merged_skill};
+pub use nav::UserActive;
+pub use text::{SKILLS, find, find_all, find_vs, is_button, norm, similar, split_merged_skill};
 
 /// Sidebar skill rows are this many px apart at UI scale 1.0; their pitch gives the real UI scale.
 pub const SIDEBAR_PITCH: f64 = 41.0;
@@ -108,6 +110,16 @@ pub struct Game<S: FrameSource> {
     scale_failed_at: Option<Instant>,
     /// The last successful measurement of the game's real UI scale.
     pub measured_scale: Option<f64>,
+    /// Skip clicks that change what the character does (`click(.., action = true)`).
+    pub dry_run: bool,
+    /// Called before every click; returns `UserActive` when the bot has to stand back.
+    pub guard: Option<Box<dyn FnMut() -> Result<()>>>,
+    /// May the real mouse be used now? None: never.
+    pub real_ok: Option<Box<dyn FnMut() -> bool>>,
+    /// Skill pages in a row that would not open (a picture is kept at the third).
+    pub stuck_count: u32,
+    /// Where pictures of trouble go (`stuck.png`); None: not kept.
+    pub logs_dir: Option<std::path::PathBuf>,
 }
 
 impl<S: FrameSource> Game<S> {
@@ -121,6 +133,11 @@ impl<S: FrameSource> Game<S> {
             scale_at: None,
             scale_failed_at: None,
             measured_scale: None,
+            dry_run: false,
+            guard: None,
+            real_ok: None,
+            stuck_count: 0,
+            logs_dir: None,
         })
     }
 

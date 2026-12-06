@@ -68,6 +68,8 @@ pub trait InputTarget {
     /// Seconds since the user's last input while the game is in front; None when it is not
     /// (then the user is not playing).
     fn user_idle_seconds(&mut self) -> Option<f64>;
+    /// A short stretch of real mouse input. Only while `desktop::may_use_real_mouse` allows it.
+    fn real_mouse(&mut self) -> Result<RealMouse>;
 }
 
 fn lparam_xy(x: i32, y: i32) -> LPARAM {
@@ -117,7 +119,7 @@ impl GameWindow {
     }
 
     fn topmost(&self) -> bool {
-        unsafe { GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+        is_topmost(self.hwnd)
     }
 
     /// Take the game off "always on top" when no real-mouse stretch runs. `RealMouse` lifts it for a
@@ -130,11 +132,6 @@ impl GameWindow {
         unsafe {
             SetWindowPos(self.hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).is_ok()
         }
-    }
-
-    /// A short stretch of real mouse input. Only while `desktop::may_use_real_mouse` allows it.
-    pub fn real_mouse(&mut self) -> Result<RealMouse<'_>> {
-        RealMouse::begin(self)
     }
 
     fn to_screen(&self, x: i32, y: i32) -> (i32, i32) {
@@ -215,6 +212,10 @@ impl InputTarget for GameWindow {
         }
         Some(desktop::user_idle_seconds())
     }
+
+    fn real_mouse(&mut self) -> Result<RealMouse> {
+        RealMouse::begin(self)
+    }
 }
 
 /// A saved frame takes input by writing it down.
@@ -246,6 +247,9 @@ impl InputTarget for ImageSource {
     fn user_idle_seconds(&mut self) -> Option<f64> {
         None
     }
+    fn real_mouse(&mut self) -> Result<RealMouse> {
+        anyhow::bail!("a saved frame has no real mouse")
+    }
 }
 
 fn send_mouse(flags: MOUSE_EVENT_FLAGS, data: i32) {
@@ -261,38 +265,45 @@ fn send_mouse(flags: MOUSE_EVENT_FLAGS, data: i32) {
 /// A short stretch of real mouse input on the game window, for menus that ignore posted messages
 /// (crop picker, bait list). The game is lifted above every window while it lasts; on drop the
 /// cursor, the window in front and the game's place at the bottom are put back, and the input is
-/// noted as the bot's own.
-pub struct RealMouse<'a> {
-    win: &'a mut GameWindow,
+/// noted as the bot's own. It holds only the window handle, so the bot can read frames meanwhile.
+/// Coordinates are raw client pixels; `factor` maps scaled-frame points (see `ScaledWindow`).
+pub struct RealMouse {
+    hwnd: HWND,
     user_tick: u32,
     cursor: POINT,
     front: HWND,
+    /// Scaled-frame px per raw px (`ScaledWindow::factor`); 1.0 for raw coordinates.
+    pub factor: f64,
 }
 
-impl<'a> RealMouse<'a> {
-    fn begin(win: &'a mut GameWindow) -> Result<Self> {
+impl RealMouse {
+    fn begin(win: &mut GameWindow) -> Result<Self> {
         desktop::REAL_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
         let user_tick = desktop::user_last_tick();
-        let mut cursor = POINT::default();
         let front = unsafe { GetForegroundWindow() };
-        let started = (|| -> Result<()> {
-            unsafe { GetCursorPos(&mut cursor) }.context("GetCursorPos")?;
-            win.ready()?;
-            if win.minimized() {
-                win.restore()?;
-            }
-            unsafe { SetWindowPos(win.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE) }
-                .context("SetWindowPos topmost")
-        })();
-        // Built before the error check, so Drop undoes whatever half happened.
-        let me = Self { win, user_tick, cursor, front };
-        started?;
+        let mut me = Self { hwnd: HWND::default(), user_tick, cursor: POINT::default(), front, factor: 1.0 };
+        // `me` exists before anything can fail, so Drop undoes whatever half happened.
+        unsafe { GetCursorPos(&mut me.cursor) }.context("GetCursorPos")?;
+        me.hwnd = win.ready()?;
+        if win.minimized() {
+            win.restore()?;
+        }
+        unsafe { SetWindowPos(me.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE) }
+            .context("SetWindowPos topmost")?;
         sleep(Duration::from_millis(300));
         Ok(me)
     }
 
-    pub fn hover(&mut self, x: i32, y: i32, settle: Duration) -> Result<()> {
-        let (sx, sy) = self.win.to_screen(x, y);
+    fn to_screen(&self, x: f64, y: f64) -> (i32, i32) {
+        let mut p = POINT { x: crate::py_round(x / self.factor) as i32, y: crate::py_round(y / self.factor) as i32 };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut p);
+        }
+        (p.x, p.y)
+    }
+
+    pub fn hover(&mut self, x: f64, y: f64, settle: Duration) -> Result<()> {
+        let (sx, sy) = self.to_screen(x, y);
         // two steps: the page reacts to movement, not to a jump
         unsafe { SetCursorPos(sx - 3, sy) }.context("SetCursorPos")?;
         sleep(Duration::from_millis(50));
@@ -301,7 +312,7 @@ impl<'a> RealMouse<'a> {
         Ok(())
     }
 
-    pub fn click(&mut self, x: i32, y: i32, settle: Duration) -> Result<()> {
+    pub fn click(&mut self, x: f64, y: f64, settle: Duration) -> Result<()> {
         self.hover(x, y, Duration::from_millis(150))?;
         send_mouse(MOUSEEVENTF_LEFTDOWN, 0);
         sleep(Duration::from_millis(60));
@@ -310,7 +321,7 @@ impl<'a> RealMouse<'a> {
         Ok(())
     }
 
-    pub fn scroll(&mut self, x: i32, y: i32, notches: i32) -> Result<()> {
+    pub fn scroll(&mut self, x: f64, y: f64, notches: i32) -> Result<()> {
         self.hover(x, y, Duration::from_millis(100))?;
         send_mouse(MOUSEEVENTF_WHEEL, WHEEL_DELTA * notches);
         sleep(Duration::from_millis(300));
@@ -318,23 +329,31 @@ impl<'a> RealMouse<'a> {
     }
 }
 
-impl Drop for RealMouse<'_> {
+fn is_topmost(hwnd: HWND) -> bool {
+    unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+}
+
+impl Drop for RealMouse {
     fn drop(&mut self) {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-        let hwnd = self.win.hwnd;
-        // Every step on its own: a refused call (screen locked) must not skip the rest.
-        // Checked, not assumed: a call that returned fine still left the game on top once.
-        for _ in 0..3 {
+        let hwnd = self.hwnd;
+        if !hwnd.is_invalid() {
+            // Every step on its own: a refused call (screen locked) must not skip the rest.
+            // Checked, not assumed: a call that returned fine still left the game on top once.
+            for _ in 0..3 {
+                unsafe {
+                    let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+                }
+                if !is_topmost(hwnd) {
+                    break;
+                }
+                sleep(Duration::from_millis(300));
+            }
             unsafe {
-                let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+                let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
             }
-            if !self.win.topmost() {
-                break;
-            }
-            sleep(Duration::from_millis(300));
         }
         unsafe {
-            let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
             let _ = SetCursorPos(self.cursor.x, self.cursor.y);
             if !self.front.is_invalid() && self.front != hwnd && IsWindow(Some(self.front)).as_bool() {
                 let _ = SetForegroundWindow(self.front);

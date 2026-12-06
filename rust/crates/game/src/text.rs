@@ -153,6 +153,23 @@ pub fn find_vs<'l>(lines: &'l [Line], label: &str, rival: &str, min_ratio: f64) 
 }
 
 /// Skills as the status bar and the sidebar name them.
+/// Every line matching `text` at `min_ratio` or better.
+pub fn find_all<'l>(lines: &'l [Line], text: &str, min_ratio: f64) -> Vec<&'l Line> {
+    lines.iter().filter(|ln| similar(&ln.text, text) >= min_ratio).collect()
+}
+
+/// Fuzzy button match; short labels ("Cut") also match with a stray icon glyph in front.
+pub fn is_button(text: &str, label: &str) -> bool {
+    if similar(text, label) >= 0.8 {
+        return true;
+    }
+    let (t, lab) = (norm(text), norm(label));
+    lab.chars().count() <= 4
+        && t.split_whitespace().last() == Some(lab.as_str())
+        && t.chars().count() <= lab.chars().count() + 4
+        && !t.contains("full")
+}
+
 pub const SKILLS: &[&str] = &[
     "Combat", // what the status bar shows during a fight
     "Attack", "Strength", "Defence", "Hitpoints", "Ranged", "Magic", "Prayer", "Slayer", "Farming", "Ranching",

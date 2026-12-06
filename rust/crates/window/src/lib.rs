@@ -287,4 +287,11 @@ impl<S: FrameSource + InputTarget> ScaledWindow<S> {
     pub fn user_idle_seconds(&mut self) -> Option<f64> {
         self.raw.user_idle_seconds()
     }
+
+    /// A real-mouse stretch that takes scaled-frame coordinates.
+    pub fn real_mouse(&mut self) -> Result<RealMouse> {
+        let mut m = self.raw.real_mouse()?;
+        m.factor = self.factor;
+        Ok(m)
+    }
 }
