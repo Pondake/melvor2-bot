@@ -2,9 +2,10 @@
 //! user, pop-ups and the window's troubles.
 //!
 //! So far the card skills (Mining, Woodcutting, Astrology), Fishing, the recipe skills (Cooking, Firemaking,
-//! Fletching, Runecrafting, Crafting, Herblore, Smithing), Thieving, Agility and Hunting are started; every
-//! other step (Combat) is skipped with "not ported to Rust yet". Errands: smelting, farm and ranch, the Shop
-//! with selling and goals. Containers are opened. Not yet: gear and armour, quests.
+//! Fletching, Runecrafting, Crafting, Herblore, Smithing), Thieving, Agility, Hunting and Combat (melee,
+//! Slayer tasks) are started. A fight is never left alone: the errands wait and the bot looks again within
+//! about a second. Errands: smelting, farm and ranch, the Shop with selling and goals, the melee armour and
+//! weapon. Containers are opened. Not yet: the Ranged set (leather, bows, arrows), quests.
 //! Levels and bank counts come from the game's save file (`melvor-save`) when it can be read.
 
 use std::collections::BTreeMap;
@@ -23,6 +24,8 @@ use serde_json::Value;
 use tracing::{info, warn};
 
 mod activities;
+mod armour;
+mod combat;
 mod farm;
 mod fishing;
 mod makes;
@@ -32,6 +35,8 @@ mod smithing;
 mod thieving;
 
 pub use activities::{HuntSurvey, hunt_order};
+pub use armour::{ARMOUR_TIERS, ArmourChecked, Weapon, gear_rank};
+pub use combat::{FightLog, TooHard, food_budget_spent};
 pub use farm::RanchLandState;
 pub use makes::{INDEX_SKILLS, RecipeIndex};
 pub use recipes::{RECIPE_SKILLS, goal_level, recipe_order};
@@ -164,6 +169,30 @@ pub struct RustState {
     /// The Shop errand: last look, price votes, failed purchases, goals done, item prices.
     #[serde(default)]
     pub shop: shop::ShopState,
+    /// The Slayer task as last read: (monster, kills done, kills needed).
+    #[serde(default)]
+    pub slayer: Option<(String, i64, i64)>,
+    /// Monster -> when and why it was left (ate the food too fast, HP within one hit).
+    #[serde(default)]
+    pub too_hard: BTreeMap<String, TooHard>,
+    /// Weapon type -> stance -> the melee skills it trains, from the stance tooltips.
+    #[serde(default)]
+    pub stance_map: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    /// The normal weapon worn.
+    #[serde(default)]
+    pub weapon: Weapon,
+    /// Gear -> level needed to wear it, from its recipe ("Mithril Helmet": 40).
+    #[serde(default)]
+    pub gear_req: BTreeMap<String, u32>,
+    /// Gear -> the skill of that level ("Hard Leather Body": "Ranged").
+    #[serde(default)]
+    pub gear_req_skill: BTreeMap<String, String>,
+    /// The levels of the last armour check.
+    #[serde(default)]
+    pub armour_checked: Option<ArmourChecked>,
+    /// Gear -> when its upgrade last failed (rests a day). Python keeps this in memory only.
+    #[serde(default)]
+    pub upgrade_failed: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,11 +267,20 @@ pub struct Bot<S: FrameSource + InputTarget> {
     farm: farm::FarmRun,
     /// The Shop errand's memory.
     shop: shop::ShopRun,
+    combat: combat::CombatRun,
+    armour: armour::ArmourRun,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
     pub fn new(mut g: Game<S>, cfg: Config, ctl: Arc<Controls>, state_path: Option<PathBuf>) -> Self {
-        let rs: RustState = state_path.as_ref().and_then(|p| melvor_store::load(p).ok()).unwrap_or_default();
+        let mut rs: RustState = state_path.as_ref().and_then(|p| melvor_store::load(p).ok()).unwrap_or_default();
+        combat::drop_misread_too_hard(&mut rs.too_hard);
+        if !rs.recipe_index.items.is_empty() {
+            // Requirements read before `same_item` may belong to another tier ("Rune Platebody": 20 was
+            // Iron's): keep only items the recipe index knows by that exact name.
+            let known = &rs.recipe_index.items;
+            rs.gear_req.retain(|k, _| known.contains_key(k));
+        }
         g.bar_extent.extend(rs.bar_extent.iter().map(|(k, v)| (k.clone(), *v)));
         let smithy = smithing::Smithy { failed: rs.smelt_failed.clone(), ..Default::default() };
         Self {
@@ -276,6 +314,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             thief: Default::default(),
             farm: Default::default(),
             shop: Default::default(),
+            combat: Default::default(),
+            armour: Default::default(),
         }
     }
 
@@ -509,6 +549,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     fn next_activity(&mut self, reason: &str) -> Result<()> {
+        if self.fighting() {
+            self.run_from_fight()?; // never leave a fight running unwatched
+        }
         self.idx = (self.idx + 1) % self.cfg.rotation.len();
         info!("switch ({reason}) -> {}", self.current().skill);
         self.begin_activity();
@@ -590,6 +633,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.start_agility()?
         } else if skill == "Hunting" {
             self.start_hunting(&step)?
+        } else if skill == "Combat" {
+            self.start_combat()?
         } else if RECIPE_SKILLS.contains(&skill) {
             self.start_recipe_skill(&step)?
         } else {
@@ -705,17 +750,39 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return self.next_activity("switched off");
         }
         if st.skill.as_deref() != Some(skill.as_str()) {
-            // One bad read of the status bar is not the end of an activity: look once more.
-            std::thread::sleep(Duration::from_secs(1));
-            st = self.g.status()?;
-            self.status = Some(st.clone());
+            // One bad read of the status bar is not the end of an activity: look once more. In a fight the next
+            // monster takes a few seconds to spawn and the status bar is empty meanwhile: wait it out (the bot
+            // "restarted" a running Slayer fight every minute, with a warning each time).
+            let (looks, wait) = if skill == "Combat" { (4, 2.5) } else { (1, 1.0) };
+            for _ in 0..looks {
+                std::thread::sleep(Duration::from_secs_f64(wait));
+                st = self.g.status()?;
+                self.status = Some(st.clone());
+                if st.skill.as_deref() == Some(skill.as_str()) {
+                    break;
+                }
+            }
         }
         if st.skill.as_deref() != Some(skill.as_str()) {
             info!("not doing {skill} (now: {}) -> start", st.skill.as_deref().unwrap_or("nothing"));
+            if skill == "Combat"
+                && let Some(hp) = self.combat.last_hp.take()
+            {
+                // The bot did not stop this fight: the monster won, or the game ended it.
+                let who = if self.target_name.is_empty() { "the monster".to_string() } else { self.target_name.clone() };
+                self.event("warn", &format!("The fight with {who} ended on its own (last HP read: {hp})"));
+            }
             self.verify = false;
             return self.try_start();
         }
         if skill == "Thieving" && self.tend_thief()? {
+            return Ok(());
+        }
+        if skill == "Combat" {
+            // A fight is never left alone: a trip to the farm, the bank or the smithy takes longer than a strong
+            // monster needs (a Scarecrow took HP from 125 to 58 of 170 during the start-up errands). The errands
+            // wait until the fight is over, and a running fight is not re-checked for a better target.
+            self.tend_fight()?;
             return Ok(());
         }
         // The errands come after the activity: smithy, farm and ranch, shop.
@@ -726,6 +793,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(());
         }
         self.shop_errand()?;
+        self.armour_errand()?;
         if skill == "Firemaking" && self.tend_fire()? {
             return Ok(());
         }
@@ -786,6 +854,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.tick()
             })();
             let pause = match result {
+                // During a fight look again almost at once: HP can drop a third between two slow looks.
+                Ok(()) if self.fighting() => melvor_game::nav::uniform(0.6, 1.2),
                 Ok(()) => self.tick_seconds() * (0.8 + 0.4 * fastrand::f64()),
                 Err(e) if e.is::<UserActive>() => {
                     // Nothing is half-done that matters: every step starts from a fresh read.
@@ -794,6 +864,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     }
                     self.state = RunState::Yielding;
                     self.emergency_eat();
+                    self.emergency_eat_fight();
                     0.3
                 }
                 Err(e) => match e.downcast_ref::<WindowError>() {
@@ -819,6 +890,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             if self.ctl.wait(pause) {
                 break;
             }
+        }
+        if let Some(skill) = self.status.as_ref().and_then(|s| s.skill.clone()).filter(|s| s == "Thieving" || s == "Combat") {
+            warn!("bot stopped while {skill} runs: nobody watches the HP or eats now");
         }
         info!("bot stopped");
     }

@@ -728,7 +728,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     /// Sell one item; journal and price memory follow. Returns the GP received.
-    fn sell_one(&mut self, name: &str, why: &str, plan: &mut dyn FnMut(i64, f64, bool) -> i64) -> Result<i64> {
+    pub(crate) fn sell_one(&mut self, name: &str, why: &str, plan: &mut dyn FnMut(i64, f64, bool) -> i64) -> Result<i64> {
         let mut unit = 0.0;
         let sale = self.g.sell_item(name, &mut |have, price, worn| {
             unit = price;
