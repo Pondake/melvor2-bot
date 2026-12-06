@@ -112,8 +112,35 @@ fn draw_text(canvas: &mut RgbImage, font: &FontVec, scale: PxScale, x: f32, top:
     caret
 }
 
-/// Raw text of some glyphs, read inside a rendered sentence ("Count <glyphs> left").
+/// Glyph heights (px) `sentence_read` tries in turn: OCR sometimes drops a long number ("10,000,000") or a
+/// short one ("2,000") at one size and reads it at another.
+const SENTENCE_SIZES: [(u32, f64, f32); 10] = [
+    (44, 2.0, 1.0),
+    (34, 2.0, 1.0),
+    (54, 2.0, 1.0),
+    (28, 2.0, 1.0),
+    (44, 3.0, 1.0),
+    (44, 2.0, 0.6),
+    (34, 2.0, 0.6),
+    (54, 2.0, 0.6),
+    (44, 2.0, 1.6),
+    (34, 2.0, 1.6),
+];
+
+/// Raw text of some glyphs, read inside a rendered sentence ("Count <glyphs> left"). The first size that
+/// gives something with a digit in it wins.
 pub fn sentence_read(ocr: &Ocr, ink: &Ink) -> Option<String> {
+    let mut last = None;
+    for (size, ocr_scale, gamma) in SENTENCE_SIZES {
+        let read = sentence_read_at(ocr, ink, size, ocr_scale, gamma);        if read.as_deref().is_some_and(|t| t.chars().any(|c| c.is_ascii_digit())) {
+            return read;
+        }
+        last = last.or(read);
+    }
+    last
+}
+
+fn sentence_read_at(ocr: &Ocr, ink: &Ink, size: u32, ocr_scale: f64, gamma: f32) -> Option<String> {
     static BETWEEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Count\s*(.+?)\s*left").unwrap());
     let font = FONT.as_ref()?;
     // Trim to the glyphs plus one pixel.
@@ -133,10 +160,9 @@ pub fn sentence_read(ocr: &Ocr, ink: &Ink) -> Option<String> {
     let mut glyph = RgbImage::new((x1 - x0) as u32, (y1 - y0) as u32);
     for y in y0..y1 {
         for x in x0..x1 {
-            glyph.put_pixel((x - x0) as u32, (y - y0) as u32, blend(ink.at(x, y)));
+            glyph.put_pixel((x - x0) as u32, (y - y0) as u32, blend(ink.at(x, y).clamp(0.0, 1.0).powf(gamma)));
         }
     }
-    let size = 44u32;
     let gw = (glyph.width() * size / glyph.height()).max(1);
     let glyph = imageops::resize(&glyph, gw, size, imageops::FilterType::Lanczos3);
 
@@ -155,7 +181,7 @@ pub fn sentence_read(ocr: &Ocr, ink: &Ink) -> Option<String> {
     let gy = 8 + zero_top.max(0.0) as u32;
     imageops::overlay(&mut canvas, &glyph, gx as i64, gy as i64);
     draw_text(&mut canvas, font, scale, (gx + gw + 12) as f32, 8.0, "left");
-    let lines = ocr.read(&canvas, None, 2.0).ok()?;
+    let lines = ocr.read(&canvas, None, ocr_scale).ok()?;
     let text = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
     BETWEEN.captures(&text).map(|c| c[1].to_string())
 }

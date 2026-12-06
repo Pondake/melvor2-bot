@@ -33,6 +33,11 @@ fn main() -> Result<()> {
     let mut g = Game::new(ImageSource::open(frame.as_ref())?)?;
     println!("ui scale: {:.3} (measured {:?})", g.ui()?, g.measured_scale);
     println!("gold (top bar): {:?}", g.read_gold()?);
+    if std::env::var_os("SHOP_LINES").is_some() {
+        for ln in g.read_union(0.22, 0.10, 1.0, 0.97)? {
+            println!("line cx {} cy {} h {}: {:?}", ln.cx(), ln.cy(), ln.h, ln.text);
+        }
+    }
     for e in g.shop_cards("?")? {
         println!(
             "card {:?}: {:?} {:?} costs {:?}{} task {:?}",

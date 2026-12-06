@@ -40,6 +40,20 @@ re!(CATEGORY_TAIL, r"\s*[^A-Za-z&\s]+\s*$");
 re!(JUMP_TO, r"\bto:\s*$");
 re!(SPACE, r"\s");
 
+/// Where the card area ends, as a fraction of the frame height (the status bar starts below it).
+const CARD_AREA_BOTTOM: f64 = 0.905;
+
+/// The "Buy limit: 0 / 1" line on top of a card. OCR mangles it ("Buylirnit: 0/1", "O/ 1"), so it is
+/// matched loosely.
+fn is_buy_limit(text: &str) -> bool {
+    text.to_lowercase().contains("buy limit") || similar(text, "Buy limit: 0/1") >= 0.7
+}
+
+/// The "Costs & Requirements" divider of a card ("Costs & Requirernents").
+fn is_costs_head(text: &str) -> bool {
+    text.to_lowercase().contains("costs") || similar(text, "Costs & Requirements") >= 0.8
+}
+
 /// A box (x0, y0, x1, y1) in the strip it was found in.
 pub type Chip = (i32, i32, i32, i32);
 
@@ -111,15 +125,43 @@ fn runs(flags: &[bool], least: usize) -> Vec<(usize, usize)> {
 
 /// Boxes of the near-black cost chips of a shop card, left to right (sorted like Python's tuples).
 pub fn cost_chips(strip: &RgbImage, min_w: i32, min_h: i32, dark: u8) -> Vec<Chip> {
+    chip_boxes(strip, min_w, min_h, dark, None)
+}
+
+/// Like `cost_chips`, for a strip cut off at the bottom by the edge of the visible card area: a chip
+/// that runs into that edge is accepted from `cut_h` rows, and its missing bottom edge is not looked for.
+pub fn cost_chips_cut(strip: &RgbImage, min_w: i32, min_h: i32, cut_h: i32, dark: u8) -> Vec<Chip> {
+    chip_boxes(strip, min_w, min_h, dark, Some(cut_h))
+}
+
+/// How far (px) a gap in a chip row may be closed: the width of an icon.
+const CLOSE: i32 = 16;
+
+fn chip_boxes(strip: &RgbImage, min_w: i32, min_h: i32, dark: u8, cut_h: Option<i32>) -> Vec<Chip> {
     let (w, h) = (strip.width() as usize, strip.height() as usize);
     let black: Vec<bool> = strip.pixels().map(|p| p.0.iter().copied().max().unwrap_or(0) < dark).collect();
     let at = |x: usize, y: usize| black[y * w + x];
-    let rows: Vec<bool> = (0..h).map(|y| (0..w).filter(|&x| at(x, y)).count() as i32 > min_w).collect();
+    // A row belongs to a chip when enough of it is dark. The icon and the text cover most of a chip's
+    // middle rows (a 190 px chip kept 50 dark pixels there), so a pixel with dark within `CLOSE` on both
+    // sides counts as dark too.
+    let rows: Vec<bool> = (0..h)
+        .map(|y| {
+            let near = |x: usize, dx: i32| (1..=CLOSE).any(|d| x as i32 + dx * d >= 0 && (x as i32 + dx * d) < w as i32 && at((x as i32 + dx * d) as usize, y));
+            (0..w).filter(|&x| at(x, y) || (near(x, -1) && near(x, 1))).count() as i32 > min_w
+        })
+        .collect();
     let mut boxes = Vec::new();
-    for (y0, y1) in runs(&rows, min_h.max(0) as usize) {
+    for (y0, y1) in runs(&rows, 1) {
+        let cut = y1 >= h && cut_h.is_some();
+        let least = if cut { cut_h.unwrap_or(0) } else { min_h }.max(0) as usize;
+        if y1 - y0 < least {
+            continue;
+        }
         // A chip column is dark just inside both edges; text and icon sit in the middle rows.
         let all = |a: usize, b: usize, x: usize| (a.min(h)..b.min(h)).all(|y| at(x, y));
-        let edge: Vec<bool> = (0..w).map(|x| all(y0 + 2, y0 + 4, x) && all(y1.saturating_sub(4), y1.saturating_sub(2), x)).collect();
+        let edge: Vec<bool> = (0..w)
+            .map(|x| all(y0 + 2, y0 + 4, x) && (cut || all(y1.saturating_sub(4), y1.saturating_sub(2), x)))
+            .collect();
         for (x0, x1) in runs(&edge, min_w.max(0) as usize) {
             boxes.push((x0 as i32, y0 as i32, x1 as i32, y1 as i32));
         }
@@ -156,10 +198,25 @@ pub fn have_need(ocr: &Ocr, bx: &RgbImage) -> (Option<i64>, Option<i64>) {
     (have, need)
 }
 
+/// Where the text of a cost chip starts: after the icon, which is the first run of lit columns and is
+/// followed by a gap. None when the chip shows no such gap.
+fn chip_text_start(chip: &RgbImage) -> Option<i32> {
+    let (w, h) = (chip.width() as i32, chip.height() as i32);
+    // Leave the chip's own edge rows out; its padding is dark.
+    let lit = |x: i32| (3..h - 3).any(|y| chip.get_pixel(x as u32, y as u32).0.iter().copied().max().unwrap_or(0) >= 70);
+    let cols: Vec<i32> = (0..w).filter(|&x| lit(x)).collect();
+    let i = cols.windows(2).position(|p| p[1] - p[0] >= ICON_GAP)?;
+    Some(cols[i + 1])
+}
+
+/// The gap (px) between a chip's icon and its text; the glyphs of a number are at most 3 apart.
+const ICON_GAP: i32 = 5;
+
 /// (have, need) of one cost chip of a shop card: icon, a coloured "have", then a white "/ need".
 pub fn read_cost_chip(ocr: &Ocr, chip: &RgbImage) -> (Option<i64>, Option<i64>) {
-    // The icon is about as wide as the chip is high.
-    let skip = (chip.height() as f64 * 0.95) as i32;
+    // The icon is about as wide as the chip is high, and a gold coin a bit wider: cut where the icon
+    // ends when there is a gap, else at that width.
+    let skip = chip_text_start(chip).map_or((chip.height() as f64 * 0.95) as i32, |x| x - 1);
     have_need(ocr, &crop(chip, skip, 0, chip.width() as i32, chip.height() as i32))
 }
 
@@ -226,7 +283,9 @@ pub fn parse_cards(
     scales: [f64; 2],
 ) -> Result<Vec<ShopEntry>> {
     let mut found = Vec::new();
-    for limit in lines.iter().filter(|ln| ln.text.to_lowercase().contains("buy limit")) {
+    // The bottom of the card area: below it sit the status bar (also near-black) and the next cards.
+    let area_bottom = (img.height() as f64 * CARD_AREA_BOTTOM) as i32;
+    for limit in lines.iter().filter(|ln| is_buy_limit(&ln.text)) {
         let card: Vec<&Line> = lines
             .iter()
             .filter(|ln| (ln.cx() - limit.cx()).abs() < px(240.0) && 0 < ln.cy() - limit.cy() && ln.cy() - limit.cy() < px(380.0))
@@ -254,15 +313,19 @@ pub fn parse_cards(
             }
         }
         // Prices: small "have / need" chips under "Costs & Requirements".
-        if let Some(head) = card.iter().find(|ln| ln.text.to_lowercase().contains("costs")) {
+        if let Some(head) = card.iter().filter(|ln| is_costs_head(&ln.text)).min_by_key(|ln| ln.cy()) {
             let y0 = head.cy() + px(8.0);
             let x0 = (limit.cx() - px(235.0)).max(0);
-            // Two-line requirements push the chips down, so look further than one line needs.
-            let tall = crop(img, x0, y0, limit.cx() + px(235.0), y0 + px(165.0));
-            let chips = read_chips(ocr, &tall, &cost_chips(&tall, px(70.0), px(38.0), 40));
+            // Two-line requirements push the chips down, so look further than one line needs. A card cut
+            // off by the bottom of the area shows only part of its chips, or none: never read past it.
+            let tall = crop(img, x0, y0, limit.cx() + px(235.0), (y0 + px(165.0)).min(area_bottom));
+            let boxes = cost_chips_cut(&tall, px(70.0), px(38.0), px(20.0), 40);
+            let chips = read_chips(ocr, &tall, &boxes);
             entry.costs = chips.iter().filter_map(|&(have, need)| need.filter(|n| *n != 0).map(|n| (have.unwrap_or(0), n))).collect();
             entry.exact = !chips.is_empty() && chips.iter().all(|c| c.1.is_some_and(|n| n != 0));
-            if !entry.exact && tall.width() > 0 {
+            // The enlarged-strip read is for chips that were found but not fully read; a card with no chip
+            // in view gets no costs (the strip then holds requirement text or the next card).
+            if !entry.exact && !chips.is_empty() && tall.width() > 0 {
                 // In the page-wide read the slash often comes out as a 1 ("27.17K 125.000"): the strip
                 // enlarged is the fallback.
                 let strip = crop(&tall, 0, 0, tall.width() as i32, px(120.0));
@@ -482,7 +545,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         }
         let px = self.px_fn()?;
         let lines = self.read_union(0.22, 0.10, 1.0, 0.97)?;
-        for limit in lines.iter().filter(|ln| ln.text.to_lowercase().contains("buy limit")) {
+        for limit in lines.iter().filter(|ln| is_buy_limit(&ln.text)) {
             // The buy button is the last line of a card, about 417 reference px under "Buy limit"; the next
             // row starts at 493.
             let card: Vec<&Line> = lines
@@ -623,6 +686,69 @@ mod tests {
             }
         }
         assert_eq!(cost_chips(&img, 60, 33, 40), vec![(10, 10, 90, 50), (110, 10, 190, 50)]);
+    }
+
+    /// A chip cut off by the bottom of the strip is found from `cut_h` rows, and not at all by `cost_chips`.
+    #[test]
+    fn cut_chip_is_found() {
+        let mut img = RgbImage::from_pixel(120, 40, image::Rgb([70, 60, 50]));
+        for y in 20..40 {
+            for x in 10..110 {
+                img.put_pixel(x, y, image::Rgb([5, 5, 5]));
+            }
+        }
+        assert_eq!(cost_chips(&img, 60, 33, 40), vec![]);
+        assert_eq!(cost_chips_cut(&img, 60, 33, 18, 40), vec![(10, 20, 110, 40)]);
+    }
+
+    /// Text and an icon inside a chip do not split it into two rows.
+    #[test]
+    fn chip_with_content_is_one_box() {
+        let mut img = RgbImage::from_pixel(200, 50, image::Rgb([70, 60, 50]));
+        for y in 5..45 {
+            for x in 10..190 {
+                img.put_pixel(x, y, image::Rgb([5, 5, 5]));
+            }
+        }
+        // Light glyphs and an icon across the middle rows, leaving little dark in them.
+        for y in 17..33 {
+            for x in 18..48 {
+                img.put_pixel(x, y, image::Rgb([220, 180, 20]));
+            }
+            for x in 56..182 {
+                if x % 4 != 0 {
+                    img.put_pixel(x, y, image::Rgb([240, 240, 240]));
+                }
+            }
+        }
+        assert_eq!(cost_chips(&img, 60, 33, 40), vec![(10, 5, 190, 45)]);
+    }
+
+    #[test]
+    fn icon_ends_where_the_gap_starts() {
+        let mut chip = RgbImage::from_pixel(120, 34, image::Rgb([5, 5, 5]));
+        for y in 5..29 {
+            for x in 10..37 {
+                chip.put_pixel(x, y, image::Rgb([220, 180, 20])); // icon
+            }
+            for x in 44..60 {
+                chip.put_pixel(x, y, image::Rgb([255, 70, 10])); // digits, no gap wider than 3
+            }
+        }
+        assert_eq!(chip_text_start(&chip), Some(44));
+    }
+
+    #[test]
+    fn buy_limit_and_costs_lines_are_matched_loosely() {
+        for text in ["Buy limit: 0/1", "Buy limit: O/ 1", "Buylirnit: 0/1"] {
+            assert!(is_buy_limit(text), "{text}");
+        }
+        for text in ["Buy", "Hold to Buy", "Buy Quantity: 530", "Provides"] {
+            assert!(!is_buy_limit(text), "{text}");
+        }
+        assert!(is_costs_head("Costs & Requirements"));
+        assert!(is_costs_head("Costs & Requirernents"));
+        assert!(!is_costs_head("Purchase Mining -> Rune Pickaxe Head in the"));
     }
 
     /// The chips crop the Python bot saved of The Grain Mill (1 / 750, 0 / 750, 0 / 750). Python reads
