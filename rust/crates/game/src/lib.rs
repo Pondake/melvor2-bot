@@ -20,6 +20,7 @@ pub mod small;
 pub mod smithing;
 pub mod text;
 pub mod thieving;
+pub mod toolbelt;
 
 use std::sync::LazyLock;
 use std::time::Instant;

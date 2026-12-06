@@ -1,0 +1,245 @@
+//! Toolbelt items in the bank: skill gear with a bonus, each skill with its own slots
+//! (`toolbelt_items` in `bot/game.py`).
+//!
+//! Toolbelt items are equipped from the bank: the block "Equip to Toolbelt" lists "Equip To: <Skill>
+//! Utility <n>" with below it "Will Replace: <item>" (slot taken), "Achieve <...>" (slot locked) or
+//! nothing (slot free). A worn item keeps a placeholder with 0 pieces in the bank, so the stack is read
+//! before anything is clicked.
+
+use std::sync::LazyLock;
+
+use anyhow::Result;
+use melvor_ocr::Line;
+use melvor_window::{FrameSource, InputTarget};
+use regex::Regex;
+use tracing::{info, warn};
+
+use crate::Game;
+use crate::bank::potion_base;
+use crate::text::{find, similar};
+
+/// Toolbelt slots are "<Skill> Utility" but also "<Skill> Helmet" (a Balaclava) and so on; the search
+/// has no word for "Toolbelt" itself, so every slot word gets its own search. Potions sit in a slot too.
+pub const TOOLBELT_WORDS: [&str; 8] = ["Utility", "Helmet", "Gloves", "Boots", "Cape", "Amulet", "Ring", "Potion"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotState {
+    Free,
+    Taken,
+    Locked,
+}
+
+/// One "Equip To" line of a Toolbelt item: slot number, state, what it holds, and the line to click.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolbeltSlot {
+    pub n: u32,
+    pub state: SlotState,
+    pub item: String,
+    pub line: Line,
+}
+
+/// A Toolbelt item as the bank panel shows it, and what `toolbelt_items` did with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolbeltEntry {
+    pub name: String,
+    pub skill: Option<String>,
+    pub bonuses: Vec<String>,
+    /// Pieces in the bank ("Sell 1 for 8,750 GP"); 0 for a placeholder.
+    pub stack: i64,
+    pub slots: Vec<ToolbeltSlot>,
+    /// Put into a free slot this look.
+    pub equipped: bool,
+    /// Pieces added to the same potion in its slot this look.
+    pub topped_up: i64,
+}
+
+static SLOT_SKILL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"Slot\W+(?:\S{1,2}\s+)?([A-Z][a-z]+)\s+[A-Z][a-z]+").unwrap());
+static EQUIP_SKILL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)Equip To\W+(?:\S{1,2}\s+)?([A-Z][a-z]+)\s+[A-Z][a-z]+").unwrap());
+static BONUS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-]?\d").unwrap());
+static OFFER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)sell\s+(\d+)\s+for\D{0,3}[\d,.]+\s*GP").unwrap());
+static EQUIP_TO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)Equip To\W").unwrap());
+static REPLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)^.*Will Replace\W*").unwrap());
+static COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\(\d+\)\s*$").unwrap());
+static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d)\s*$").unwrap());
+static ALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bAll\s*$").unwrap());
+
+/// Read a selected item's panel as a Toolbelt item; None when it has no "Equip to Toolbelt" block.
+pub fn read_toolbelt(title: &str, panel: &[Line], px: &dyn Fn(f64) -> i32) -> Option<ToolbeltEntry> {
+    let head = find(panel, "Equip to Toolbelt", 0.8)?;
+    let sell = find(panel, "Sell Item", 0.7)?;
+    let first = |re: &Regex, above: bool| {
+        panel
+            .iter()
+            .filter(|l| if above { l.cy() < head.cy() } else { l.cy() > head.cy() })
+            .find_map(|l| re.captures(&l.text).map(|m| m[1].to_string()))
+    };
+    // Potions name no slot up top: "Equip To: Woodcutting Potion" does.
+    let skill = first(&SLOT_SKILL, true).or_else(|| first(&EQUIP_SKILL, false));
+    let mut top: Vec<&Line> = panel.iter().filter(|l| l.cy() < head.cy()).collect();
+    top.sort_by_key(|l| l.cy());
+    let start = top.iter().find(|l| l.text.to_lowercase().contains("bonuses")).map(|l| l.cy());
+    let bonuses = top
+        .iter()
+        .filter(|l| start.is_some_and(|s| l.cy() > s) && BONUS.is_match(l.text.trim()))
+        .map(|l| l.text.trim().to_string())
+        .collect();
+    // "Sell 1 for 8,750 GP" with a piece in the bank, "Sell 0 for 0 GP" for a placeholder (a zero
+    // often reads as a letter, so no match also means none).
+    let stack = panel
+        .iter()
+        .filter(|l| l.cy() > sell.cy())
+        .find_map(|l| OFFER.captures(&l.text).and_then(|m| m[1].parse().ok()))
+        .unwrap_or(0);
+    let mut block: Vec<&Line> = panel.iter().filter(|l| head.cy() < l.cy() && l.cy() < sell.cy() - px(10.0)).collect();
+    block.sort_by_key(|l| l.cy());
+    let targets: Vec<&Line> = block.iter().copied().filter(|l| EQUIP_TO.is_match(&l.text)).collect(); // "Equip TO:" happens
+    let mut slots = Vec::new();
+    for (k, ln) in targets.iter().enumerate() {
+        let stop = targets.get(k + 1).map_or(sell.cy(), |t| t.cy());
+        let below: Vec<&str> = block
+            .iter()
+            .filter(|b| ln.cy() + px(8.0) < b.cy() && b.cy() < stop - px(8.0))
+            .map(|b| b.text.as_str())
+            .collect();
+        let text = below.join(" ");
+        let worn = if text.to_lowercase().contains("replace") { REPLACE.replace(&text, "").trim().to_string() } else { String::new() };
+        let state = if !worn.is_empty() {
+            SlotState::Taken
+        } else if text.to_lowercase().contains("achieve") || !below.is_empty() {
+            SlotState::Locked
+        } else {
+            SlotState::Free
+        };
+        // "Fishing Utility 2"; a single slot has no number.
+        let n = NUMBER.captures(&ln.text).and_then(|m| m[1].parse().ok()).unwrap_or(1);
+        slots.push(ToolbeltSlot { n, state, item: COUNT.replace(&worn, "").to_string(), line: (*ln).clone() });
+    }
+    Some(ToolbeltEntry { name: title.to_string(), skill, bonuses, stack, slots, equipped: false, topped_up: 0 })
+}
+
+impl<S: FrameSource + InputTarget> Game<S> {
+    /// Bank: every Toolbelt item and its slots; with `equip`, a piece in the bank goes into a free slot
+    /// of its skill, and a potion tops up the same potion in its slot. A taken slot with another item
+    /// stays: which of two items is better is the user's call.
+    pub fn toolbelt_items(&mut self, equip: bool) -> Result<Vec<ToolbeltEntry>> {
+        if !self.open_bank()? {
+            return Ok(Vec::new());
+        }
+        let out = self.toolbelt_scan(equip);
+        self.clear_bank_search()?;
+        out
+    }
+
+    fn toolbelt_scan(&mut self, equip: bool) -> Result<Vec<ToolbeltEntry>> {
+        let mut out: Vec<ToolbeltEntry> = Vec::new();
+        for word in TOOLBELT_WORDS {
+            self.bank_matches(word, |g, title, panel| {
+                if out.iter().any(|e| e.name == title) {
+                    return Ok(true);
+                }
+                let px = g.px_fn()?;
+                let Some(mut entry) = read_toolbelt(title, panel, &px) else { return Ok(true) };
+                let skill = entry.skill.clone().unwrap_or_else(|| "?".into());
+                let slots: Vec<String> = entry
+                    .slots
+                    .iter()
+                    .map(|s| format!("{} {:?}{}", s.n, s.state, if s.item.is_empty() { String::new() } else { format!(" {}", s.item) }))
+                    .collect();
+                let bonuses = if entry.bonuses.is_empty() { "no bonus read".to_string() } else { entry.bonuses.join(", ") };
+                info!("gear: {title} ({skill}; {bonuses}) x{}, slots {}", entry.stack, slots.join(", "));
+                let free = entry.slots.iter().find(|s| s.state == SlotState::Free).cloned();
+                let wearing = entry.slots.iter().any(|s| similar(&s.item, title) >= 0.9);
+                let potion = title.to_lowercase().contains("potion");
+                // A potion is used up: the same potion in its slot ("Will Replace: Woodcutting Potion
+                // P1-A (1)") is topped up with the whole stack.
+                let refill = entry
+                    .slots
+                    .iter()
+                    .find(|s| s.state == SlotState::Taken && potion && similar(&potion_base(&s.item), &potion_base(title)) >= 0.9)
+                    .cloned();
+                if equip && entry.stack >= 1 && free.is_some() && !wearing {
+                    let free = free.unwrap();
+                    g.click(&free.line, &format!("equip {title} in {skill} Utility {}", free.n), 0.8, true)?;
+                    entry.equipped = !g.dry_run;
+                } else if equip && entry.stack >= 1 && let Some(refill) = refill {
+                    let head_cy = find(panel, "Equip to Toolbelt", 0.8).map_or(0, |l| l.cy());
+                    let every = panel
+                        .iter()
+                        .filter(|b| head_cy < b.cy() && b.cy() < refill.line.cy() && ALL.is_match(&b.text))
+                        .min_by_key(|b| b.cy());
+                    match every {
+                        Some(ln) => {
+                            // "All but 1 | All": the right end is All.
+                            let all = Line { text: "All".into(), x: ln.x + ln.w - px(26.0), y: ln.y, w: px(22.0), h: ln.h };
+                            g.click(&all, &format!("all {} {title}", entry.stack), 0.5, false)?;
+                            g.click(&refill.line, &format!("top up {title} in {skill} Potion"), 0.8, true)?;
+                            entry.topped_up = if g.dry_run { 0 } else { entry.stack };
+                        }
+                        None => warn!("gear: no All button for {title}, not topped up"),
+                    }
+                }
+                out.push(entry);
+                Ok(true)
+            })?;
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn l(text: &str, y: i32) -> Line {
+        Line { text: text.into(), x: 100, y, w: 200, h: 20 }
+    }
+
+    #[test]
+    fn reads_slots_states_and_stack() {
+        let panel = vec![
+            l("Fireflies in a Jar (Firemaking)", 10),
+            l("Slot: Firemaking Utility", 40),
+            l("Bonuses", 70),
+            l("+5% Prayer Points", 100),
+            l("Equip to Toolbelt", 200),
+            l("Equip To: Firemaking Utility 1", 240),
+            l("Will Replace: Fireflies in a Jar (Firemaking) (1)", 270),
+            l("Equip To: Firemaking Utility 2", 320),
+            l("Equip To: Firemaking Utility 3", 400),
+            l("Achieve Firemaking 50", 430),
+            l("Sell Item", 500),
+            l("Sell 2 for 1,500 GP", 540),
+        ];
+        let e = read_toolbelt("Fireflies in a Jar (Firemaking)", &panel, &|v| v as i32).unwrap();
+        assert_eq!(e.skill.as_deref(), Some("Firemaking"));
+        assert_eq!(e.bonuses, vec!["+5% Prayer Points".to_string()]);
+        assert_eq!(e.stack, 2);
+        let states: Vec<(u32, SlotState, &str)> = e.slots.iter().map(|s| (s.n, s.state, s.item.as_str())).collect();
+        assert_eq!(
+            states,
+            vec![
+                (1, SlotState::Taken, "Fireflies in a Jar (Firemaking)"),
+                (2, SlotState::Free, ""),
+                (3, SlotState::Locked, "")
+            ]
+        );
+    }
+
+    #[test]
+    fn potion_skill_from_equip_line_and_placeholder() {
+        let panel = vec![
+            l("Woodcutting Potion P1-A", 10),
+            l("Equip to Toolbelt", 200),
+            l("Equip To: Woodcutting Potion", 240),
+            l("Sell Item", 500),
+            l("Sell O for O GP", 540),
+        ];
+        let e = read_toolbelt("Woodcutting Potion P1-A", &panel, &|v| v as i32).unwrap();
+        assert_eq!(e.skill.as_deref(), Some("Woodcutting"));
+        assert_eq!(e.stack, 0);
+        assert_eq!(e.slots[0].state, SlotState::Free);
+        assert!(read_toolbelt("Oak Log", &[l("Oak Log", 10), l("Sell Item", 500)], &|v| v as i32).is_none());
+    }
+}
