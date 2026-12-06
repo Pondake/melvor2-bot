@@ -99,6 +99,12 @@ re!(LEVEL_WORD, r"Leve[l1I]\s?(\d{1,3})");
 re!(RATE, r"(?i)([+-])\s*(\d[\d ,]*)(?:[.,]\d\d)?\s*/\s*hr");
 re!(RATE_DECIMALS, r"[.,]\d\d\s*/");
 
+/// The skill a word reads as best. Python: max((similar(word, n), n) for n in SKILLS), so ties go to
+/// the larger name.
+fn best_skill(word: &str) -> (f64, &'static str) {
+    SKILLS.iter().map(|n| (similar(word, n), *n)).max_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1))).unwrap()
+}
+
 fn alnum_count(s: &str) -> usize {
     s.chars().filter(|c| c.is_ascii_alphanumeric()).count()
 }
@@ -307,6 +313,7 @@ impl<S: FrameSource> Game<S> {
             // OCR often merges the whole bar into one noisy line, so split it into words and split
             // merged words ("SmithinglCIronBar") again.
             let joined = bar.iter().map(|ln| ln.text.as_str()).collect::<Vec<_>>().join(" ");
+            tracing::debug!("status bar at x{s:.2}: {joined:?}");
             words.clear();
             for word in WORD_SPLIT.split(&joined).filter(|w| !w.is_empty()) {
                 match split_merged_skill(word) {
@@ -321,18 +328,22 @@ impl<S: FrameSource> Game<S> {
                 if word.chars().count() < 4 {
                     continue;
                 }
-                // Python: max((similar(word, n), n) for n in SKILLS): ties go to the larger name.
-                let (r, name) = SKILLS
-                    .iter()
-                    .map(|n| (similar(word, n), *n))
-                    .max_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)))
-                    .unwrap();
+                let (mut r, mut name) = best_skill(word);
+                let mut end = i;
+                // A name split in two ("Rune crafting") would read as the shorter skill ("Crafting"):
+                // the word with the next one joined on, when that is the better match.
+                if let Some(next) = words.get(i + 1) {
+                    let (r2, name2) = best_skill(&format!("{word}{next}"));
+                    if r2 >= 0.8 && r2 > r {
+                        (r, name, end) = (r2, name2, i + 1);
+                    }
+                }
                 if r >= 0.8 {
-                    (best_r, skill, at) = (r, Some(name), i);
+                    (best_r, skill, at) = (r, Some(name), end);
                     break;
                 }
                 if r > best_r {
-                    (best_r, skill, at) = (r, Some(name), i);
+                    (best_r, skill, at) = (r, Some(name), end);
                 }
             }
             if best_r >= 0.75 {

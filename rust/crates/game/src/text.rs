@@ -197,10 +197,14 @@ pub fn split_merged_skill(word: &str) -> Option<Vec<String>> {
     let lower: Vec<char> = chars.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
     for name in names {
         let pat: Vec<char> = name.to_lowercase().chars().collect();
-        let at = lower.windows(pat.len()).position(|w| w == pat.as_slice());
+        let Some(at) = lower.windows(pat.len()).position(|w| w == pat.as_slice()) else { continue };
+        // The longest name in the word decides: "Runecrafting" on its own is no merge of "Crafting"
+        // (Python split it into ["Crafting"], and a running Runecrafting read as Crafting).
+        if chars.len() <= pat.len() + 1 {
+            return None;
+        }
         // The icon in front can stick to it too ("zSmithinglCIronBar", "10minutesvzSmithing").
-        if let Some(at) = at
-            && chars.len() > pat.len() + 1 {
+        {
                 let mut rest: Vec<char> = chars[at + pat.len()..].to_vec();
                 // The "|" separator.
                 let skip = rest.iter().take_while(|c| matches!(c, 'l' | 'I' | '|' | '!' | '1')).count();
@@ -258,5 +262,8 @@ mod tests {
         assert_eq!(split_merged_skill("zSmithinglCIronBar").unwrap(), ["Smithing", "Iron", "Bar"]);
         assert_eq!(split_merged_skill("Smithing"), None);
         assert_eq!(split_merged_skill("Fishing"), None);
+        assert_eq!(split_merged_skill("Runecrafting"), None);
+        assert_eq!(split_merged_skill("Beastcrafting"), None);
+        assert_eq!(split_merged_skill("RunecraftingOBody").unwrap(), ["Runecrafting", "Body"]);
     }
 }

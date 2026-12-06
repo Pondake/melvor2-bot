@@ -11,7 +11,7 @@ use melvor_window::{FrameSource, InputTarget};
 use regex::Regex;
 use tracing::{info, warn};
 
-use crate::text::{find, find_where, norm, similar};
+use crate::text::{SKILLS, find, find_where, norm, similar};
 use crate::{Game, SIDEBAR_GROUPS};
 
 /// Seconds to wait after a click that changes the page.
@@ -87,6 +87,12 @@ fn is_load(line: &Line) -> bool {
     similar(t, "Load") >= 0.9 && t.chars().count() <= 5
 }
 
+/// Is this title text `name` rather than another skill (a skill name it resembles more)?
+pub fn title_is(text: &str, name: &str) -> bool {
+    let mine = similar(text, name);
+    SKILLS.iter().all(|s| *s == name || similar(text, s) < mine)
+}
+
 impl<S: FrameSource + InputTarget> Game<S> {
     fn stand_back(&mut self) -> Result<()> {
         match self.guard.as_mut() {
@@ -149,11 +155,13 @@ impl<S: FrameSource + InputTarget> Game<S> {
 
     /// Is this page open? Looks for its title in the top bar (from 0.30: at UI scale 1.10 "Fishing"
     /// starts at 0.367 of the width).
+    /// A title that looks more like another skill does not count: "Crafting" scores exactly 0.8 against
+    /// "Runecrafting", and the bot stayed on Crafting and made one Crafting recipe after another.
     pub fn on_page(&mut self, name: &str) -> Result<bool> {
-        if find(&self.read(0.30, 0.0, 0.56, 0.07, 1.0)?, name, 0.8).is_some() {
+        if find_where(&self.read(0.30, 0.0, 0.56, 0.07, 1.0)?, name, 0.8, |ln| title_is(&ln.text, name)).is_some() {
             return Ok(true);
         }
-        Ok(find(&self.read_union(0.30, 0.0, 0.56, 0.07)?, name, 0.8).is_some())
+        Ok(find_where(&self.read_union(0.30, 0.0, 0.56, 0.07)?, name, 0.8, |ln| title_is(&ln.text, name)).is_some())
     }
 
     fn scroll_sidebar(&mut self, ry: f64, notches: i32) -> Result<()> {
@@ -449,6 +457,14 @@ impl<S: FrameSource + InputTarget> Game<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crafting_is_not_the_runecrafting_page() {
+        assert!(!title_is("Crafting", "Runecrafting"));
+        assert!(title_is("Runecrafting", "Runecrafting"));
+        assert!(title_is("Crafting", "Crafting"));
+        assert!(title_is("Bank", "Bank"));
+    }
 
     #[test]
     fn triangular_stays_inside() {

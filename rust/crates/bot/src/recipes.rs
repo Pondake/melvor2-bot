@@ -14,7 +14,7 @@ use melvor_store::Step;
 use melvor_window::{FrameSource, InputTarget};
 use regex::Regex;
 use serde_json::Value;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{Bot, now};
 
@@ -226,7 +226,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             std::thread::sleep(Duration::from_secs_f64(2.5));
             let key = format!("{skill}|{}", r.name);
-            if self.g.status()?.skill.as_deref() == Some(skill) {
+            let now_doing = self.g.status()?.skill;
+            if let Some(other) = now_doing.as_deref().filter(|s| *s != skill) {
+                // Another skill started: this was not the skill's page. Trying the rest of the list
+                // would only make one wrong recipe after another.
+                warn!("{skill}: Create started {other} - wrong page, stopping here");
+                self.skip_reason = format!("{skill} page did not open ({other} started)");
+                return Ok(false);
+            }
+            if now_doing.as_deref() == Some(skill) {
                 self.target_name = r.name.clone();
                 self.rs.failed_recipes.remove(&key);
                 self.rs.recipes_made.entry(skill.to_string()).or_default().insert(r.name.clone(), now());
