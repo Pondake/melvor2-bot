@@ -348,6 +348,7 @@ into bars by rule. No game files are modified.
   nine minutes. HP text "145/270" in the top bar is the bank count, not HP (cy above 80 px).
   When the max hit reaches the auto-eat line the backup limit is 1.6x the max hit: a Crafting Stall
   (max hit 109, auto-eat 98) left HP at 101-117 of 400 six times in ten minutes, one hit from death.
+- Stall turns skip a stall whose remembered max hit reaches 0.9x the auto-eat line (`auto_line`, else 25% of max HP): the Crafting Stall (max hit 108-114, auto-eat ~100 of 400) killed the character once and left HP at 110 later.
 - Max hit per target (`Bot.max_hits`, state file): the marker is not always read. At a Crafting Stall it came back
   None, the backup limit fell to the auto-eat line (97 of 400) and a hit of up to 109 killed the character
   (2026-12-06). The highest max hit seen per target (status detail) stays; reads at 60% of max HP or more are ignored.

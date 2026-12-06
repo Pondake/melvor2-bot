@@ -1659,6 +1659,8 @@ class Bot:
     def backup_eat_limit(self, v, eat_below_pct: float) -> float:
         """HP under which the bot eats itself, next to the game's own auto-eat."""
         auto, max_hit = self.g.hp_markers(v.hp, v.hp_max)
+        if auto:
+            self.auto_line = auto
         # The max-hit marker is not always read: at a Crafting Stall it came back as None, the limit fell to the
         # auto-eat line (97 of 400), and a hit of up to 109 killed the character (2026-12-06 09:42). A target's
         # max hit does not change: keep the highest one seen for it.
@@ -2005,6 +2007,15 @@ class Bot:
         floor = tcfg.get("stall_min_success", 40)
         stalls = [(loc, n) for loc, npcs in self.thief_survey.get("spots", {}).items()
                   for n, ch, *_ in npcs if re.search(r"(?i)\bstall\b", n) and ch is not None and ch >= floor]
+        # A stall whose max hit reaches the auto-eat line can kill between two looks: the Crafting Stall (max hit
+        # 108-114, auto-eat 98-103 of 400) killed the character once and left HP at 110 on a later turn.
+        line = getattr(self, "auto_line", None) or (getattr(self, "hp_max_seen", None) or 0) * 0.25
+        risky = {n for _, n in stalls if line and self.max_hits.get(n, 0) >= line * 0.9}
+        if risky:
+            stalls = [p for p in stalls if p[1] not in risky]
+            if risky - getattr(self, "risky_noted", set()):
+                self.risky_noted = getattr(self, "risky_noted", set()) | risky
+                log.info("thieving: stalls left out, their max hit reaches the auto-eat line: %s", ", ".join(sorted(risky)))
         if share <= 0 or not stalls:
             return None
         now = time.time()
