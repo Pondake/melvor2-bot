@@ -4,7 +4,7 @@
 //! So far the card skills (Mining, Woodcutting, Astrology), Fishing, the recipe skills (Cooking, Firemaking,
 //! Fletching, Runecrafting, Crafting, Herblore, Smithing), Thieving, Agility and Hunting are started; every
 //! other step (Combat) is skipped with "not ported to Rust yet". Errands: smelting, farm and ranch, the Shop
-//! with selling and goals. Not yet: opening containers, gear and armour, quests.
+//! with selling and goals. Containers are opened. Not yet: gear and armour, quests.
 //! Levels and bank counts come from the game's save file (`melvor-save`) when it can be read.
 
 use std::collections::BTreeMap;
