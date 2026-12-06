@@ -1,0 +1,349 @@
+//! The farm and ranch errands, ported from `Bot.tick` in `bot/main.py`: the farm is tended when the
+//! sidebar shows the red "!" at Farming (looked for twice a minute), when the first growing plot is done
+//! (`farm_ready_at`, from the plot timers), every `farming.check_minutes` (60) for watering and plot
+//! prices, and every 45 minutes while plots lack seeds and the real mouse may switch their crop. A visit
+//! with nothing to do mutes the badge until the next timer. Ranching is tended on its badge and on the
+//! errand round (`errand_minutes`), never during Thieving or Combat.
+//!
+//! Not ported: the window's "Choose crops now" button (`Controls.choose_crops`, `force_real_until`).
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use anyhow::Result;
+use melvor_game::ranching::RanchLand;
+use melvor_window::{FrameSource, InputTarget};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tracing::{info, warn};
+
+use crate::{Bot, now};
+
+static SEED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bSeeds?\b").unwrap());
+
+/// One land of the Ranching overview as the state file keeps it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RanchLandState {
+    pub land: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub animals: Option<(u32, u32)>,
+    #[serde(default)]
+    pub stats: BTreeMap<String, i64>,
+    /// Bars set to 0 because they were low and then read nothing (OCR misses a lone "0").
+    #[serde(default)]
+    pub guessed: Vec<String>,
+}
+
+/// What the farm errand keeps while the bot runs (Python: attributes on `Bot`, not in the state file).
+#[derive(Debug)]
+pub struct FarmRun {
+    pub last_farm_check: f64,
+    /// When the first growing plot is done (from its timer); infinite: unknown.
+    pub farm_ready_at: f64,
+    badge_look: f64,
+    badge_muted_until: f64,
+    seed_fix_at: f64,
+    seed_warned: f64,
+    ranch_due: bool,
+    pub ranch_badge_muted_until: f64,
+    last_ranch: f64,
+    ranch_warned: f64,
+}
+
+impl Default for FarmRun {
+    fn default() -> Self {
+        Self {
+            last_farm_check: 0.0,
+            farm_ready_at: f64::INFINITY,
+            badge_look: 0.0,
+            badge_muted_until: 0.0,
+            seed_fix_at: 0.0,
+            seed_warned: 0.0,
+            ranch_due: false,
+            ranch_badge_muted_until: 0.0,
+            last_ranch: 0.0,
+            ranch_warned: 0.0,
+        }
+    }
+}
+
+/// Why the farm is due now, if it is (the badge look is separate: it costs an OCR pass).
+pub fn farm_due_by_clock(now: f64, last_check: f64, check_minutes: f64, ready_at: f64) -> bool {
+    now - last_check >= check_minutes * 60.0 || now >= ready_at
+}
+
+/// May the sidebar badges be looked at now? Twice a minute at most, not right after a visit, not while muted.
+pub fn badge_look_due(now: f64, last_check: f64, last_look: f64, muted_until: f64) -> bool {
+    now - last_check >= 60.0 && now - last_look >= 30.0 && now >= muted_until
+}
+
+/// The journal line of a farm visit; empty when nothing was done.
+pub fn farm_summary(done: &melvor_game::FarmDone) -> Vec<String> {
+    let mut out: Vec<String> = [("harvested", done.harvested), ("planted", done.planted), ("watered", done.watered)]
+        .iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(k, n)| format!("{n} {k}"))
+        .collect();
+    if !done.switched.is_empty() {
+        out.push(format!("now growing {}", done.switched.join(", ")));
+    }
+    out
+}
+
+/// Fresh readings of the lands, with a bar that was low and now reads nothing set to 0 (OCR misses a
+/// lone "0": Lands 1 and 4 went from 20% to unread and the warning dropped them). Only from a real
+/// reading: a guessed 0 kept guessing itself, and Land 1 (fed, 100%) was reported at 0% for a day.
+pub fn merge_lands(before: &[RanchLandState], lands: &[RanchLand], warn_below: i64) -> Vec<RanchLandState> {
+    lands
+        .iter()
+        .map(|ld| {
+            let mut out = RanchLandState {
+                land: ld.land.clone(),
+                name: ld.name.clone(),
+                animals: ld.animals,
+                stats: ld.stats.clone(),
+                guessed: Vec::new(),
+            };
+            let old = before.iter().find(|b| b.land == ld.land);
+            for k in ["food", "maintenance"] {
+                if let Some(old) = old
+                    && !out.stats.contains_key(k)
+                    && old.stats.get(k).is_some_and(|v| *v < warn_below)
+                    && !old.guessed.iter().any(|g| g == k)
+                {
+                    out.stats.insert(k.to_string(), 0);
+                    out.guessed.push(k.to_string());
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+/// "Land 1 food 20%" for every food or maintenance bar below `warn_below`.
+pub fn low_bars(lands: &[RanchLandState], warn_below: i64) -> Vec<String> {
+    let mut out = Vec::new();
+    for ld in lands {
+        for (k, v) in &ld.stats {
+            if (k == "food" || k == "maintenance") && *v < warn_below {
+                let unread = if ld.guessed.contains(k) { " (unread, was low)" } else { "" };
+                out.push(format!("{} {k} {v}%{unread}", ld.land));
+            }
+        }
+    }
+    out
+}
+
+impl<S: FrameSource + InputTarget> Bot<S> {
+    fn section_flag(&self, section: &str, key: &str, default: bool) -> bool {
+        self.cfg.rest.get(section).and_then(|s| s.get(key)).and_then(Value::as_bool).unwrap_or(default)
+    }
+
+    /// The farm and ranch errands of one tick. True when the bot went to the Farming or Ranching page
+    /// (the tick ends there, as Python's errand round does). Never during a fight.
+    pub(crate) fn farm_errand(&mut self) -> Result<bool> {
+        let t = now();
+        let skill = self.current().skill.clone();
+        let fighting = skill == "Combat" && self.status.as_ref().is_some_and(|st| st.skill.as_deref() == Some("Combat"));
+        if fighting {
+            return Ok(false);
+        }
+        let mut farm_due = false;
+        if self.section_flag("farming", "enabled", true) {
+            let check = self.sub_num("farming", "check_minutes", 60.0);
+            if farm_due_by_clock(t, self.farm.last_farm_check, check, self.farm.farm_ready_at) {
+                farm_due = true;
+                self.farm.farm_ready_at = f64::INFINITY;
+            } else if !self.g.farm.seedless_tabs.is_empty()
+                && t - self.farm.seed_fix_at >= 45.0 * 60.0
+                && self.real_mouse_may()
+                && self.g.real_allowed()
+            {
+                // Plots wait for seeds while other crops have them: switch them as soon as the PC is idle,
+                // before the screen locks or goes off (then the real mouse is refused).
+                self.farm.seed_fix_at = t;
+                farm_due = true;
+                let tabs: Vec<&str> = self.g.farm.seedless_tabs.iter().map(String::as_str).collect();
+                info!("farming: plots without seeds in {} - choosing other crops while the PC is idle", tabs.join(", "));
+            } else if badge_look_due(t, self.farm.last_farm_check, self.farm.badge_look, self.farm.badge_muted_until) {
+                self.farm.badge_look = t; // one look costs about half a second: twice a minute is enough
+                let lit = self.g.badges(&["Farming", "Ranching"])?;
+                if lit.get("Farming").copied().flatten() == Some(true) {
+                    info!("farming: the sidebar shows something is ready");
+                    farm_due = true;
+                }
+                if lit.get("Ranching").copied().flatten() == Some(true) && t >= self.farm.ranch_badge_muted_until {
+                    info!("ranching: the sidebar shows the animals want something");
+                    self.farm.ranch_due = true;
+                }
+            }
+        }
+        let ranch_round = t - self.farm.last_ranch >= self.num("errand_minutes", 10.0) * 60.0;
+        let ranch_now = (farm_due || ranch_round || self.farm.ranch_due)
+            && !matches!(skill.as_str(), "Thieving" | "Combat") // those need the bot on their own page
+            && self.section_flag("ranching", "enabled", true);
+        if !farm_due && !ranch_now {
+            return Ok(false);
+        }
+        if farm_due {
+            self.tend_farm_now(t)?;
+        }
+        if ranch_now {
+            self.tend_ranch_now(t)?;
+        }
+        self.g.open_skill(&skill)?; // leave the Farming page (see PAGE_SKILLS)
+        Ok(true)
+    }
+
+    fn tend_farm_now(&mut self, t: f64) -> Result<()> {
+        self.farm.last_farm_check = t;
+        info!("tending the farm");
+        let may = self.real_mouse_may();
+        let done = self.g.tend_farm(may)?;
+        if self.g.farm.real_failed {
+            self.fishing.real_failed_at = now();
+        }
+        self.rs.plot_prices = self.g.farm.plot_prices.clone();
+        let waiting: Vec<String> = self.g.farm.seedless_crops.iter().cloned().collect();
+        if !waiting.is_empty() && !self.g.dry_run && t - self.farm.seed_warned >= 3.0 * 3600.0 {
+            // Say which plots wait and which seeds the bank has, so a stuck plot is never silent.
+            self.farm.seed_warned = t;
+            let seeds = self.seeds_in_bank();
+            let have = if seeds.is_empty() {
+                "no seeds seen".to_string()
+            } else {
+                seeds.iter().take(6).map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")
+            };
+            let text = format!(
+                "Farming: no seeds for {}. In the bank: {have}. The bot picks other crops when the PC is idle",
+                waiting.join(", ")
+            );
+            self.event("warn", &text);
+        }
+        let summary = farm_summary(&done);
+        if !summary.is_empty() && !self.g.dry_run {
+            self.event("farm", &summary.join(", "));
+        }
+        if let Some(ready_in) = self.g.farm.next_ready {
+            // Come back when the first plot is done (its timer), not on the next hourly round: potatoes
+            // stood ready while the badge was ignored after a visit seconds too early.
+            self.farm.farm_ready_at = t + ready_in + 15.0;
+            info!("farming: next plot ready in {} min", (ready_in / 60.0).floor() as i64 + 1);
+        }
+        if summary.is_empty() {
+            // The badge looked lit every minute once without work: ignore it until the next timer.
+            self.farm.badge_muted_until = (t + 600.0).min(self.farm.farm_ready_at);
+            info!("farming: nothing to do - the sidebar badge is ignored until the next plot is ready");
+        }
+        Ok(())
+    }
+
+    /// Seeds in the bank from the save, most first.
+    fn seeds_in_bank(&mut self) -> Vec<(String, i64)> {
+        self.read_save(30.0);
+        let Some(stacks) = self.save.as_ref().and_then(|s| s.bank().ok()) else { return Vec::new() };
+        let mut seeds: BTreeMap<String, i64> = BTreeMap::new();
+        for s in stacks {
+            let name = melvor_save::display_name(&s.item);
+            if SEED.is_match(&name) && s.quantity > 0 {
+                *seeds.entry(name).or_default() += s.quantity as i64;
+            }
+        }
+        let mut list: Vec<(String, i64)> = seeds.into_iter().collect();
+        list.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        list
+    }
+
+    fn tend_ranch_now(&mut self, t: f64) -> Result<()> {
+        self.farm.last_ranch = t;
+        info!("tending the animals");
+        let may = self.real_mouse_may();
+        let did = self.g.tend_ranch(may)?;
+        if self.g.farm.real_failed {
+            self.fishing.real_failed_at = now();
+        }
+        if self.farm.ranch_due && did.is_empty() {
+            // The badge stays lit while the overview is out of reach (inside an enclosure, no real mouse):
+            // it opened Ranching every 30 s for hours. The errand round still looks every `errand_minutes`.
+            self.farm.ranch_badge_muted_until = t + 30.0 * 60.0;
+        }
+        self.farm.ranch_due = false;
+        self.rs.land_price = self.g.ranch_land()?.map(|(price, _)| price);
+        if !did.is_empty() && !self.g.dry_run {
+            self.event("farm", &format!("Ranching: {}", did.join(", ")));
+        }
+        // Per land from the overview (an open enclosure shows none: then the last reading stays).
+        let warn_below = self.sub_num("ranching", "warn_below", 60.0) as i64;
+        let lands = self.g.ranch_lands()?;
+        if !lands.is_empty() {
+            self.rs.ranch_lands = merge_lands(&self.rs.ranch_lands, &lands, warn_below);
+            self.save_state();
+        }
+        let low = low_bars(&self.rs.ranch_lands, warn_below);
+        if !low.is_empty() {
+            warn!("ranching: {} - feed or tend the animals by hand", low.join(", "));
+            if t - self.farm.ranch_warned > 3600.0 {
+                self.farm.ranch_warned = t;
+                self.event("warn", &format!("Ranching: {}. Feed or tend the animals by hand", low.join(", ")));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use melvor_game::FarmDone;
+
+    fn land(name: &str, stats: &[(&str, i64)]) -> RanchLand {
+        RanchLand {
+            land: name.into(),
+            name: "Chickens".into(),
+            animals: Some((3, 8)),
+            stats: stats.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+        }
+    }
+
+    #[test]
+    fn farm_clock() {
+        // an hour after the last look, or once the first plot is done
+        assert!(farm_due_by_clock(4000.0, 0.0, 60.0, f64::INFINITY));
+        assert!(!farm_due_by_clock(3000.0, 0.0, 60.0, f64::INFINITY));
+        assert!(farm_due_by_clock(3000.0, 0.0, 60.0, 2990.0));
+    }
+
+    #[test]
+    fn badge_looks_twice_a_minute_and_not_while_muted() {
+        assert!(badge_look_due(1000.0, 900.0, 960.0, 0.0));
+        assert!(!badge_look_due(1000.0, 950.0, 0.0, 0.0)); // right after a visit
+        assert!(!badge_look_due(1000.0, 900.0, 980.0, 0.0)); // looked 20 s ago
+        assert!(!badge_look_due(1000.0, 900.0, 960.0, 1200.0)); // muted
+    }
+
+    #[test]
+    fn summary_names_what_was_done() {
+        let done = FarmDone { harvested: 2, planted: 3, switched: vec!["Onion".into()], ..Default::default() };
+        assert_eq!(farm_summary(&done), vec!["2 harvested", "3 planted", "now growing Onion"]);
+        assert!(farm_summary(&FarmDone { no_seeds: 2, ..Default::default() }).is_empty());
+    }
+
+    #[test]
+    fn a_low_bar_that_reads_nothing_counts_as_zero_once() {
+        let before = merge_lands(&[], &[land("Land 1", &[("food", 20), ("maintenance", 90)])], 60);
+        let now = merge_lands(&before, &[land("Land 1", &[("maintenance", 90)])], 60);
+        assert_eq!(now[0].stats.get("food"), Some(&0));
+        assert_eq!(now[0].guessed, vec!["food".to_string()]);
+        assert_eq!(low_bars(&now, 60), vec!["Land 1 food 0% (unread, was low)"]);
+        // A guess never guesses itself again.
+        let later = merge_lands(&now, &[land("Land 1", &[("maintenance", 90)])], 60);
+        assert_eq!(later[0].stats.get("food"), None);
+        // A bar that was fine and reads nothing stays unknown.
+        let fine = merge_lands(&before, &[land("Land 1", &[("food", 100)])], 60);
+        assert_eq!(fine[0].stats.get("maintenance"), None);
+        assert!(low_bars(&fine, 60).is_empty());
+    }
+}

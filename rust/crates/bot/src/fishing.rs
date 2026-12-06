@@ -116,7 +116,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// May the real mouse be tried? After Windows refused it (screen locked, or the display went off
     /// after an hour away) every retry fails until the user is back: try again only after input since
     /// the refusal. Before, it failed every 10 minutes all night.
-    fn real_mouse_may(&mut self) -> bool {
+    pub(crate) fn real_mouse_may(&mut self) -> bool {
         let failed = self.fishing.real_failed_at;
         if failed > 0.0 {
             if melvor_window::desktop::user_idle_seconds() > now() - failed {

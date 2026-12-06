@@ -1,0 +1,698 @@
+//! Farming, ported from `bot/game.py`: the sidebar badges (`badges`, `farm_ready`), `tend_farm` with its
+//! tabs (`FARM_TABS`, `farm_tabs`), `_tend_plots` (harvest, compost, plant, water), the product picker
+//! (`_plot_headers`, `_crop_tooltip`, `choose_crop`; real mouse only), the compost picker
+//! (`choose_compost`; posted clicks work there), `_note_timers`, `_plot_price` and `buy_plot`.
+//!
+//! The white "Plant" on its bright green button is missed by page-wide OCR, so every look at the plots
+//! adds `green_buttons` (`farm_lines`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+use std::thread::sleep;
+use std::time::Duration;
+
+use anyhow::Result;
+use image::RgbImage;
+use melvor_ocr::{Line, Ocr};
+use melvor_window::{FrameSource, InputTarget};
+use regex::Regex;
+use tracing::{info, warn};
+
+use crate::Game;
+use crate::small::{Ink, sentence_amount, white_ink};
+use crate::text::{find, similar};
+
+macro_rules! re {
+    ($name:ident, $pat:expr) => {
+        static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($pat).unwrap());
+    };
+}
+
+re!(GROWING_HEAD, r"^\S*[A-Za-z]\S*\s*");
+re!(GROWING, r"^(\d{1,2}?)\s*[/1|l\s]\s*(\d{1,2})$");
+re!(PLOT_LABEL, r"^[A-Za-z' ]{3,}$");
+re!(LABEL_TAIL, r"\s*(?:Fertiliser|Compost|Clear)\b.*$");
+re!(FARMING_LEVEL, r"Farming Level\s*([\dIlO]+)");
+re!(TIP_NUMBER, r"^[\d,.Oo]+$");
+re!(NON_DIGIT, r"\D");
+re!(SEED_WORD, r"\bSeeds?\b");
+re!(NOT_TITLE, r"Input|Output|Qty|Have|Seed|options");
+re!(COMPOST_SHORT, r"(?i)no compost selected|not enough");
+re!(NOT_ENOUGH_ANY, r"(?i)not enough|no product");
+re!(NOT_ENOUGH_SEED, r"(?i)not enough\s+seed|no product");
+re!(TIMER_MINUTES, r"(\d+)\s*m\b");
+re!(TIMER_HOURS, r"(\d+)\s*h");
+re!(TIMER_SECONDS, r"^\D{0,3}(\d{1,2})\s*s$");
+
+/// The tabs of the Farming page, in the order they are visited.
+pub const FARM_TABS: &[&str] = &["Allotments", "Herbs", "Trees", "Flowers", "Orchard", "Mill Farm", "Compost Bins"];
+
+/// Product picker of a plot (reference px): "Select" sits this far right of the "Product:" label's left
+/// edge; the icon grid opens below it, 4 wide.
+pub const PICKER_SELECT_DX: f64 = 150.0;
+/// First icon dx, dy from Select; column and row step.
+pub const PICKER_GRID: (f64, f64, f64, f64) = (-103.0, 89.0, 103.0, 104.0);
+/// Compost picker: Select sits this far right of the plot's "Product:" label.
+pub const COMPOST_SELECT_DX: f64 = 379.0;
+/// First tile dx from "Product:", dy; column and row step.
+pub const COMPOST_GRID: (f64, f64, f64, f64) = (51.0, 166.0, 102.0, 102.0);
+
+/// What the Farming page taught the last visit (the Python fields on `Game`).
+#[derive(Debug, Clone, Default)]
+pub struct FarmMemory {
+    /// Tab -> gold price of the next plot for sale ("Purchase to Unlock").
+    pub plot_prices: BTreeMap<String, i64>,
+    /// Seconds until the first growing plot is done.
+    pub next_ready: Option<f64>,
+    /// Products of plots that stood empty for want of seeds ("Oak Tree"), from the last visit.
+    pub seedless_crops: BTreeSet<String>,
+    /// Tabs whose plots lacked seeds on the last visit.
+    pub seedless_tabs: BTreeSet<String>,
+    /// Tab -> (growing, plots), from the tab row ("Herbs / Growing: 3 / 3").
+    pub farm_tabs: BTreeMap<String, (u32, u32)>,
+    /// The real mouse failed during the last visit (SetCursorPos refused): the caller backs off.
+    pub real_failed: bool,
+}
+
+/// What one visit did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FarmDone {
+    pub harvested: u32,
+    pub planted: u32,
+    pub no_seeds: u32,
+    pub watered: u32,
+    pub composted: u32,
+    /// Crops plots were switched to by the product picker.
+    pub switched: Vec<String>,
+}
+
+/// What the hover tooltip of a crop in the product picker says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CropTip {
+    /// Not unlocked yet: "Farming Level N".
+    Locked(u32),
+    Crop {
+        name: String,
+        seed: String,
+        need: Option<i64>,
+        have: Option<i64>,
+        /// The crop in the bank.
+        stock: Option<i64>,
+    },
+}
+
+/// A press-and-hold button: "Hold to Water", or just "Water" when the game's setting Disable Press and
+/// Hold is on (then a click does it). The short form must match almost exactly: "Watered" is a plot label.
+pub(crate) fn is_action_button(text: &str, label: &str) -> bool {
+    let text = text.trim();
+    if similar(text, &format!("Hold to {label}")) >= 0.8 {
+        return true;
+    }
+    similar(text, label) >= 0.97 && text.chars().count() <= label.chars().count() + 1
+}
+
+/// "Growing: 3 / 3" under a farm tab. OCR mangles it ("Grovirg: 313", "Growing: O O", "Growttv O 1"):
+/// the numbers after the word, with the slash read as 1, | or a space.
+pub fn parse_growing(text: &str) -> Option<(u32, u32)> {
+    let text = text.replace(['O', 'o'], "0");
+    let tail = GROWING_HEAD.replace(&text, "");
+    let m = GROWING.captures(tail.trim())?;
+    let (a, b) = (m[1].parse::<u32>().ok()?, m[2].parse::<u32>().ok()?);
+    (a <= b).then_some((a, b))
+}
+
+/// Seconds until a plot is ready, from its timer ("1h 22m 22s"). OCR reads it loosely ("h0h 21m 5"):
+/// minutes are the anchor, hours and seconds optional. The last minute shows seconds only ("42s"):
+/// missing that left ripe potatoes for 30 minutes.
+pub fn timer_seconds(text: &str) -> Option<f64> {
+    if text.contains("Level") {
+        return None;
+    }
+    let secs = if let Some(m) = TIMER_MINUTES.captures(text) {
+        let start = m.get(0).unwrap().start();
+        let hours = TIMER_HOURS.captures(&text[..start]).and_then(|h| h[1].parse::<f64>().ok()).unwrap_or(0.0);
+        hours * 3600.0 + m[1].parse::<f64>().ok()? * 60.0 + 30.0
+    } else {
+        TIMER_SECONDS.captures(text.trim())?[1].parse::<f64>().ok()? + 5.0
+    };
+    (0.0 < secs && secs < 48.0 * 3600.0).then_some(secs)
+}
+
+/// ("Product:" line, chosen product) for every plot on screen; product "" when none is chosen.
+/// `p` is `px` of 30, 12, 20, 60 and 390.
+fn plot_headers_at(lines: &[Line], p: [i32; 5]) -> Vec<(Line, String)> {
+    let [p30, p12, p20, p60, p390] = p;
+    let mut heads: Vec<&Line> = lines.iter().filter(|ln| ln.text.starts_with("Product")).collect();
+    heads.sort_by_key(|ln| ln.x);
+    let mut out: Vec<(Line, String)> = Vec::new();
+    for head in heads {
+        if out.iter().any(|(o, _)| (head.x - o.x).abs() < p30 && (head.cy() - o.cy()).abs() < p12) {
+            continue; // the same label from another OCR pass
+        }
+        let label = lines
+            .iter()
+            .find(|ln| {
+                let t = ln.text.trim();
+                p20 < ln.cy() - head.cy()
+                    && ln.cy() - head.cy() < p60
+                    && head.x <= ln.cx()
+                    && ln.cx() <= head.x + p390
+                    && PLOT_LABEL.is_match(t)
+                    && t != "Clear"
+            })
+            .map_or("", |ln| ln.text.trim());
+        out.push((head.clone(), LABEL_TAIL.replace(label, "").trim().to_string()));
+    }
+    out
+}
+
+/// The white "/ need" of a cost text in the box; anything coloured in front (a coin, the amount owned)
+/// is skipped. Python: `white_need` (`have_need(box)[1]`).
+fn white_need(ocr: &Ocr, img: &RgbImage, x: i32, y: i32, w: i32, h: i32) -> Option<i64> {
+    let (iw, ih) = (img.width() as i32, img.height() as i32);
+    let (x0, y0, x1, y1) = (x.max(0), y.max(0), (x + w).min(iw), (y + h).min(ih));
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    // The last column with coloured pixels: the white text starts after it.
+    let coloured = (x0..x1)
+        .filter(|&xx| {
+            (y0..y1).any(|yy| {
+                let p = img.get_pixel(xx as u32, yy as u32);
+                let (lo, hi) = (p[0].min(p[1]).min(p[2]) as i32, p[0].max(p[1]).max(p[2]) as i32);
+                hi > 120 && hi - lo > 70
+            })
+        })
+        .max()?;
+    let white = Ink::from_crop(img, coloured + 1, y0, x1 - coloured - 1, y1 - y0, white_ink)?;
+    let used = white.used_columns(0.5);
+    // The first white glyph after the coloured part is the slash.
+    let start = used.windows(2).find(|p| p[1] - p[0] > 1)?[1];
+    sentence_amount(ocr, &white.columns(start, white.w))
+}
+
+/// The crop with the smallest stock among those with enough seeds, and where its icon sits. A crop not
+/// in the bank (stock unread) counts as stock 0; of equal stocks the first wins (Python's `min`).
+pub fn pick_crop(crops: &[(CropTip, (f64, f64))]) -> Option<(String, (f64, f64))> {
+    let mut best: Option<(&str, i64, (f64, f64))> = None;
+    for (tip, at) in crops {
+        let CropTip::Crop { name, need: Some(need), have: Some(have), stock, .. } = tip else { continue };
+        if *need == 0 || have < need {
+            continue;
+        }
+        let stock = stock.unwrap_or(0);
+        if best.is_none_or(|(_, s, _)| stock < s) {
+            best = Some((name, stock, *at));
+        }
+    }
+    best.map(|(name, _, at)| (name.to_string(), at))
+}
+
+impl<S: FrameSource> Game<S> {
+    /// Which sidebar rows show the red dot (something wants attention)? None: row not visible.
+    /// Reads the screen only, no clicks: cheap enough to look twice a minute.
+    pub fn badges(&mut self, skills: &[&str]) -> Result<BTreeMap<String, Option<bool>>> {
+        let s = self.ocr_scale(1.5)?;
+        let (p22, p12) = (self.px(22.0)?, self.px(12.0)?);
+        let img = self.snap()?;
+        let (w, h) = (img.width() as f64, img.height() as f64);
+        let region = (0, (h * 0.06) as i32, (w * 0.13) as i32, (h * 0.92) as i32);
+        let lines = self.ocr.read(&img, Some(region), s)?;
+        let mut out = BTreeMap::new();
+        for skill in skills {
+            let word = Regex::new(&format!(r"\b{}\b", regex::escape(skill)))?;
+            let Some(row) = lines.iter().find(|ln| word.is_match(&ln.text)) else {
+                out.insert(skill.to_string(), None);
+                continue;
+            };
+            let (y0, y1) = ((row.cy() - p22).max(0), (row.cy() + p22).min(img.height() as i32));
+            let (x0, x1) = ((row.x + row.w).max(0), ((w * 0.14) as i32).min(img.width() as i32));
+            let mut red = 0;
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let p = img.get_pixel(xx as u32, yy as u32);
+                    red += (p[0] > 190 && p[1] < 110 && p[2] < 120) as i32;
+                }
+            }
+            out.insert(skill.to_string(), Some(x0 < x1 && y0 < y1 && red >= p12));
+        }
+        Ok(out)
+    }
+
+    /// Does the sidebar show the red dot at Farming (something to harvest or plant)?
+    pub fn farm_ready(&mut self) -> Result<Option<bool>> {
+        Ok(self.badges(&["Farming"])?.remove("Farming").flatten())
+    }
+
+    /// The tab row: how many plots grow per tab ("Herbs / Growing: 3 / 3"), kept in `farm.farm_tabs`.
+    pub fn read_farm_tabs(&mut self) -> Result<BTreeMap<String, (u32, u32)>> {
+        let row = self.read_union(0.08, 0.04, 0.85, 0.24)?;
+        let (p35, p80) = (self.px(35.0)?, self.px(80.0)?);
+        let mut tabs = BTreeMap::new();
+        for tab in FARM_TABS {
+            let Some(head) = find(&row, tab, 0.85) else { continue };
+            let below = row.iter().find(|ln| {
+                0 < ln.cy() - head.cy() && ln.cy() - head.cy() < p35 && (ln.x - head.x).abs() < p80 && ln.text.starts_with("Gr")
+            });
+            if let Some(counts) = below.and_then(|ln| parse_growing(&ln.text)) {
+                tabs.insert(tab.to_string(), counts);
+            }
+        }
+        self.farm.farm_tabs = tabs.clone();
+        Ok(tabs)
+    }
+
+    /// ("Product:" line, chosen product) for every plot on screen; product "" when none is chosen.
+    pub fn plot_headers(&mut self, lines: &[Line]) -> Result<Vec<(Line, String)>> {
+        let p = [self.px(30.0)?, self.px(12.0)?, self.px(20.0)?, self.px(60.0)?, self.px(390.0)?];
+        Ok(plot_headers_at(lines, p))
+    }
+
+    /// The Farming page, read thoroughly, green buttons included (see `green_buttons`).
+    pub fn farm_lines(&mut self) -> Result<Vec<Line>> {
+        let mut lines = self.read_union(0.10, 0.10, 0.95, 0.95)?;
+        lines.extend(self.green_buttons(0.10, 0.10, 0.95, 0.95)?);
+        Ok(lines)
+    }
+
+    /// Growing plots show their time left ("1h 22m 22s"): keep the shortest in `farm.next_ready`.
+    pub fn note_timers(&mut self) -> Result<()> {
+        for ln in self.read_union(0.10, 0.10, 0.95, 0.95)? {
+            if let Some(secs) = timer_seconds(&ln.text)
+                && self.farm.next_ready.is_none_or(|n| secs < n)
+            {
+                self.farm.next_ready = Some(secs);
+            }
+        }
+        Ok(())
+    }
+
+    /// Farming page: gold price of the plot that can be bought ("Purchase to Unlock"), if any.
+    pub fn plot_price(&mut self) -> Result<Option<i64>> {
+        let lines = self.read_union(0.10, 0.10, 0.95, 0.95)?;
+        let Some(buy) = find(&lines, "Purchase to Unlock", 0.8).cloned() else { return Ok(None) };
+        // The price sits one line under it: coin, the gold owned in colour, then "/ 40,000" in white.
+        let (p26, p60, p25, p45) = (self.px(26.0)?, self.px(60.0)?, self.px(25.0)?, self.px(45.0)?);
+        let img = self.frame()?;
+        let (x0, y0) = ((buy.x - p25).max(0), buy.cy() + p26);
+        let price = white_need(&self.ocr, &img, x0, y0, buy.x + buy.w + p45 - x0, p60 - p26);
+        Ok(price.filter(|p| *p >= 1000))
+    }
+
+    /// Read the tooltip of the picker icon under the real mouse at x, y (frame pixels).
+    pub fn crop_tooltip(&mut self, x: f64, y: f64) -> Result<Option<CropTip>> {
+        let (w, h) = self.win.size()?;
+        let (w, h) = (w as f64, h as f64);
+        let (p50, p70, p600, p340) = (self.px(50.0)? as f64, self.px(70.0)? as f64, self.px(600.0)? as f64, self.px(340.0)? as f64);
+        let (p12, p110) = (self.px(12.0)?, self.px(110.0)?);
+        let lines = self.read_union((x - p50).max(0.0) / w, (y - p70).max(0.0) / h, (x + p600).min(w) / w, (y + p340).min(h) / h)?;
+        if let Some(level) = lines.iter().find(|ln| ln.text.contains("Farming Level")).map(|ln| FARMING_LEVEL.captures(&ln.text)) {
+            // Python: a "Farming Level" line without a readable number raised; here it counts as not read.
+            let Some(level) = level.and_then(|m| m[1].replace(['I', 'l'], "1").replace('O', "0").parse().ok()) else {
+                return Ok(None);
+            };
+            return Ok(Some(CropTip::Locked(level)));
+        }
+        let numbers = |row: &Line| -> Vec<i64> {
+            let mut cells: Vec<&Line> = lines
+                .iter()
+                .filter(|ln| (ln.cy() - row.cy()).abs() < p12 && ln.x > row.x + row.w && TIP_NUMBER.is_match(ln.text.trim()))
+                .collect();
+            cells.sort_by_key(|ln| ln.x);
+            cells.iter().map(|c| NON_DIGIT.replace_all(&c.text.replace(['O', 'o'], "0"), "").parse().unwrap_or(0)).collect()
+        };
+        let seed = lines.iter().find(|ln| SEED_WORD.is_match(&ln.text) && !ln.text.contains("Have"));
+        let heads: Vec<&Line> =
+            lines.iter().filter(|ln| PLOT_LABEL.is_match(ln.text.trim()) && !NOT_TITLE.is_match(&ln.text)).collect();
+        let Some(seed) = seed else { return Ok(None) };
+        // The title sits right above "Input"; the plot's own label ("Potato Fertiliser") is higher up.
+        let Some(title) = heads.iter().filter(|ln| seed.cy() - p110 < ln.cy() && ln.cy() < seed.cy()).min_by_key(|ln| ln.cy())
+        else {
+            return Ok(None);
+        };
+        let name = title.text.trim().to_string();
+        let out_row = heads.iter().find(|ln| ln.cy() > seed.cy() && similar(ln.text.trim(), &name) >= 0.85);
+        let need_have = numbers(seed);
+        let stock = out_row.map(|r| numbers(r)).unwrap_or_default();
+        Ok(Some(CropTip::Crop {
+            name,
+            seed: seed.text.trim().to_string(),
+            need: need_have.first().copied(),
+            have: (need_have.len() > 1).then(|| need_have[need_have.len() - 1]),
+            stock: (stock.len() > 1).then(|| stock[stock.len() - 1]),
+        }))
+    }
+}
+
+impl<S: FrameSource + InputTarget> Game<S> {
+    /// Harvest, replant and water on every tab of the Farming page; plots without seeds are skipped.
+    ///
+    /// Each tab has its own plots and its own next plot for sale; the prices end up in
+    /// `farm.plot_prices`. Plots keep their chosen product, so replanting is the plot's own "Plant"
+    /// button. `real_mouse`: the caller allows the real mouse now (it backs off after a refusal);
+    /// `real_allowed` decides on top of it.
+    pub fn tend_farm(&mut self, real_mouse: bool) -> Result<FarmDone> {
+        let mut done = FarmDone::default();
+        self.farm.plot_prices.clear();
+        self.farm.next_ready = None;
+        self.farm.real_failed = false;
+        if !self.open_skill("Farming")? {
+            return Ok(done);
+        }
+        self.farm.seedless_crops.clear();
+        self.read_farm_tabs()?;
+        for (n, tab) in FARM_TABS.iter().enumerate() {
+            // The tab row sits at 0.07-0.09 of the height at UI scale 0.68: a band from 0.08 found no tab
+            // at all, so only the tab the page opened on was tended (ripe herbs waited for hours).
+            let row = self.read_union(0.08, 0.04, 0.85, 0.24)?;
+            match find(&row, tab, 0.85).cloned() {
+                Some(head) => self.click(&head, &format!("farming tab {tab}"), 0.6, false)?,
+                None if n > 0 => continue, // no such tab (yet); the first one is what the page opens on
+                None => {}
+            }
+            let skipped_before = done.no_seeds;
+            self.tend_plots(&mut done, real_mouse)?;
+            if done.no_seeds > skipped_before {
+                self.farm.seedless_tabs.insert(tab.to_string()); // plots here stood empty for want of seeds
+            } else {
+                self.farm.seedless_tabs.remove(*tab);
+            }
+            self.note_timers()?;
+            if let Some(price) = self.plot_price()? {
+                self.farm.plot_prices.insert(tab.to_string(), price);
+            }
+        }
+        let prices: String =
+            self.farm.plot_prices.iter().map(|(tab, price)| format!("; next plot in {tab} costs {price} GP")).collect();
+        info!(
+            "farming: {} harvested, {} planted, {} watered, {} skipped (no seeds){prices}",
+            done.harvested, done.planted, done.watered, done.no_seeds
+        );
+        Ok(done)
+    }
+
+    fn plant_buttons(lines: &[Line]) -> Vec<Line> {
+        lines
+            .iter()
+            .filter(|ln| similar(ln.text.trim(), "Plant") >= 0.85 || similar(ln.text.trim(), "Begin Compost") >= 0.85)
+            .cloned()
+            .collect()
+    }
+
+    /// One Farming tab: harvest, plant and water what is on screen, counting into `done`.
+    pub fn tend_plots(&mut self, done: &mut FarmDone, real_mouse: bool) -> Result<()> {
+        // One page-wide OCR pass drops lines at random (it missed the "Plant" button for hours), so
+        // every look at the plots is a merged read.
+        for _ in 0..8 {
+            // one harvest per pass; positions change after each click
+            let lines = self.farm_lines()?;
+            let Some(btn) = find(&lines, "Harvest", 0.8).or_else(|| find(&lines, "Collect", 0.85)).cloned() else { break };
+            self.click(&btn, "harvest plot", 0.9, true)?;
+            done.harvested += 1;
+            if self.dry_run {
+                break;
+            }
+        }
+        let (p110, p200, p390, p150, p120, p45) =
+            (self.px(110.0)?, self.px(200.0)?, self.px(390.0)?, self.px(150.0)?, self.px(120.0)?, self.px(45.0)?);
+        // "Not enough Seeds" sits in the same box as the button; "Not enough Compost" is about the optional
+        // compost and does not stop planting. A compost bin needs its input ("Not enough ...") and a
+        // product ("No Product selected.").
+        let blocked = |btn: &Line, lines: &[Line]| -> bool {
+            let pattern = if similar(btn.text.trim(), "Begin Compost") >= 0.85 { &*NOT_ENOUGH_ANY } else { &*NOT_ENOUGH_SEED };
+            lines.iter().any(|ln| (ln.cy() - btn.cy()).abs() < p110 && (ln.cx() - btn.cx()).abs() < p200 && pattern.is_match(&ln.text))
+        };
+        let under = |hd: &Line, btn: &Line| hd.x <= btn.cx() && btn.cx() <= hd.x + p390 && hd.cy() < btn.cy();
+        let mut skipped = 0;
+        let mut picked: BTreeSet<(i32, i32)> = BTreeSet::new(); // plots whose crop was chosen this visit
+        let mut composted: BTreeSet<(i32, i32)> = BTreeSet::new(); // Apply Compost buttons pressed
+        let mut compost_tried: BTreeSet<(i32, i32)> = BTreeSet::new(); // plots where a compost was looked for
+        for _ in 0..8 {
+            // one plot per pass: planting redraws the plot
+            let mut lines = self.farm_lines()?;
+            let mut plants = Self::plant_buttons(&lines);
+            if real_mouse && !self.farm.real_failed && self.real_allowed() {
+                // Before planting an empty plot, let the stock decide its crop (real mouse only).
+                for (head, current) in self.plot_headers(&lines)? {
+                    if picked.contains(&(head.x, head.cy())) {
+                        continue;
+                    }
+                    if plants.iter().any(|btn| head.x <= btn.cx() && btn.cx() <= head.x + p390 && btn.cy() > head.cy()) {
+                        picked.insert((head.x, head.cy()));
+                        match self.choose_crop(&head, &current) {
+                            Ok(Some(crop)) if crop != current => done.switched.push(crop),
+                            Ok(_) => {}
+                            Err(e) if e.is::<crate::UserActive>() => return Err(e),
+                            Err(e) => {
+                                // The real mouse can fail (screen just locked): plant what the plot has.
+                                warn!("crops: real mouse failed ({e:#}) - planting what the plot has");
+                                self.farm.real_failed = true;
+                                break; // the other plots would fail the same way
+                            }
+                        }
+                        lines = self.farm_lines()?;
+                        plants = Self::plant_buttons(&lines);
+                    }
+                }
+            }
+            let todo: Vec<Line> = plants.iter().filter(|btn| !blocked(btn, &lines)).cloned().collect();
+            skipped = plants.len() - todo.len();
+            let headers = self.plot_headers(&lines)?;
+            for btn in plants.iter().filter(|btn| blocked(btn, &lines)) {
+                // What those plots wait for: a tree plot's seeds come from cutting that tree.
+                if let Some((_, label)) = headers.iter().find(|(hd, _)| under(hd, btn))
+                    && !label.is_empty()
+                {
+                    self.farm.seedless_crops.insert(label.clone());
+                }
+            }
+            let Some(btn) = todo.first().cloned() else { break };
+            // Compost chosen for the plot (Fertiliser: +30% crop) is applied first; "Apply Compost" sits
+            // above the Plant button. Without a compost chosen or in the bank it says so.
+            let apply = lines
+                .iter()
+                .find(|ln| {
+                    similar(ln.text.trim(), "Apply Compost") >= 0.85
+                        && (ln.cx() - btn.cx()).abs() < p150
+                        && 0 < btn.cy() - ln.cy()
+                        && btn.cy() - ln.cy() < p120
+                })
+                .cloned();
+            if let Some(apply) = apply {
+                let key = (apply.cx(), apply.cy());
+                let short = lines.iter().any(|ln| {
+                    (ln.cy() - apply.cy()).abs() < p45 && (ln.cx() - apply.cx()).abs() < p200 && COMPOST_SHORT.is_match(&ln.text)
+                });
+                if !composted.contains(&key) && !compost_tried.contains(&key) && short {
+                    // No compost chosen, or the chosen one ran out: pick one the bank has.
+                    compost_tried.insert(key);
+                    if let Some((head, _)) = headers.iter().find(|(hd, _)| under(hd, &btn))
+                        && self.choose_compost(head)?.is_some()
+                    {
+                        continue;
+                    }
+                }
+                if !composted.contains(&key) && !short {
+                    composted.insert(key);
+                    self.click(&apply, "apply compost", 0.9, true)?;
+                    done.composted += 1;
+                    sleep(Duration::from_millis(800));
+                    continue; // the plot redraws: look again before planting
+                }
+            }
+            self.click(&btn, "plant plot", 0.9, true)?;
+            done.planted += 1;
+            if self.dry_run {
+                break;
+            }
+            sleep(Duration::from_secs(1));
+        }
+        done.no_seeds += skipped as u32;
+        // A dry plot shows "pls water me" and a "Hold to Water" button: hold it until it is watered.
+        for _ in 0..8 {
+            let Some(btn) = self.farm_lines()?.into_iter().find(|ln| is_action_button(&ln.text, "Water")) else { break };
+            self.hold(&btn, "water plot", 2.5, true)?;
+            done.watered += 1;
+            if self.dry_run {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Real mouse: open the plot's product picker, read every unlocked crop and pick the one with the
+    /// smallest stock among those with enough seeds. Returns the crop now chosen, or None.
+    ///
+    /// The product picker ignores background input (a posted click selects nothing, a posted hover shows
+    /// no tooltip). The crops keep a stockpile each: the plot moves on to the next crop whenever that one
+    /// can be planted, and stays on what it has when nothing else can.
+    pub fn choose_crop(&mut self, head: &Line, current: &str) -> Result<Option<String>> {
+        let (sx, sy) = ((head.x + self.px(PICKER_SELECT_DX)?) as f64, head.cy() as f64);
+        let (dx0, dy0, step_x, step_y) = (
+            self.px(PICKER_GRID.0)? as f64,
+            self.px(PICKER_GRID.1)? as f64,
+            self.px(PICKER_GRID.2)? as f64,
+            self.px(PICKER_GRID.3)? as f64,
+        );
+        // (tooltip, where its icon sits)
+        let mut crops: Vec<(CropTip, (f64, f64))> = Vec::new();
+        let mut m = self.win.real_mouse()?;
+        m.click(sx, sy, Duration::from_millis(800))?;
+        'grid: for row in 0..3 {
+            // three rows show without scrolling; crops unlock in this order
+            for col in 0..4 {
+                let (x, y) = (sx + dx0 + col as f64 * step_x, sy + dy0 + row as f64 * step_y);
+                m.hover(x, y, Duration::from_millis(600))?;
+                match self.crop_tooltip(x, y)? {
+                    Some(tip @ CropTip::Crop { .. }) => crops.push((tip, (x, y))),
+                    _ => break 'grid,
+                }
+            }
+        }
+        let o = |v: &Option<i64>| v.map_or("None".to_string(), |v| v.to_string());
+        let listed: Vec<String> = crops
+            .iter()
+            .filter_map(|(tip, _)| match tip {
+                CropTip::Crop { name, need, have, stock, .. } => {
+                    Some(format!("{name} {}/{} seeds, {} in bank", o(have), o(need), o(stock)))
+                }
+                CropTip::Locked(_) => None,
+            })
+            .collect();
+        info!("crops: {}", if listed.is_empty() { "none read".to_string() } else { listed.join(", ") });
+        // A crop not in the bank (stock unread) counts as stock 0. Python's `min` keeps the first of equals.
+        let best = pick_crop(&crops);
+        let Some((name, (x, y))) = best else {
+            m.click(sx, sy, Duration::from_millis(400))?; // close the picker, keep what the plot has
+            return Ok(None);
+        };
+        if similar(&name, current) >= 0.85 {
+            m.click(sx, sy, Duration::from_millis(400))?;
+            return Ok(Some(current.to_string()));
+        }
+        m.click(x, y, Duration::from_millis(800))?;
+        drop(m);
+        info!("crops: plot now on {name} (was {})", if current.is_empty() { "nothing" } else { current });
+        Ok(Some(name))
+    }
+
+    /// Pick a compost the bank has for the plot under `head` ("Product:" label), trying the tiles in order
+    /// (Fertiliser first). Returns the tile index chosen, or None when none is in the bank. Unlike the
+    /// product picker, this one takes posted clicks.
+    pub fn choose_compost(&mut self, head: &Line) -> Result<Option<usize>> {
+        let (sx, sy) = (head.x + self.px(COMPOST_SELECT_DX)?, head.cy());
+        let (dx0, dy0, step_x, step_y) =
+            (self.px(COMPOST_GRID.0)?, self.px(COMPOST_GRID.1)?, self.px(COMPOST_GRID.2)?, self.px(COMPOST_GRID.3)?);
+        let (p5, p10, p15, p30, p390, p260) =
+            (self.px(5.0)?, self.px(10.0)?, self.px(15.0)?, self.px(30.0)?, self.px(390.0)?, self.px(260.0)?);
+        for k in 0..5i32 {
+            // Python posted this click straight to the window; through `click` the user guard applies.
+            let select = Line { text: "compost Select".into(), x: sx - p5, y: sy - p5, w: p10, h: p10 };
+            self.click(&select, "open the compost picker", 0.7, false)?;
+            let (x, y) = (head.x + dx0 + (k % 4) * step_x, head.cy() + dy0 + (k / 4) * step_y);
+            let tile = Line { text: format!("compost tile {}", k + 1), x: x - p15, y: y - p15, w: p30, h: p30 };
+            self.click(&tile, &format!("choose compost {}", k + 1), 0.8, false)?;
+            let lines = self.farm_lines()?;
+            let short = lines.iter().any(|ln| {
+                head.x <= ln.cx()
+                    && ln.cx() <= head.x + p390
+                    && head.cy() < ln.cy()
+                    && ln.cy() < head.cy() + p260
+                    && COMPOST_SHORT.is_match(&ln.text)
+            });
+            if !short {
+                info!("farming: compost tile {} chosen", k + 1);
+                return Ok(Some(k as usize));
+            }
+        }
+        info!("farming: no compost in the bank");
+        Ok(None)
+    }
+
+    /// Farming page, tab `tab`: hold "Hold to Buy Plot" on the plot that is for sale.
+    pub fn buy_plot(&mut self, tab: &str) -> Result<bool> {
+        if !self.open_skill("Farming")? {
+            return Ok(false);
+        }
+        if let Some(head) = find(&self.read_union(0.08, 0.04, 0.85, 0.24)?, tab, 0.85).cloned() {
+            self.click(&head, &format!("farming tab {tab}"), 0.6, false)?;
+        }
+        let Some(btn) = self.read_union(0.10, 0.10, 0.95, 0.95)?.into_iter().find(|ln| is_action_button(&ln.text, "Buy Plot"))
+        else {
+            info!("farming: no plot for sale");
+            return Ok(false);
+        };
+        self.hold(&btn, "buy the farming plot", 2.5, true)?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(text: &str, x: i32, y: i32, w: i32, h: i32) -> Line {
+        Line { text: text.into(), x, y, w, h }
+    }
+
+    #[test]
+    fn growing_counts_from_mangled_reads() {
+        assert_eq!(parse_growing("Growing: 3 / 3"), Some((3, 3)));
+        assert_eq!(parse_growing("Grovirg: 313"), Some((3, 3)));
+        assert_eq!(parse_growing("Growing: O O"), Some((0, 0)));
+        assert_eq!(parse_growing("Growttv O 1"), Some((0, 1)));
+        assert_eq!(parse_growing("Growing: 2 | 4"), Some((2, 4)));
+        assert_eq!(parse_growing("Growing: 4 / 2"), None);
+        assert_eq!(parse_growing("Growing"), None);
+    }
+
+    #[test]
+    fn timers_anchor_on_minutes() {
+        assert_eq!(timer_seconds("1h 22m 22s"), Some(3600.0 + 22.0 * 60.0 + 30.0));
+        assert_eq!(timer_seconds("h0h 21m 5"), Some(21.0 * 60.0 + 30.0));
+        assert_eq!(timer_seconds("42s"), Some(47.0));
+        assert_eq!(timer_seconds(" 9 s"), Some(14.0));
+        assert_eq!(timer_seconds("Farming Level 15m"), None);
+        assert_eq!(timer_seconds("Potato"), None);
+        assert_eq!(timer_seconds("60h 0m"), None); // two days or more: a misread
+    }
+
+    #[test]
+    fn hold_buttons_in_both_forms() {
+        assert!(is_action_button("Hold to Water", "Water"));
+        assert!(is_action_button("Water", "Water"));
+        assert!(!is_action_button("Watered", "Water"));
+        assert!(is_action_button("Hold to Buy Plot", "Buy Plot"));
+    }
+
+    #[test]
+    fn plot_headers_take_the_product_label() {
+        let lines = vec![
+            line("Product:", 100, 100, 80, 20),
+            line("Potato Fertiliser", 110, 140, 150, 20),
+            line("Product:", 600, 100, 80, 20),
+            line("Product:", 605, 103, 80, 20), // the same label from another pass
+            line("Clear", 610, 140, 50, 20),
+            line("Onion", 650, 145, 60, 20),
+            line("Product:", 1100, 100, 80, 20),
+        ];
+        let heads = plot_headers_at(&lines, [30, 12, 20, 60, 390]);
+        let got: Vec<(i32, &str)> = heads.iter().map(|(l, s)| (l.x, s.as_str())).collect();
+        assert_eq!(got, vec![(100, "Potato"), (600, "Onion"), (1100, "")]);
+    }
+
+    #[test]
+    fn crop_with_the_smallest_stock_and_enough_seeds() {
+        let crop = |name: &str, need, have, stock| CropTip::Crop { name: name.into(), seed: String::new(), need, have, stock };
+        let crops = vec![
+            (crop("Potato", Some(3), Some(116), Some(1669)), (1.0, 1.0)),
+            (crop("Onion", Some(3), Some(99), Some(280)), (2.0, 1.0)),
+            (crop("Cabbage", Some(3), Some(2), None), (3.0, 1.0)), // not enough seeds
+            (crop("Tomato", Some(3), Some(9), Some(280)), (4.0, 1.0)), // a tie: the first stays
+        ];
+        assert_eq!(pick_crop(&crops), Some(("Onion".to_string(), (2.0, 1.0))));
+        let unread = vec![(crop("Potato", Some(3), Some(5), Some(10)), (1.0, 1.0)), (crop("Garlic", Some(3), Some(5), None), (2.0, 2.0))];
+        assert_eq!(pick_crop(&unread).unwrap().0, "Garlic");
+        assert_eq!(pick_crop(&[(crop("Potato", None, Some(5), None), (0.0, 0.0))]), None);
+    }
+}

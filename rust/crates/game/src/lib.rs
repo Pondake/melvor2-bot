@@ -6,11 +6,13 @@
 
 pub mod agility;
 pub mod bank;
+pub mod farming;
 pub mod fishing;
 pub mod grid;
 pub mod hunting;
 pub mod locations;
 pub mod nav;
+pub mod ranching;
 pub mod recipe;
 pub mod small;
 pub mod smithing;
@@ -26,6 +28,7 @@ use melvor_window::{FrameSource, ScaledWindow, py_round};
 use regex::Regex;
 
 pub use bank::{BANK_PANEL_X, BankMemory, GearPanel, ItemInfo};
+pub use farming::{FarmDone, FarmMemory};
 pub use nav::UserActive;
 pub use recipe::{Recipe, RecipeMemory};
 pub use smithing::RecipeIo;
@@ -144,6 +147,8 @@ pub struct Game<S: FrameSource> {
     pub recipes: RecipeMemory,
     /// What the bank pages learned (search box, the last item not found).
     pub bank: BankMemory,
+    /// What the Farming page taught the last visit (prices, timers, plots without seeds).
+    pub farm: FarmMemory,
 }
 
 impl<S: FrameSource> Game<S> {
@@ -165,6 +170,7 @@ impl<S: FrameSource> Game<S> {
             last_cards: Default::default(),
             recipes: RecipeMemory::default(),
             bank: BankMemory::default(),
+            farm: FarmMemory::default(),
         })
     }
 
