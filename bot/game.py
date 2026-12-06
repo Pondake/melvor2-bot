@@ -338,6 +338,11 @@ class Card:
     stat: int | None = None  # GridSpec.stat value read from the card
 
 
+NOT_SPOT_TITLE = re.compile(r"locked|unlock|level|special|output|fishing|^\s*raw\b|\bqty\b|you have", re.I)
+# OCR can drop the space ("RawStriped Mullet") and read the fish icon in front as a letter ("B Raw ...").
+RAW_FISH = re.compile(r"(?:\S{1,2}\s+)?Raw\s*([A-Z][A-Za-z' ]{2,})")
+
+
 class Game:
     def __init__(self, win: GameWindow, dry_run: bool = False):
         self.win = win if isinstance(win, ScaledWindow) else ScaledWindow(win)
@@ -975,12 +980,16 @@ class Game:
             lines = self.read(0.10, 0.05, 1.0, 0.45)
         return lines
 
+    # The panel's list and Output table start left of 0.68 of the width at small UI scales: reading from
+    # 0.68 found no spot ("not in the list") and no fish. A fish line ("Raw Striped Mullet") and the table
+    # header ("Qty You Have") were taken for spot names.
     def _location_cards(self, lines: list[Line]) -> list[tuple[Line, bool]]:
         """Unlocked location cards in the open popup: (name line, all rares found)."""
         locations = []
         for spots_line in [ln for ln in lines if "spots unlocked" in ln.text.lower()]:
             names = [ln for ln in lines if 0 < spots_line.cy - ln.cy < self.px(70) and abs(ln.cx - spots_line.cx) < self.px(150)
-                     and ln.h >= self.px(14) and len(re.findall(r"[A-Za-z]", ln.text)) >= 4]
+                     and ln.h >= self.px(14) and len(re.findall(r"[A-Za-z]", ln.text)) >= 4
+                     and not re.search(r"unlocked|located", ln.text, re.I)]
             rares = [ln for ln in lines if 0 < ln.cy - spots_line.cy < self.px(50) and abs(ln.cx - spots_line.cx) < self.px(150)
                      and "items" in ln.text.lower()]
             if not names:
@@ -1012,7 +1021,7 @@ class Game:
                 tip = [ln for ln in tip if name.cy + self.px(120) < ln.cy < name.cy + self.px(900)
                        and -self.px(300) < ln.cx - name.cx < self.px(350)]
                 titles = [ln for ln in tip if ln.h >= self.px(13) and re.fullmatch(r"[A-Za-z' ]{4,}", ln.text.strip())
-                          and not re.search(r"locked|unlock|level|special|output|fishing", ln.text, re.I)]
+                          and not NOT_SPOT_TITLE.search(ln.text)]
                 for xp_line in [ln for ln in tip if re.search(r"\+(\d+)", ln.text)]:
                     above = [t for t in titles if 0 < xp_line.cy - t.cy < self.px(60)]
                     if above:
@@ -1129,7 +1138,7 @@ class Game:
         cur = self._current_spot_line()
         if cur and similar(cur.text, spot.name) < 0.8:
             self.click(cur, "open spot list")
-            items = [ln for ln in self.read(0.68, 0.15, 1.0, 0.90) if ln.cy > cur.cy + self.px(20)]
+            items = [ln for ln in self.read(0.60, 0.15, 1.0, 0.90) if ln.cy > cur.cy + self.px(20)]
             target = find(items, spot.name, 0.8)
             if not target:
                 log.warning("Fishing: spot %s not in the list", spot.name)
@@ -1140,7 +1149,7 @@ class Game:
 
     def read_spot_fish(self) -> dict[str, int | None]:
         """Fish of the spot shown in the panel: {name without "Raw": pieces in the bank}."""
-        lines = self.read_union(0.68, 0.15, 0.95, 0.62)
+        lines = self.read_union(0.62, 0.15, 0.95, 0.62)
         haves = sorted((ln for ln in lines if similar(ln.text, "You Have") >= 0.8), key=lambda ln: ln.cy)
         if not haves:
             return {}
@@ -1149,7 +1158,7 @@ class Game:
         bottom = special.cy if special and special.cy > hdr.cy else hdr.cy + self.px(260)
         fish = {}
         for ln in lines:
-            m = re.fullmatch(r"Raw ([A-Za-z' ]{3,})", ln.text.strip())
+            m = RAW_FISH.fullmatch(ln.text.strip())
             if not m or not hdr.cy < ln.cy < bottom:
                 continue
             nums = [n for n in lines if abs(n.cy - ln.cy) < self.px(12) and abs(n.cx - hdr.cx) < self.px(50)
