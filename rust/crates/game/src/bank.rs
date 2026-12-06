@@ -394,6 +394,21 @@ pub fn item_description(panel: &[Line], name: &str, cut_y: f64) -> ItemInfo {
 
 /// The Sell block of the selected item: its lines and "Sell N for X GP" as (N, X). `lines` are read
 /// from `BANK_PANEL_X` to 0.95 of the height.
+/// The "Open 12 Bird Nests" count in the Open Item block; OCR reads a zero as "O". None when unread.
+pub fn open_count(rows: &[Line]) -> Option<u64> {
+    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Open\s+([\dOo,]+)\s").unwrap());
+    let mut count = None;
+    for l in rows {
+        if let Some(m) = RE.captures(&l.text) {
+            let digits = m[1].replace(['O', 'o'], "0").replace(',', "");
+            if let Ok(n) = digits.parse() {
+                count = Some(n);
+            }
+        }
+    }
+    count
+}
+
 pub fn sell_block(lines: &[Line], px: &dyn Fn(f64) -> i32) -> SellBlock {
     // The block header, not the button: with Disable Press and Hold the button reads "Sell Items",
     // which beat a header read with its icon ("(9 Sell Item"). The header is the upper one.
@@ -757,6 +772,69 @@ impl<S: FrameSource + InputTarget> Game<S> {
         done
     }
 
+    /// Bank: open every `name` (Bird Nest, Bait Box ...). Returns how many were opened and what the
+    /// "Item Opened" dialog listed as (pieces, item).
+    pub fn open_items(&mut self, name: &str) -> Result<(u64, Vec<(u64, String)>)> {
+        if !self.open_bank()? {
+            return Ok((0, Vec::new()));
+        }
+        let done = self.open_items_selected(name);
+        self.clear_bank_search()?;
+        done
+    }
+
+    fn open_items_selected(&mut self, name: &str) -> Result<(u64, Vec<(u64, String)>)> {
+        let none = Ok((0, Vec::new()));
+        let Some(panel) = self.bank_select(name)? else { return none };
+        let (Some(head), Some(sell)) = (find(&panel, "Open Item", 0.8).cloned(), find(&panel, "Sell Item", 0.7).cloned())
+        else {
+            info!("bank: {name} has no Open control (none in the bank?)");
+            return none;
+        };
+        if head.cy() >= sell.cy() {
+            info!("bank: {name} has no Open control (none in the bank?)");
+            return none;
+        }
+        // Only the Open Item block, never Sell.
+        let (top, bottom) = (head.cy() + self.px(10.0)?, sell.cy() - self.px(20.0)?);
+        let block = |lines: Vec<Line>| -> Vec<Line> { lines.into_iter().filter(|l| top < l.cy() && l.cy() < bottom).collect() };
+        static ALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bAll\s*$").unwrap());
+        // "All but 1 | All": the right end is All.
+        let Some(every) = block(panel).into_iter().filter(|l| ALL.is_match(&l.text)).min_by_key(|l| l.cy()) else {
+            warn!("bank: no All button in the Open block of {name}");
+            return none;
+        };
+        let all = Line { text: "All".into(), x: every.x + every.w - self.px(26.0)?, y: every.y, w: self.px(22.0)?, h: every.h };
+        self.click(&all, &format!("open all {name}"), 0.5, false)?;
+        let rows = block(self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)?);
+        let hold = rows.iter().find(|l| l.text.to_lowercase().contains("hold to open")).cloned();
+        let button = rows.iter().find(|l| crate::shop::is_action_button(&l.text, "Open")).cloned(); // the click-only form
+        let count = open_count(&rows);
+        if (hold.is_none() && button.is_none()) || count == Some(0) {
+            info!("bank: no {name} to open");
+            return none;
+        }
+        match (hold, button) {
+            (None, Some(button)) => self.hold(&button, &format!("open {name}"), 0.3, true)?,
+            (Some(ln), _) => {
+                // "Open 12 Bird Nests | Hold to Open": the right end is the button.
+                let at = Line { text: "Hold to Open".into(), x: ln.x + ln.w - self.px(95.0)?, y: ln.y, w: self.px(80.0)?, h: ln.h };
+                self.hold(&at, &format!("open {name}"), 2.5, true)?;
+            }
+            (None, None) => unreachable!(),
+        }
+        info!("bank: opened {} {name}", count.map_or("all".to_string(), |n| n.to_string()));
+        if self.dry_run {
+            return Ok((count.unwrap_or(1), Vec::new()));
+        }
+        // The dialog lists exactly what came out.
+        sleep(Duration::from_secs(1));
+        let shown = self.confirm_item_opened()?.unwrap_or_default();
+        let got: Vec<String> = shown.iter().map(|(n, item)| format!("+{n} {item}")).collect();
+        info!("bank: {name} gave {}", if got.is_empty() { "nothing read".to_string() } else { got.join(", ") });
+        Ok((count.unwrap_or(1), shown))
+    }
+
     fn equip_food_selected(&mut self, name: &str, slot: &str) -> Result<bool> {
         let Some(panel) = self.bank_select(name)? else { return Ok(false) };
         let px = self.px_fn()?;
@@ -882,6 +960,15 @@ impl<S: FrameSource + InputTarget> Game<S> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn open_count_reads_o_as_zero() {
+        let l = |t: &str| Line { text: t.into(), x: 0, y: 0, w: 10, h: 10 };
+        assert_eq!(open_count(&[l("Open 1O Bird Nests"), l("Hold to Open")]), Some(10));
+        assert_eq!(open_count(&[l("Open O Bait Boxes")]), Some(0));
+        assert_eq!(open_count(&[l("Hold to Open")]), None);
+    }
+
     use super::*;
 
     fn l(text: &str, x: i32, y: i32, w: i32, h: i32) -> Line {

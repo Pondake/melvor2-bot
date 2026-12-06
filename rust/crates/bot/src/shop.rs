@@ -79,6 +79,7 @@ pub struct ShopState {
 pub struct ShopRun {
     pub errand_at: f64,
     pub spare_at: f64,
+    pub open_at: f64,
     pub goals_at: f64,
     /// Gold as the last look at the Shop agreed on.
     pub gold: Option<i64>,
@@ -393,6 +394,9 @@ fn strings(v: Option<&Value>) -> Option<Vec<String>> {
     v.and_then(Value::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
 }
 
+/// Containers opened in the bank besides `open_items.names` (Hunting gives Small Survey Findings).
+const ALWAYS_OPEN: [&str; 1] = ["Small Survey Findings"];
+
 impl<S: FrameSource + InputTarget> Bot<S> {
     fn sub_flag(&self, section: &str, key: &str, default: bool) -> bool {
         self.cfg.rest.get(section).and_then(|s| s.get(key)).and_then(Value::as_bool).unwrap_or(default)
@@ -400,6 +404,40 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     fn sub_list(&self, section: &str, key: &str) -> Option<Vec<String>> {
         strings(self.cfg.rest.get(section).and_then(|s| s.get(key)))
+    }
+
+    /// With `bank.block_free` or fewer free slots a new kind of item is lost: no containers are opened.
+    pub(crate) fn bank_full(&self) -> bool {
+        let block = self.sub_num("bank", "block_free", 2.0) as u64;
+        self.status.as_ref().is_some_and(|st| match (st.bank_used, st.bank_max) {
+            (Some(used), Some(max)) => max.saturating_sub(used) <= block,
+            _ => false,
+        })
+    }
+
+    /// Open the containers of `open_items.names` plus `ALWAYS_OPEN` in the bank. Names the save shows
+    /// none of are skipped (a bank lookup costs about 12 s). True when the bank was visited.
+    fn open_containers(&mut self) -> Result<bool> {
+        let mut names = self.sub_list("open_items", "names").unwrap_or_default();
+        for always in ALWAYS_OPEN {
+            if !names.iter().any(|n| n == always) {
+                names.push(always.to_string());
+            }
+        }
+        let mut visited = false;
+        for name in names {
+            if self.stock_count(&name) == Some(0) {
+                continue;
+            }
+            visited = true;
+            let (opened, got) = self.g.open_items(&name)?;
+            if opened > 0 && !self.g.dry_run {
+                let got: Vec<String> = got.iter().map(|(n, item)| format!("+{n} {item}")).collect();
+                let tail = if got.is_empty() { String::new() } else { format!(": {}", got.join(", ")) };
+                self.event("open", &format!("Opened {opened} {name}{tail}"));
+            }
+        }
+        Ok(visited)
     }
 
     /// Gold that stays in the purse: nothing is bought that would leave less.
@@ -485,6 +523,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.shop.errand_at = t;
         let mut visited = false;
         let open_every = self.sub_num("open_items", "every_minutes", 60.0) * 60.0;
+        if t - self.shop.open_at >= open_every && !self.bank_full() {
+            self.shop.open_at = t;
+            visited |= self.open_containers()?;
+        }
         if self.sub_flag("sell", "enabled", true) && t - self.shop.spare_at >= open_every {
             self.shop.spare_at = t;
             self.sell_duplicates()?;
