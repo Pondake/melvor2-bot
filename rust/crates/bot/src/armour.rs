@@ -10,8 +10,7 @@
 //! three minutes of bank work: it runs when Defence or Attack reaches a new tier (or will within
 //! `ahead_levels`), or every `armour.every_hours`, in the errand round, never during Thieving or Combat.
 //!
-//! Not ported: the Ranged set (leather armour, bows, arrows: `_check_ranged_armour`, `_check_bow`,
-//! `ensure_ammo`).
+//! With a Ranged Combat step the Ranged loadout gets the leather set and the bow (`ranged.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,7 +33,7 @@ pub const ARMOUR_PIECES: &[&str] = &["Helmet", "Platebody", "Platelegs", "Gloves
 /// Smithing's melee weapons.
 pub const WEAPON_TYPES: &[&str] = &["2H Sword", "Scimitar", "Sword", "Mallet", "Dagger"];
 /// Ranged armour levels until the recipe is read (only for `gear_level`'s guess).
-const RANGED_GUESS: &[(&str, u32)] = &[("Leather", 1), ("Hard Leather", 10), ("Studded Leather", 20)];
+pub(crate) const RANGED_GUESS: &[(&str, u32)] = &[("Leather", 1), ("Hard Leather", 10), ("Studded Leather", 20)];
 
 /// The normal weapon worn, found once in the bank (`weapon` in the Python state file).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -201,7 +200,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     /// Wear the best normal armour the levels allow; smith a missing piece; sell older sets. Pieces of a
     /// better set that cannot be worn yet stay in the bank; gear with bonuses from elsewhere is never sold.
-    pub(crate) fn check_armour(&mut self) -> Result<()> {
+    pub fn check_armour(&mut self) -> Result<()> {
         let Some(defence) = self.levels.get("Defence").copied() else { return Ok(()) };
         let mut changed = Vec::new();
         // "Equip To" puts a piece on the loadout selected on the Combat page: Steel went onto the Ranged set
@@ -217,8 +216,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             } else {
                 info!("armour: the Melee loadout could not be selected - metal armour left alone");
             }
-            if styles.contains("Ranged") {
-                info!("armour: the Ranged set (leather, bow, arrows) is not handled by the Rust port yet");
+            if styles.contains("Ranged")
+                && self.armour_flag("ranged", true)
+                && before.is_some()
+                && self.g.open_combat()?
+                && self.g.set_loadout("Ranged")?
+            {
+                self.check_ranged_armour(&mut changed)?;
+                self.check_bow(&mut changed)?;
             }
             Ok(())
         })();

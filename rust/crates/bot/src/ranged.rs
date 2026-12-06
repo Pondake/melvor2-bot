@@ -1,0 +1,288 @@
+//! The Ranged set, ported from `Bot` in `bot/main.py`: leather armour (`_check_ranged_armour`), the bow
+//! (`_check_bow`), the arrows (`best_arrows`, `ensure_ammo`) and the tier lists from the recipe index
+//! (`ranged_tiers`, `fletching_tiers`, `ranged_allows`).
+//!
+//! Only with an enabled Combat step that fights Ranged (`combat_styles`). The armour check selects the Ranged
+//! loadout for this part, so "Equip To" puts the pieces there, and puts the user's loadout back after.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::Result;
+use melvor_window::{FrameSource, InputTarget};
+use serde::{Deserialize, Serialize};
+use tracing::info;
+
+use crate::armour::RANGED_GUESS;
+use crate::{Bot, now};
+
+/// Leather armour pieces: Crafting > Leather Armour and whatever Beastcrafting or Crafting adds later.
+pub const RANGED_PIECES: &[&str] = &["Cowl", "Body", "Chaps", "Vambraces", "Boots"];
+/// Ranged levels until the Fletching recipe is read. Tiers come from the recipe index.
+pub const BOW_GUESS: &[(&str, u32)] = &[
+    ("Normal", 1),
+    ("Oak", 5),
+    ("Willow", 20),
+    ("Teak", 25),
+    ("Maple", 30),
+    ("Mahogany", 35),
+    ("Yew", 40),
+    ("Magic", 50),
+    ("Redwood", 60),
+];
+pub const ARROW_GUESS: &[(&str, u32)] =
+    &[("Stone", 1), ("Copper", 5), ("Iron", 10), ("Steel", 20), ("Mithril", 30), ("Adamant", 40), ("Rune", 50), ("Dragon", 60)];
+
+fn guess(table: &[(&str, u32)], tier: &str, default: u32) -> u32 {
+    table.iter().find(|(t, _)| *t == tier).map_or(default, |(_, l)| *l)
+}
+
+/// Tiers of leather armour the recipe index knows ("Leather", "Hard Leather" ...), lowest first.
+pub fn ranged_tiers(items: &BTreeMap<String, (String, String)>) -> Vec<String> {
+    let mut tiers = BTreeSet::new();
+    for (name, (skill, _)) in items {
+        let words: Vec<&str> = name.split_whitespace().collect();
+        if matches!(skill.as_str(), "Crafting" | "Beastcrafting") && words.len() >= 2 && RANGED_PIECES.contains(words.last().unwrap()) {
+            tiers.insert(words[..words.len() - 1].join(" "));
+        }
+    }
+    let mut tiers: Vec<String> = tiers.into_iter().collect();
+    tiers.sort_by_key(|t| (guess(RANGED_GUESS, t, 50), t.clone()));
+    tiers
+}
+
+/// Tiers of a Fletching item the recipe index knows ("Normal", "Oak" ... for "Bow"), lowest first. Two-word
+/// names only: no Crossbows, no "Headless Arrows".
+pub fn fletching_tiers(items: &BTreeMap<String, (String, String)>, piece: &str, table: &[(&str, u32)]) -> Vec<String> {
+    let mut tiers = BTreeSet::new();
+    for (name, (skill, _)) in items {
+        let words: Vec<&str> = name.split_whitespace().collect();
+        if skill == "Fletching" && words.len() == 2 && words[1] == piece && !matches!(words[0], "Headless" | "Short" | "Long") {
+            tiers.insert(words[0].to_string());
+        }
+    }
+    let mut tiers: Vec<String> = tiers.into_iter().collect();
+    tiers.sort_by_key(|t| (guess(table, t, 99), t.clone()));
+    tiers
+}
+
+/// Order of a bow among the known tiers; another bow (from elsewhere) ranks high and stays on, no bow at
+/// all ranks low and is replaced.
+pub fn bow_rank(name: &str, tiers: &[String]) -> f64 {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    if words.len() == 2
+        && words[1] == "Bow"
+        && let Some(i) = tiers.iter().position(|t| t == words[0])
+    {
+        return i as f64;
+    }
+    if name.to_lowercase().contains("bow") { 1000.0 } else { -1.0 }
+}
+
+/// What the Ranged part keeps between runs.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AmmoState {
+    /// Arrows -> when the whole stack went on. Equipped arrows leave no count in the bank (a placeholder), so
+    /// an empty stack after that is not a reason to make more: the next stack that comes in goes on too.
+    #[serde(default)]
+    pub on: BTreeMap<String, f64>,
+}
+
+/// In memory: the last arrow check.
+#[derive(Debug, Default)]
+pub struct RangedRun {
+    pub ammo_at: f64,
+}
+
+impl<S: FrameSource + InputTarget> Bot<S> {
+    /// Is `tier piece` wearable? The level comes from its recipe (`gear_level`), else from `table`.
+    fn ranged_allows(&mut self, tier: &str, piece: &str, table: &[(&str, u32)]) -> Result<bool> {
+        let name = format!("{tier} {piece}");
+        let mut need = self.rs.gear_req.get(&name).copied();
+        if need.is_none() && self.rs.recipe_index.items.contains_key(&name) {
+            need = Some(self.gear_level(tier, piece)?);
+        }
+        let need = need.filter(|n| *n < 99).unwrap_or_else(|| guess(table, tier, 99));
+        let stat = self.rs.gear_req_skill.get(&name).cloned().unwrap_or_else(|| "Ranged".into());
+        Ok(need <= self.levels.get(&stat).copied().unwrap_or(1))
+    }
+
+    /// The best arrows the Ranged level allows, among those the recipe index knows.
+    pub(crate) fn best_arrows(&mut self) -> Result<Option<String>> {
+        let mut best = None;
+        for tier in fletching_tiers(&self.rs.recipe_index.items, "Arrows", ARROW_GUESS) {
+            if self.ranged_allows(&tier, "Arrows", ARROW_GUESS)? {
+                best = Some(format!("{tier} Arrows"));
+            }
+        }
+        Ok(best)
+    }
+
+    /// Ranged loadout (selected): keep arrows on. The bank's stack goes on with All; with too few, more are
+    /// made first (`ammo.arrows`, "best" by default, up to `ammo.goal`). At most every 30 min unless `force`.
+    pub(crate) fn ensure_ammo(&mut self, force: bool) -> Result<()> {
+        let t = now();
+        if !force && t - self.ranged.ammo_at < 1800.0 {
+            return Ok(());
+        }
+        self.ranged.ammo_at = t;
+        let mut name = self.cfg.rest.get("ammo").and_then(|a| a.get("arrows")).and_then(|v| v.as_str()).unwrap_or("best").to_string();
+        if name == "best" {
+            name = self.best_arrows()?.unwrap_or_else(|| "Stone Arrows".into());
+        }
+        let (goal, min) = (self.sub_num("ammo", "goal", 200.0) as i64, self.sub_num("ammo", "min", 50.0) as i64);
+        let mut have = self.stock_count(&name);
+        // Nothing in the bank after the whole stack went on is normal: only an unequipped kind is made from 0.
+        let equipped_before = self.rs.ammo.on.contains_key(&name);
+        if let Some(n) = have
+            && n < min
+            && (n > 0 || !equipped_before)
+            && self.make_item(&name, goal, 0, "for the Ranged loadout")?
+        {
+            self.read_save(0.0);
+            have = self.stock_count(&name).or(Some(n + goal));
+        }
+        if have == Some(0) {
+            return Ok(()); // nothing to put on: no bank trip
+        }
+        if self.g.equip_ammo(&name)? && !self.g.dry_run {
+            self.rs.ammo.on.insert(name.clone(), now());
+            self.save_state();
+            self.event("gear", &format!("{name} put on the Ranged loadout (whole stack)"));
+        }
+        Ok(())
+    }
+
+    /// Ranged loadout (selected): the best bow the Ranged level allows; made in Fletching when missing. A bow from
+    /// elsewhere (not a normal Fletching tier) is left on.
+    pub(crate) fn check_bow(&mut self, changed: &mut Vec<String>) -> Result<()> {
+        let tiers = fletching_tiers(&self.rs.recipe_index.items, "Bow", BOW_GUESS);
+        let mut wearable = Vec::new();
+        for t in &tiers {
+            if self.ranged_allows(t, "Bow", BOW_GUESS)? {
+                wearable.push(t.clone());
+            }
+        }
+        for tier in wearable.iter().rev() {
+            let name = format!("{tier} Bow");
+            let rank = bow_rank(&name, &tiers);
+            let keep = |worn: &str| bow_rank(worn, &tiers) >= rank;
+            if !self.g.open_bank()? {
+                return Ok(());
+            }
+            let info = self.g.gear_panel(&name)?;
+            self.g.clear_bank_search()?;
+            if info.as_ref().is_some_and(|i| i.worn) {
+                return Ok(());
+            }
+            if let Some(i) = info.filter(|i| i.stack > 0) {
+                if self.g.equip_gear(&name, Some(&keep))? {
+                    changed.push(format!("put on {name} (Ranged)"));
+                } else {
+                    let holds = if i.replaces.is_empty() { "?" } else { i.replaces.as_str() };
+                    info!("ranged: {name} in the bank but not put on (slot holds: {holds})");
+                }
+                return Ok(());
+            }
+            if self.make_item(&name, 1, 0, "for the Ranged set")? {
+                if self.g.equip_gear(&name, Some(&keep))? {
+                    changed.push(format!("fletched and put on {name} (Ranged)"));
+                }
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// Ranged loadout (selected): per piece the best leather tier the levels allow, crafted through the recipe
+    /// chain when missing (hides -> Leather -> the piece).
+    pub(crate) fn check_ranged_armour(&mut self, changed: &mut Vec<String>) -> Result<()> {
+        let tiers = ranged_tiers(&self.rs.recipe_index.items);
+        for piece in RANGED_PIECES {
+            let mut wearable = Vec::new();
+            for tier in &tiers {
+                let name = format!("{tier} {piece}");
+                if !self.rs.recipe_index.items.contains_key(&name) {
+                    continue;
+                }
+                let need = self.gear_level(tier, piece)?;
+                let stat = self.rs.gear_req_skill.get(&name).cloned().unwrap_or_else(|| "Ranged".into());
+                if need <= self.levels.get(&stat).copied().unwrap_or(1) {
+                    wearable.push(tier.clone());
+                }
+            }
+            for tier in wearable.iter().rev() {
+                // best wearable first
+                let name = format!("{tier} {piece}");
+                if !self.g.open_bank()? {
+                    return Ok(());
+                }
+                let info = self.g.gear_panel(&name)?;
+                self.g.clear_bank_search()?;
+                if let Some(i) = &info
+                    && let Some((stat, level)) = &i.need
+                    && *level > self.levels.get(stat).copied().unwrap_or(0)
+                {
+                    continue;
+                }
+                if info.as_ref().is_some_and(|i| i.worn) {
+                    break;
+                }
+                if let Some(i) = info.filter(|i| i.stack > 0) {
+                    if i.can_equip() && self.g.equip_gear(&name, None)? {
+                        changed.push(format!("put on {name} (Ranged)"));
+                    } else {
+                        // In the bank but not put on: making another changes nothing (five Leather pieces were
+                        // crafted on every check while 72 Leather Cowls sat in the bank). Say why, and stop.
+                        let holds = if i.replaces.is_empty() { "?" } else { i.replaces.as_str() };
+                        info!("armour: {name} in the bank ({}) but not put on (Equip line: {}, slot holds: {holds})", i.stack, i.can_equip());
+                    }
+                    break;
+                }
+                if self.make_item(&name, 1, 0, "for the Ranged set")? {
+                    if self.g.equip_gear(&name, None)? {
+                        changed.push(format!("crafted and put on {name} (Ranged)"));
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn index(names: &[(&str, &str)]) -> BTreeMap<String, (String, String)> {
+        names.iter().map(|(n, s)| (n.to_string(), (s.to_string(), "x".into()))).collect()
+    }
+
+    #[test]
+    fn tiers_from_the_index() {
+        let items = index(&[
+            ("Hard Leather Body", "Crafting"),
+            ("Leather Cowl", "Crafting"),
+            ("Leather Boots", "Crafting"),
+            ("Studded Leather Chaps", "Beastcrafting"),
+            ("Iron Boots", "Smithing"),
+            ("Willow Bow", "Fletching"),
+            ("Normal Bow", "Fletching"),
+            ("Oak Crossbow", "Fletching"),
+            ("Headless Arrows", "Fletching"),
+            ("Iron Arrows", "Fletching"),
+            ("Stone Arrows", "Fletching"),
+        ]);
+        assert_eq!(ranged_tiers(&items), ["Leather", "Hard Leather", "Studded Leather"]);
+        assert_eq!(fletching_tiers(&items, "Bow", BOW_GUESS), ["Normal", "Willow"]);
+        assert_eq!(fletching_tiers(&items, "Arrows", ARROW_GUESS), ["Stone", "Iron"]);
+    }
+
+    #[test]
+    fn bows_rank_by_tier() {
+        let tiers = vec!["Normal".to_string(), "Oak".to_string()];
+        assert!(bow_rank("Oak Bow", &tiers) > bow_rank("Normal Bow", &tiers));
+        assert_eq!(bow_rank("Shortbow of the Sun", &tiers), 1000.0);
+        assert_eq!(bow_rank("Bronze Dagger", &tiers), -1.0);
+    }
+}

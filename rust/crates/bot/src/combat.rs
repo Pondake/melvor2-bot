@@ -12,7 +12,7 @@
 //! ported: the guard is never bypassed here. While the user plays, `emergency_eat_fight` only eats, unguarded,
 //! when the Combat page is already open, as Thieving's emergency eat does.
 //!
-//! Not ported: arrows for the Ranged loadout (`ensure_ammo`) and quest fights (`quest_fight`).
+//! Not ported: quest fights (`quest_fight`).
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -321,7 +321,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let loadout = self.g.loadout()?.unwrap_or_else(|| "Melee".into());
             let stance = if similar(&loadout, "Melee") >= 0.9 { self.choose_stance(&self.combat_str("stance", "keep"))? } else { None };
             if similar(&loadout, "Ranged") >= 0.9 {
-                info!("combat: Ranged loadout - the Rust port does not check the arrows yet");
+                self.ensure_ammo(false)?;
+                self.g.open_combat()?;
             }
             if let Some(stance) = stance
                 && similar(&self.g.current_stance()?.unwrap_or_default(), &stance) < 0.9

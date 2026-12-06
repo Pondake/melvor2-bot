@@ -5,8 +5,8 @@
 //! Fletching, Runecrafting, Crafting, Herblore, Smithing), Thieving, Agility, Hunting and Combat (melee,
 //! Slayer tasks) are started. A fight is never left alone: the errands wait and the bot looks again within
 //! about a second. Errands: smelting, farm and ranch, the Shop with selling and goals, the melee armour and
-//! weapon, containers, Toolbelt gear, the scarecrow and Fireflies in a Jar, and the quest in progress (not its fights).
-//! Not yet: the Ranged set (leather, bows, arrows).
+//! weapon, the Ranged set (leather, bow, arrows), containers, Toolbelt gear, the scarecrow and Fireflies in a
+//! Jar, and the quest in progress (not its fights).
 //! Levels and bank counts come from the game's save file (`melvor-save`) when it can be read.
 
 use std::collections::BTreeMap;
@@ -32,6 +32,7 @@ mod fishing;
 mod gear;
 mod makes;
 mod quest;
+mod ranged;
 mod recipes;
 mod shop;
 mod smithing;
@@ -160,6 +161,9 @@ pub struct RustState {
     /// Bar -> when it last did not start (rests 2 h).
     #[serde(default)]
     pub smelt_failed: BTreeMap<String, f64>,
+    /// Arrows put on the Ranged loadout.
+    #[serde(default)]
+    pub ammo: ranged::AmmoState,
     /// Skill -> when its Fireflies in a Jar went on the Toolbelt (a worn jar leaves the bank).
     #[serde(default)]
     pub jars_on: BTreeMap<String, f64>,
@@ -286,6 +290,7 @@ pub struct Bot<S: FrameSource + InputTarget> {
     quest_at: f64,
     combat: combat::CombatRun,
     armour: armour::ArmourRun,
+    ranged: ranged::RangedRun,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -336,6 +341,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             quest_at: 0.0,
             combat: Default::default(),
             armour: Default::default(),
+            ranged: Default::default(),
         }
     }
 
@@ -375,6 +381,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.rs.events.drain(..n - 400);
         }
         self.save_state();
+    }
+
+    /// Read the game's save now (levels, bank). For the examples; the tick reads it by itself.
+    pub fn refresh_save(&mut self) {
+        self.read_save(0.0);
     }
 
     /// The game's save, read again when it is older than `max_age` seconds. Levels follow it.

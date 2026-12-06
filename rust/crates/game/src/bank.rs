@@ -265,6 +265,28 @@ pub fn panel_titles(panel: &[Line], px: &dyn Fn(f64) -> i32) -> Vec<String> {
 
 /// Is the selected bank item also worn? Its Equip block then says "Will Replace: <itself>". A worn
 /// piece is not in the bank stack, so the stack alone undercounts what the user owns.
+/// The Equip Item block of an ammo panel: the "All" end of "All but 1 | All" above the Equip To line (None when
+/// the block has no such row), and the Equip To line. Never anything at or below the Sell block. "Sell 1 for
+/// 12 GP" is the chosen sell amount, not the stack.
+pub fn ammo_controls(panel: &[Line], px: &dyn Fn(f64) -> i32) -> Option<(Option<Line>, Line)> {
+    re!(ALL_END, r"\bAll\s*$");
+    let head = find(panel, "Equip Item", 0.8)?;
+    // The topmost "Sell Item"-like line under the head is the Sell block (the button "Sell Items" sits lower).
+    let sell = panel
+        .iter()
+        .filter(|ln| ln.cy() > head.cy() && similar(ln.text.trim(), "Sell Item") >= 0.7)
+        .min_by_key(|ln| ln.cy());
+    let block: Vec<&Line> =
+        panel.iter().filter(|ln| head.cy() < ln.cy() && sell.is_none_or(|s| ln.cy() < s.cy() - px(10.0))).collect();
+    let equip = block.iter().find(|ln| EQUIP_TO.is_match(&ln.text))?;
+    let all = block
+        .iter()
+        .filter(|ln| ln.cy() < equip.cy() && ALL_END.is_match(&ln.text))
+        .min_by_key(|ln| ln.cy())
+        .map(|ln| Line { text: "All".into(), x: ln.x + ln.w - px(26.0), y: ln.y, w: px(22.0), h: ln.h });
+    Some((all, (*equip).clone()))
+}
+
 pub fn worn_in_panel(panel: &[Line], name: &str, px: &dyn Fn(f64) -> i32) -> bool {
     for ln in panel {
         if !ln.text.to_lowercase().contains("will replace") {
@@ -865,6 +887,31 @@ impl<S: FrameSource + InputTarget> Game<S> {
         }
     }
 
+    /// Bank: put the whole stack of `name` (arrows) on the selected loadout: All, then Equip To. True when
+    /// Equip To was pressed (false: none in the bank, or no Equip line).
+    pub fn equip_ammo(&mut self, name: &str) -> Result<bool> {
+        if !self.open_bank()? {
+            return Ok(false);
+        }
+        let done = self.equip_ammo_selected(name);
+        self.clear_bank_search()?;
+        done
+    }
+
+    fn equip_ammo_selected(&mut self, name: &str) -> Result<bool> {
+        let Some(panel) = self.bank_select(name)? else { return Ok(false) };
+        let px = self.px_fn()?;
+        let Some((all, equip)) = ammo_controls(&panel, &px) else {
+            info!("bank: {name} has no Equip To line");
+            return Ok(false);
+        };
+        if let Some(all) = all {
+            self.click(&all, &format!("all {name}"), 0.5, false)?;
+        }
+        self.click(&equip, &format!("equip {name} ({})", equip.text.trim()), PAGE_SETTLE, true)?;
+        Ok(true)
+    }
+
     /// Bank open: look up a piece of equipment. None when it is not in the bank (no panel at all).
     /// Leaves the search in the box; the caller clears it.
     pub fn gear_panel(&mut self, name: &str) -> Result<Option<GearPanel>> {
@@ -1151,5 +1198,24 @@ mod tests {
         let (rows, offer) = sell_block(&lines, &id);
         assert_eq!(offer, Some((1, 537)));
         assert_eq!(rows.len(), 3);
+    }
+
+    #[test]
+    fn ammo_block_stays_above_sell() {
+        let at = |text: &str, y: i32| Line { text: text.into(), x: 100, y, w: 120, h: 14 };
+        let px = |v: f64| v as i32;
+        let panel = vec![
+            at("Stone Arrows", 20),
+            at("Equip Item", 100),
+            at("All but 1 | All", 130),
+            at("Equip To: Ammo", 160),
+            at("Sell Item", 220),
+            at("All but 1 | All", 250),
+            at("Sell Items", 300),
+        ];
+        let (all, equip) = ammo_controls(&panel, &px).unwrap();
+        assert_eq!(equip.y, 160);
+        assert_eq!(all.unwrap().y, 130);
+        assert!(ammo_controls(&[at("Equip Item", 100), at("Sell Item", 140), at("Equip To: Ammo", 160)], &px).is_none());
     }
 }
