@@ -498,11 +498,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         out
     }
 
-    fn price_of(&self, name: &str) -> Option<f64> {
+    pub(crate) fn price_of(&self, name: &str) -> Option<f64> {
         self.rs.shop.prices.iter().find(|(k, _)| similar(k, name) >= 0.9).map(|(_, p)| *p)
     }
 
-    fn note_price(&mut self, name: &str, price: f64) {
+    pub(crate) fn note_price(&mut self, name: &str, price: f64) {
         if price > 0.0 {
             let key = self.rs.shop.prices.keys().find(|k| similar(k, name) >= 0.9).cloned().unwrap_or_else(|| name.into());
             self.rs.shop.prices.insert(key, price);
@@ -531,6 +531,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if !self.rs.learn_queue.is_empty() {
             visited |= self.learn_items()?;
         }
+        visited |= self.look_up_prices()?; // sale prices for GP per minute
         if self.sub_flag("sell", "enabled", true) && t - self.shop.spare_at >= open_every {
             self.shop.spare_at = t;
             self.sell_duplicates()?;

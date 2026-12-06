@@ -32,6 +32,7 @@ mod fishing;
 mod gear;
 mod learn;
 mod makes;
+mod money;
 mod quest;
 mod ranged;
 mod recipes;
@@ -180,6 +181,18 @@ pub struct RustState {
     /// Items learned from their bank panel: name -> kind and description.
     #[serde(default)]
     pub item_catalog: BTreeMap<String, learn::CatalogItem>,
+    /// Activity ("Woodcutting best Tree") -> GP per minute it brought in.
+    #[serde(default)]
+    pub gp_rate: BTreeMap<String, f64>,
+    /// Activities whose `gp_rate` comes from the game's own GP/hr.
+    #[serde(default)]
+    pub gp_game_keys: std::collections::BTreeSet<String>,
+    /// Gained items whose sale price is not known yet.
+    #[serde(default)]
+    pub price_queue: Vec<String>,
+    /// Item -> when its price could not be read (no Sell block, not found): not queued again for a day.
+    #[serde(default)]
+    pub price_failed: BTreeMap<String, f64>,
     /// Farming tab -> gold price of its next plot for sale.
     #[serde(default)]
     pub plot_prices: BTreeMap<String, i64>,
@@ -296,6 +309,7 @@ pub struct Bot<S: FrameSource + InputTarget> {
     /// The Shop errand's memory.
     shop: shop::ShopRun,
     gear: gear::GearRun,
+    money: money::MoneyRun,
     /// The last look at the Quests page.
     quest_at: f64,
     combat: combat::CombatRun,
@@ -348,6 +362,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             farm: Default::default(),
             shop: Default::default(),
             gear: Default::default(),
+            money: Default::default(),
             quest_at: 0.0,
             combat: Default::default(),
             armour: Default::default(),
@@ -518,6 +533,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     /// Start the clock for the current activity with a fresh (random) duration.
     fn begin_activity(&mut self) {
+        self.flush_turn(); // the last turn's loot and GP/min
         let (lo, mut hi) = minutes_range(self.current());
         self.duration = 0.0;
         if self.current().rest.contains_key("until") {
@@ -527,7 +543,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if hi > 0.0 && self.cfg.rotation.len() > 1 {
             (factor, level) = self.level_factor(&self.current().skill.clone());
             let floor = self.num("min_turn_minutes", 8.0).min(lo);
-            self.duration = ((lo + (hi - lo) * fastrand::f64()) * factor).max(floor) * 60.0;
+            let money = self.turn_money_factor();
+            self.duration = ((lo + (hi - lo) * fastrand::f64()) * factor * money).max(floor) * 60.0;
         }
         self.started_at = now();
         self.failures = 0;
@@ -776,6 +793,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             st = self.g.status()?;
         }
         self.status = Some(st.clone());
+        self.note_gp_sample();
         if !self.fighting() {
             self.g.win.reuse = None; // not a fight (any more): the next steps wait for the screen to change
         }
