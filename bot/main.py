@@ -3627,7 +3627,7 @@ class Bot:
                     log.info("farming: next plot ready in %d min", ready_in // 60 + 1)
                 if not done:
                     # The badge looked lit every minute once without work: ignore it until the next timer.
-                    self.badge_muted_until = min(now + 10 * 60, getattr(self, "farm_ready_at", now + 600))
+                    self.badge_muted_until = min(now + 30 * 60, getattr(self, "farm_ready_at", now + 1800))  # 10 min cost a 40 s visit every 10 min (Allotments stays dotted)
                     log.info("farming: nothing to do - the sidebar badge is ignored until the next plot is ready")
             levels = self.save_levels()
             self.note_levels(levels or self.g.skill_levels(), exact=bool(levels))
