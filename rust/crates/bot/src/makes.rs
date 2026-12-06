@@ -1,0 +1,113 @@
+//! Where a recipe lives and making an item with what goes into it, ported from `Bot.recipe_location`
+//! and `Bot.make_item` in `bot/main.py`.
+
+use std::collections::BTreeMap;
+
+use anyhow::Result;
+use melvor_game::{same_item, similar};
+use melvor_window::{FrameSource, InputTarget};
+use serde::{Deserialize, Serialize};
+use tracing::info;
+
+use crate::{Bot, now};
+
+/// The recipe skills the index reads, in this order (the first page that makes an item wins).
+pub const INDEX_SKILLS: &[&str] = &["Fletching", "Smithing", "Crafting", "Runecrafting", "Herblore", "Cooking", "Beastcrafting"];
+
+/// Every recipe on every recipe page: item -> (skill, category). Same JSON shape as Python's `recipe_index`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RecipeIndex {
+    #[serde(default)]
+    pub t: f64,
+    #[serde(default)]
+    pub items: BTreeMap<String, (String, String)>,
+}
+
+impl RecipeIndex {
+    /// The (skill, category) that makes `item`, when the index knows it.
+    pub fn lookup(&self, item: &str) -> Option<(String, String)> {
+        let (name, loc) = self.items.iter().max_by(|a, b| similar(a.0, item).total_cmp(&similar(b.0, item)))?;
+        same_item(name, item, 0.85).then(|| loc.clone())
+    }
+}
+
+impl<S: FrameSource + InputTarget> Bot<S> {
+    /// (skill, category) of the recipe that makes `item`. Building the index opens each recipe skill's
+    /// categories (a few minutes): only when `refresh_ok`, and at most every 6 hours once it holds items.
+    pub fn recipe_location(&mut self, item: &str, refresh_ok: bool) -> Result<Option<(String, String)>> {
+        if let Some(loc) = self.rs.recipe_index.lookup(item) {
+            return Ok(Some(loc));
+        }
+        let fresh = !self.rs.recipe_index.items.is_empty() && now() - self.rs.recipe_index.t < 6.0 * 3600.0;
+        if !refresh_ok || fresh {
+            return Ok(None);
+        }
+        let mut found: BTreeMap<String, (String, String)> = BTreeMap::new();
+        for &skill in INDEX_SKILLS {
+            // The page has to really be open: once Runecrafting stayed on Crafting and its categories went
+            // into the index under the wrong skill.
+            if !self.g.open_skill(skill)? || !self.g.on_page(skill)? {
+                continue;
+            }
+            for category in self.g.recipe_categories()? {
+                for r in self.g.category_recipes(skill, &category)? {
+                    found.entry(r.name).or_insert_with(|| (skill.to_string(), category.clone()));
+                }
+            }
+        }
+        if !found.is_empty() {
+            info!("recipes: {} recipes in the index", found.len());
+            self.rs.recipe_index = RecipeIndex { t: now(), items: found };
+            self.save_state();
+        }
+        Ok(self.rs.recipe_index.lookup(item))
+    }
+
+    /// Make about `amount` of `item`: first what goes into it when that is short and has a recipe itself
+    /// (two levels deep: Stone -> Stone Arrowtips -> Stone Arrows), then the item.
+    pub fn make_item(&mut self, item: &str, amount: i64, depth: u32, why: &str) -> Result<bool> {
+        let Some((skill, category)) = self.recipe_location(item, true)? else {
+            info!("make: no recipe makes {item}");
+            return Ok(false);
+        };
+        let Some(recipe) = self.g.find_recipe_card(&skill, &category, item)? else {
+            info!("make: {item} not found in {skill} > {category}");
+            return Ok(false);
+        };
+        let io = self.g.recipe_io()?;
+        let output = io.output.max(1);
+        let makes = (amount + output - 1) / output; // each make gives `output` pieces
+        for (name, (qty, have)) in &io.inputs {
+            let short = qty * makes - have;
+            if short <= 0 {
+                continue;
+            }
+            if depth >= 2 || !self.make_item(name, short, depth + 1, why)? {
+                info!("make: {item} needs {short} more {name}");
+                return Ok(false);
+            }
+        }
+        let made = self.g.make_count(&skill, &category, &recipe.name, makes, io.seconds.unwrap_or(3.0))?;
+        if made > 0 {
+            self.event("game", &format!("Made {} {} {why}", made * output, recipe.name));
+        }
+        Ok(made > 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn index_lookup_needs_the_same_item() {
+        let mut idx = RecipeIndex::default();
+        idx.items.insert("Iron Platebody".into(), ("Smithing".into(), "Iron Gear".into()));
+        idx.items.insert("Stone Arrows".into(), ("Fletching".into(), "Arrows".into()));
+        assert_eq!(idx.lookup("Iron Platebody"), Some(("Smithing".into(), "Iron Gear".into())));
+        assert_eq!(idx.lookup("Rune Platebody"), None);
+        let json = r#"{"t": 1.0, "items": {"Stone Arrows": ["Fletching", "Arrows"]}}"#;
+        let back: RecipeIndex = serde_json::from_str(json).unwrap();
+        assert_eq!(back.lookup("Stone Arrows"), Some(("Fletching".into(), "Arrows".into())));
+    }
+}

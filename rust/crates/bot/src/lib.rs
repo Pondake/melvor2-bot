@@ -23,10 +23,12 @@ use tracing::{info, warn};
 
 mod activities;
 mod fishing;
+mod makes;
 mod recipes;
 mod smithing;
 
 pub use activities::{HuntSurvey, hunt_order};
+pub use makes::{INDEX_SKILLS, RecipeIndex};
 pub use recipes::{RECIPE_SKILLS, goal_level, recipe_order};
 pub use smithing::{BAR_ORDER, better_bars, ore_for_bar};
 
@@ -102,6 +104,9 @@ pub struct RustState {
     /// "skill|recipe" -> when it did not start (left alone for two hours).
     #[serde(default)]
     pub failed_recipes: BTreeMap<String, f64>,
+    /// Every recipe page's recipes: item -> (skill, category).
+    #[serde(default)]
+    pub recipe_index: RecipeIndex,
     /// The last look at every Hunting location.
     #[serde(default)]
     pub hunt_survey: HuntSurvey,

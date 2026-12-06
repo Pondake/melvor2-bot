@@ -202,8 +202,16 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             .get("categories")
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect());
-        let recipes = self.g.survey_recipes(skill, categories.as_deref())?;
         let wanted = step.target.clone().unwrap_or_default();
+        let categories = match categories {
+            // Smithing has 15 categories: a named target reads only the one that makes it.
+            None if !wanted.is_empty() && goal_level(step).is_none() => self
+                .recipe_location(&wanted, false)?
+                .filter(|(s, _)| s == skill)
+                .map(|(_, category)| vec![category]),
+            other => other,
+        };
+        let recipes = self.g.survey_recipes(skill, categories.as_deref())?;
         let enough = self.sub_num("recipes", "min_makes", 100.0) as i64;
         let made = self.rs.recipes_made.get(skill).cloned().unwrap_or_default();
         let mut order = recipe_order(&recipes, &made, enough, &wanted);
