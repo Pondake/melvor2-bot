@@ -61,14 +61,21 @@ static BONUS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-]?\d").unwrap(
 static OFFER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)sell\s+(\d+)\s+for\D{0,3}[\d,.]+\s*GP").unwrap());
 static EQUIP_TO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)Equip To\W").unwrap());
 static REPLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)^.*Will Replace\W*").unwrap());
-static COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\(\d+\)\s*$").unwrap());
+/// "(1)" after a worn item is its count; OCR reads the 1 as "I" or "l".
+static COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\([\dIl|]+\)\s*$").unwrap());
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d)\s*$").unwrap());
 static ALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bAll\s*$").unwrap());
 
 /// Read a selected item's panel as a Toolbelt item; None when it has no "Equip to Toolbelt" block.
 pub fn read_toolbelt(title: &str, panel: &[Line], px: &dyn Fn(f64) -> i32) -> Option<ToolbeltEntry> {
     let head = find(panel, "Equip to Toolbelt", 0.8)?;
-    let sell = find(panel, "Sell Item", 0.7)?;
+    // The block header is the topmost "Sell Item" below the Equip block: the best match was the
+    // "Sell Items" button further down, and the Sell block's text then read as what a slot holds
+    // ("Craftman's Monocle (1) (5) Sell Item a 5,870 All but 1 All").
+    let sell = panel
+        .iter()
+        .filter(|l| l.cy() > head.cy() && similar(l.text.trim(), "Sell Item") >= 0.7)
+        .min_by_key(|l| l.cy())?;
     let first = |re: &Regex, above: bool| {
         panel
             .iter()
@@ -94,7 +101,14 @@ pub fn read_toolbelt(title: &str, panel: &[Line], px: &dyn Fn(f64) -> i32) -> Op
         .unwrap_or(0);
     let mut block: Vec<&Line> = panel.iter().filter(|l| head.cy() < l.cy() && l.cy() < sell.cy() - px(10.0)).collect();
     block.sort_by_key(|l| l.cy());
-    let targets: Vec<&Line> = block.iter().copied().filter(|l| EQUIP_TO.is_match(&l.text)).collect(); // "Equip TO:" happens
+    // "Equip TO:" happens. Reads at several scales can leave one line twice a few px apart: the copy
+    // looked like a free slot with nothing under it.
+    let mut targets: Vec<&Line> = Vec::new();
+    for l in block.iter().copied().filter(|l| EQUIP_TO.is_match(&l.text)) {
+        if targets.last().is_none_or(|t| l.cy() - t.cy() > px(12.0)) {
+            targets.push(l);
+        }
+    }
     let mut slots = Vec::new();
     for (k, ln) in targets.iter().enumerate() {
         let stop = targets.get(k + 1).map_or(sell.cy(), |t| t.cy());
@@ -225,6 +239,26 @@ mod tests {
                 (3, SlotState::Locked, "")
             ]
         );
+    }
+
+    #[test]
+    fn sell_button_and_duplicate_lines_do_not_leak_into_slots() {
+        let panel = vec![
+            l("Craftman's Monocle", 10),
+            l("Slot: Crafting Utility", 40),
+            l("Equip to Toolbelt", 200),
+            l("Equip To: Crafting Utility", 240),
+            l("Equip To: Crafting Utility", 246),
+            l("Will Replace: Craftman's Monocle (I)", 270),
+            l("Sell Item", 320),
+            l("Sell 1 for 5,870 GP", 350),
+            l("All but 1 All", 380),
+            l("Sell Items", 420),
+        ];
+        let e = read_toolbelt("Craftman's Monocle", &panel, &|v| v as i32).unwrap();
+        let states: Vec<(SlotState, &str)> = e.slots.iter().map(|s| (s.state, s.item.as_str())).collect();
+        assert_eq!(states, vec![(SlotState::Taken, "Craftman's Monocle")]);
+        assert_eq!(e.stack, 1);
     }
 
     #[test]
