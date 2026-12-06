@@ -31,7 +31,7 @@ macro_rules! re {
 re!(RARES, r"(\d+)\s*/\s*(\d+)");
 re!(SPOT_TITLE, r"^[A-Za-z' ]{4,}$");
 // "Raw Striped Mullet" (a fish in the tooltip) was once taken for a spot.
-re!(NOT_SPOT_TITLE, r"(?i)locked|unlock|level|special|output|fishing|^\s*raw\b");
+re!(NOT_SPOT_TITLE, r"(?i)locked|unlock|level|special|output|fishing|^\s*raw\b|\bqty\b|you have");
 re!(XP_PLUS, r"\+(\d+)");
 re!(SELECT_SPOT, r"(?i)^\s*select\s*spot\s*:?\s*");
 // OCR can drop the space ("RawStriped Mullet") and read the fish icon in front as a letter ("B Raw ...").
@@ -822,6 +822,7 @@ mod title_tests {
         assert!(RAW_FISH.captures("Rawhide").is_none());
         assert_eq!(&RAW_FISH.captures("B RawStriped Mullet").unwrap()[1], "Striped Mullet");
         assert!(!NOT_SPOT_TITLE.is_match("Windy Bay"));
+        assert!(NOT_SPOT_TITLE.is_match("Qty You Have"));
         assert!(!NOT_SPOT_TITLE.is_match("Rawhide Rapids"));
     }
 }
