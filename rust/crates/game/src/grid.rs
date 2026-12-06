@@ -203,7 +203,7 @@ impl<S: FrameSource> Game<S> {
 
     /// Card titles are white text on a coloured banner; a cleaned crop reads them better. Three reads;
     /// keep the one the others agree with most.
-    fn clean_title(&mut self, title: &Line) -> Result<String> {
+    pub(crate) fn clean_title(&mut self, title: &Line) -> Result<String> {
         static EDGES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^A-Za-z]+|[^A-Za-z)]+$").unwrap());
         let img = match &self.img {
             Some(i) => i.clone(),

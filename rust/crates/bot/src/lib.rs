@@ -1,7 +1,7 @@
 //! The bot loop, ported from `Bot` in `bot/main.py`: the rotation, turn lengths, standing back for the
 //! user, pop-ups and the window's troubles.
 //!
-//! So far the card skills (Mining, Woodcutting, Astrology), the recipe skills (Cooking, Firemaking,
+//! So far the card skills (Mining, Woodcutting, Astrology), Fishing, the recipe skills (Cooking, Firemaking,
 //! Fletching, Runecrafting, Crafting, Herblore, Smithing), Agility and Hunting are started; every other
 //! step is skipped with "not ported to Rust yet". Of the errands only smelting is here (farm, bank, shop are not).
 //! Levels and bank counts come from the game's save file (`melvor-save`) when it can be read.
@@ -22,6 +22,7 @@ use serde_json::Value;
 use tracing::{info, warn};
 
 mod activities;
+mod fishing;
 mod recipes;
 mod smithing;
 
@@ -108,6 +109,11 @@ pub struct RustState {
     /// memory only; kept here so a restart does not try a hopeless animal again at once.
     #[serde(default)]
     pub hunt_failed: BTreeMap<String, f64>,
+    /// Fishing spot -> fish it gives -> raw pieces in the bank (slow to read: kept, refreshed every 3 h).
+    #[serde(default)]
+    pub fish_table: melvor_game::fishing::FishTable,
+    #[serde(default)]
+    pub fish_read_at: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,6 +183,7 @@ pub struct Bot<S: FrameSource + InputTarget> {
     fire_look: f64,
     /// The smelting errand's memory.
     smithy: smithing::Smithy,
+    fishing: fishing::FishingRun,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -209,6 +216,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             game_front_at: Arc::new(AtomicU64::new(0)),
             fire_look: 0.0,
             smithy: smithing::Smithy::default(),
+            fishing: Default::default(),
         }
     }
 
@@ -487,6 +495,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             } else {
                 false
             }
+        } else if skill == "Fishing" {
+            self.start_fishing(&step, false)?
         } else if skill == "Cooking" {
             self.start_cooking(&step)?
         } else if skill == "Firemaking" {
@@ -622,6 +632,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if skill == "Firemaking" && self.tend_fire()? {
             return Ok(());
         }
+        if skill == "Fishing" {
+            self.tend_bait()?;
+        }
         let mine = st.level;
         let leveled = matches!((mine, self.level), (Some(m), Some(l)) if m > l);
         if let Some(m) = mine
@@ -630,7 +643,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.level = Some(m);
         }
         let reselect = self.num("reselect_minutes", 10.0) * 60.0;
-        if self.verify || leveled || t - self.last_reselect >= reselect {
+        // Fishing has no periodic check: its survey is slow and it moves only for a new best spot.
+        if self.verify || leveled || (skill != "Fishing" && t - self.last_reselect >= reselect) {
             let why = if self.verify {
                 "start".to_string()
             } else if leveled {
@@ -640,7 +654,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             };
             self.verify = false;
             info!("check {skill} target ({why})");
-            self.try_start()?;
+            if skill == "Fishing" {
+                let step = self.current().clone();
+                self.start_fishing(&step, true)?;
+                self.last_reselect = now();
+            } else {
+                self.try_start()?;
+            }
         }
         Ok(())
     }

@@ -89,6 +89,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         for r in &recipes {
             self.rs.food.insert(r.name.clone(), (r.stock, r.heals));
         }
+        self.note_raw_fish(&recipes);
         if !recipes.is_empty() {
             self.save_state();
         }

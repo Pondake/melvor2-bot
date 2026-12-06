@@ -6,6 +6,7 @@
 
 pub mod agility;
 pub mod bank;
+pub mod fishing;
 pub mod grid;
 pub mod hunting;
 pub mod locations;
