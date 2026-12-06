@@ -201,6 +201,7 @@ into bars by rule. No game files are modified.
   the best-healing fish) / "xp" (food ignored) / a spot name; Thieving "auto" / "safest" (highest chance) /
   "min 70%" (own minimum for that step) / an NPC name (location from `thief_survey`, `npc_min_success` 30);
   Cooking "auto" / a recipe name. "auto" is never saved. Firemaking and Combat stay "auto" (`FIXED_AUTO`).
+- A target the user picks by hand (Thieving, Woodcutting, Mining: the status bar shows another card than the step started, within 10 min of the user playing, seen twice 20 s apart) is kept until the next activity (`user_pick`): the periodic target check skips. The user took Fisherman over Craftsman, whose unique drop was already found.
 - Rotation steps can be switched off (`"enabled": false`, a checkbox per row in the GUI).
 - Firemaking leaves `firemaking.keep` logs of every kind: the game burns until the logs are gone,
   so the bot caps the activity time at (logs - keep) x seconds per log.

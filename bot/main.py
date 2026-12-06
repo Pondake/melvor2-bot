@@ -1094,6 +1094,7 @@ class Bot:
         """Start the clock for the current activity with a fresh (random) duration."""
         lo, hi = minutes_range(self.current)
         self.duration = 0.0
+        self.user_pick = ""  # a target the user chose by hand holds for one turn only
         self.until_progress = (None, time.time())  # (last count, when it last went up)
         if self.current.get("until"):
             hi = 0  # runs until the bank holds the goal; the tick checks the count
@@ -3772,6 +3773,26 @@ class Bot:
         # Watchdog: the card the step started must be what the game does. On 2026-12-03 the step said Teak
         # Tree while the game cut Oak Tree for 10 hours and every check reported "already running".
         want = getattr(self, "target_name", "")
+        # The user picked another target by hand (2026-12-06: Fisherman instead of Craftsman, whose unique
+        # drop was already found). The next target check would undo it: keep it for the rest of this turn.
+        pick = getattr(self, "user_pick", "")
+        def doing(name: str) -> bool:  # status detail can carry icon scraps ("Copper Ore Ill")
+            return same_item(st.detail, name) or name.lower().replace(" ", "") in st.detail.lower().replace(" ", "")
+        other = (skill in ("Thieving", "Woodcutting", "Mining") and want and st.skill == skill and st.detail
+                 and not doing(want) and now - getattr(self, "yielded_at", 0.0) < 600 and not pick)
+        # Seen on two looks 20 s apart: right after the bot starts a card the status bar can still show the old one.
+        seen = getattr(self, "pick_seen", ("", 0.0))
+        if not other:
+            self.pick_seen = ("", 0.0)
+        elif seen[0] != st.detail:
+            self.pick_seen = (st.detail, now)
+        elif now - seen[1] >= 20:
+            self.user_pick = pick = st.detail
+            log.info("you picked %s instead of %s - kept for this turn", st.detail, want)
+            self.event("info", f"{skill}: you picked {st.detail}; the bot keeps it until the next activity")
+        if pick and st.skill == skill and st.detail and doing(pick):
+            self.verify, self.mismatch_since, self.last_reselect = False, None, now
+            return
         if (skill in ("Woodcutting", "Mining") and want and st.skill == skill and st.detail
                 and similar(st.detail, want) < 0.9
                 and want.lower().replace(" ", "") not in st.detail.lower().replace(" ", "")):  # "Copper Ore Ill"
@@ -3876,6 +3897,7 @@ class Bot:
                     if self.state != "yielding":
                         log.info("you are using the game - standing back")
                     self.state = "yielding"
+                    self.yielded_at = time.time()
                     self.emergency_eat()
                     self.ctl.stop.wait(0.3)
                     continue
