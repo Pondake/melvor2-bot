@@ -253,6 +253,8 @@ pub struct Bot<S: FrameSource + InputTarget> {
     skips: usize,
     skip_reason: String,
     quiet_until: f64,
+    /// When the full pop-up check last ran (in a fight a quick look stands in for it).
+    popup_checked_at: f64,
     verify: bool,
     level: Option<u32>,
     last_reselect: f64,
@@ -308,6 +310,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             skips: 0,
             skip_reason: String::new(),
             quiet_until: 0.0,
+            popup_checked_at: 0.0,
             verify: false,
             level: None,
             last_reselect: 0.0,
@@ -696,11 +699,32 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     pub fn tick(&mut self) -> Result<()> {
+        // In a fight the tick runs every second and reads the window about fifteen times: one capture
+        // (~85 ms) serves the reads that follow it closely. Input drops it; it is off again after the tick.
+        if self.fighting() {
+            self.g.win.reuse = Some(Duration::from_millis(500));
+        }
+        let result = self.tick_inner();
+        self.g.win.reuse = None;
+        self.g.win.drop_frame();
+        result
+    }
+
+    fn tick_inner(&mut self) -> Result<()> {
         let t = now();
         if self.g.win.clear_topmost() {
             info!("game window was left 'always on top' - cleared");
         }
-        match self.g.dismiss_popup()? {
+        // The full pop-up check reads the middle of the window about twenty times. In a fight a quick look
+        // decides, with the full check at least every 10 s.
+        let full = !self.fighting() || t - self.popup_checked_at >= 10.0 || self.g.popup_hint()?;
+        let popup = if full {
+            self.popup_checked_at = t;
+            self.g.dismiss_popup()?
+        } else {
+            None
+        };
+        match popup {
             Some(p) if p.starts_with("YOU DIED") => {
                 warn!("the character died - pressed Respawn");
                 self.event("warn", "The character died; the bot pressed Respawn");
@@ -724,6 +748,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             st = self.g.status()?;
         }
         self.status = Some(st.clone());
+        if !self.fighting() {
+            self.g.win.reuse = None; // not a fight (any more): the next steps wait for the screen to change
+        }
         if !self.picked_start {
             self.pick_start(&st);
         }
@@ -868,7 +895,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             })();
             let pause = match result {
                 // During a fight look again almost at once: HP can drop a third between two slow looks.
-                Ok(()) if self.fighting() => melvor_game::nav::uniform(0.6, 1.2),
+                Ok(()) if self.fighting() => melvor_game::nav::uniform(0.2, 0.5),
                 Ok(()) => self.tick_seconds() * (0.8 + 0.4 * fastrand::f64()),
                 Err(e) if e.is::<UserActive>() => {
                     // Nothing is half-done that matters: every step starts from a fresh read.

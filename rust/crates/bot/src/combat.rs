@@ -380,6 +380,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         // backup: below that line or within reach of the monster's max hit (orange marker). Eating up to 2.2
         // times the worst drop between two looks ate 72 pieces in nine minutes.
         let limit = self.backup_eat_limit(&v, eat_below)?;
+        self.g.win.reuse = None; // the reads of this look are done: what follows waits for the screen to change
         let mut eaten = 0;
         while (hp as f64) < limit && v.food_count.unwrap_or(0) > 0 && eaten < 2 {
             info!("combat: HP {hp}/{hp_max} (eat below {limit:.0}) -> eat");

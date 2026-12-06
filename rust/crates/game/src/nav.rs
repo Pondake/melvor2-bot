@@ -249,6 +249,14 @@ impl<S: FrameSource + InputTarget> Game<S> {
     }
 
     fn on_combat(&mut self) -> Result<bool> {
+        // One quick pass at the title and at the button first: during a fight this runs every second, and
+        // the thorough reads cost five OCR passes each.
+        let title = |ln: &Line| title_is(&ln.text, "Combat");
+        if find_where(&self.read(0.30, 0.0, 0.56, 0.07, 1.0)?, "Combat", 0.8, title).is_some()
+            || find(&self.read(0.60, 0.84, 1.0, 0.99, 1.0)?, "Run from Combat", 0.8).is_some()
+        {
+            return Ok(true);
+        }
         if self.on_page("Combat")? {
             return Ok(true);
         }
@@ -355,6 +363,16 @@ impl<S: FrameSource + InputTarget> Game<S> {
 
     /// Close an info pop-up ("New Unlock! Quests") when one covers the page. Returns the dialog's text
     /// for the journal, or None when there was none.
+    /// A quick look (one OCR pass) for anything `dismiss_popup` would act on: during a fight the full check,
+    /// about twenty OCR passes, made every look take over a second longer. A miss is caught a look later.
+    pub fn popup_hint(&mut self) -> Result<bool> {
+        const WORDS: [&str; 8] =
+            ["Confirm", "Resume", "Respawn", "Load", "Item Opened", "Welcome Back!", "YOU DIED", "Character Selection"];
+        let lines = self.read(0.28, 0.10, 0.78, 0.97, 1.0)?;
+        Ok(WORDS.iter().any(|w| find(&lines, w, 0.8).is_some())
+            || lines.iter().any(|l| norm(&l.text).contains("you were away")))
+    }
+
     pub fn dismiss_popup(&mut self) -> Result<Option<String>> {
         if self.confirm_item_opened()?.is_some() {
             return Ok(Some("Item Opened".into()));

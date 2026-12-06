@@ -246,11 +246,20 @@ pub fn py_round(v: f64) -> i64 {
 pub struct ScaledWindow<S: FrameSource> {
     pub raw: S,
     pub factor: f64,
+    /// While set, a frame younger than this is handed out again instead of a new capture (one capture
+    /// costs ~85 ms; a fight tick read the window about fifteen times). Any input drops the kept frame.
+    pub reuse: Option<std::time::Duration>,
+    kept: Option<(std::time::Instant, f64, RgbImage)>,
 }
 
 impl<S: FrameSource> ScaledWindow<S> {
     pub fn new(raw: S) -> Self {
-        Self { raw, factor: 1.0 }
+        Self { raw, factor: 1.0, reuse: None, kept: None }
+    }
+
+    /// Forget the kept frame: the next capture is a new one.
+    pub fn drop_frame(&mut self) {
+        self.kept = None;
     }
 
     pub fn size(&mut self) -> Result<(u32, u32)> {
@@ -259,6 +268,20 @@ impl<S: FrameSource> ScaledWindow<S> {
     }
 
     pub fn capture(&mut self) -> Result<RgbImage> {
+        if let (Some(max), Some((at, factor, img))) = (self.reuse, &self.kept)
+            && at.elapsed() < max
+            && *factor == self.factor
+        {
+            return Ok(img.clone());
+        }
+        let img = self.capture_new()?;
+        if self.reuse.is_some() {
+            self.kept = Some((std::time::Instant::now(), self.factor, img.clone()));
+        }
+        Ok(img)
+    }
+
+    fn capture_new(&mut self) -> Result<RgbImage> {
         let img = self.raw.capture()?;
         if (self.factor - 1.0).abs() < 0.01 {
             return Ok(img);
@@ -278,30 +301,36 @@ impl<S: FrameSource> ScaledWindow<S> {
 /// Input in scaled-frame coordinates, mapped back to the raw window.
 impl<S: FrameSource + InputTarget> ScaledWindow<S> {
     pub fn click(&mut self, x: f64, y: f64, settle: std::time::Duration) -> Result<()> {
+        self.kept = None;
         let (rx, ry) = self.to_raw(x, y);
         self.raw.click(rx, ry, settle)
     }
 
     pub fn move_to(&mut self, x: f64, y: f64) -> Result<()> {
+        self.kept = None;
         let (rx, ry) = self.to_raw(x, y);
         self.raw.move_to(rx, ry)
     }
 
     pub fn scroll(&mut self, x: f64, y: f64, notches: i32) -> Result<()> {
+        self.kept = None;
         let (rx, ry) = self.to_raw(x, y);
         self.raw.scroll(rx, ry, notches)
     }
 
     pub fn hold(&mut self, x: f64, y: f64, seconds: f64) -> Result<()> {
+        self.kept = None;
         let (rx, ry) = self.to_raw(x, y);
         self.raw.hold(rx, ry, seconds)
     }
 
     pub fn type_text(&mut self, text: &str) -> Result<()> {
+        self.kept = None;
         self.raw.type_text(text)
     }
 
     pub fn key(&mut self, key: Key) -> Result<()> {
+        self.kept = None;
         self.raw.key(key)
     }
 
@@ -314,11 +343,13 @@ impl<S: FrameSource + InputTarget> ScaledWindow<S> {
     }
 
     pub fn restore(&mut self) -> Result<()> {
+        self.kept = None;
         self.raw.restore()
     }
 
     /// A real-mouse stretch that takes scaled-frame coordinates.
     pub fn real_mouse(&mut self) -> Result<RealMouse> {
+        self.kept = None;
         let mut m = self.raw.real_mouse()?;
         m.factor = self.factor;
         Ok(m)
