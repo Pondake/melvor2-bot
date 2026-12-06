@@ -5,8 +5,8 @@
 //! Fletching, Runecrafting, Crafting, Herblore, Smithing), Thieving, Agility, Hunting and Combat (melee,
 //! Slayer tasks) are started. A fight is never left alone: the errands wait and the bot looks again within
 //! about a second. Errands: smelting, farm and ranch, the Shop with selling and goals, the melee armour and
-//! weapon, containers, Toolbelt gear and the scarecrow, and the quest in progress (not its fights).
-//! Not yet: the Ranged set (leather, bows, arrows), fireflies.
+//! weapon, containers, Toolbelt gear, the scarecrow and Fireflies in a Jar, and the quest in progress (not its fights).
+//! Not yet: the Ranged set (leather, bows, arrows).
 //! Levels and bank counts come from the game's save file (`melvor-save`) when it can be read.
 
 use std::collections::BTreeMap;
@@ -160,6 +160,12 @@ pub struct RustState {
     /// Bar -> when it last did not start (rests 2 h).
     #[serde(default)]
     pub smelt_failed: BTreeMap<String, f64>,
+    /// Skill -> when its Fireflies in a Jar went on the Toolbelt (a worn jar leaves the bank).
+    #[serde(default)]
+    pub jars_on: BTreeMap<String, f64>,
+    /// Skill -> when a jar could not go on or could not be made (rests a day).
+    #[serde(default)]
+    pub jars_locked: BTreeMap<String, f64>,
     /// Farming tab -> gold price of its next plot for sale.
     #[serde(default)]
     pub plot_prices: BTreeMap<String, i64>,

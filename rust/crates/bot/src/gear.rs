@@ -1,5 +1,6 @@
-//! Skill gear in the bank (`check_gear`) and the Farming scarecrow (`check_scarecrow`), from
-//! `bot/main.py`. Both are bank errands: never during Thieving or Combat, which need their own page.
+//! Skill gear in the bank (`check_gear`), the Farming scarecrow (`check_scarecrow`) and Fireflies in a Jar
+//! (`check_fireflies`), from `bot/main.py`. All are bank errands: never during Thieving or Combat, which need
+//! their own page.
 
 use std::collections::BTreeMap;
 
@@ -18,6 +19,7 @@ pub struct GearRun {
     /// No bank and shop trip every 10 min while a scarecrow stack is not affordable.
     pub scarecrow_retry: f64,
     pub scarecrow_worn: bool,
+    pub fireflies_at: f64,
     /// Skill -> Toolbelt items worn, as the last check read them (for the window).
     pub worn: BTreeMap<String, Vec<String>>,
 }
@@ -53,6 +55,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if self.sub_flag("gear", "enabled", true) && t - self.gear.gear_at >= self.sub_num("gear", "every_minutes", 120.0) * 60.0 {
             self.gear.gear_at = t;
             self.check_gear()?;
+            visited = true;
+        }
+        if self.sub_flag("fireflies", "enabled", true)
+            && t - self.gear.fireflies_at >= self.sub_num("fireflies", "every_hours", 4.0) * 3600.0
+        {
+            self.gear.fireflies_at = t;
+            self.check_fireflies()?;
             visited = true;
         }
         if visited {
@@ -133,6 +142,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.event("gear", &format!("{} topped up for {skill} (+{})", e.name, e.topped_up));
             } else if e.equipped {
                 let bonuses = if e.bonuses.is_empty() { String::new() } else { format!(" ({})", e.bonuses.join(", ")) };
+                if e.name.starts_with("Fireflies in a Jar") {
+                    // A worn jar leaves the bank: without this note the jar check took it as used up and made
+                    // another one within the hour.
+                    self.rs.jars_on.insert(skill.clone(), now());
+                }
                 self.event("gear", &format!("{} equipped for {skill}{bonuses}", e.name));
                 worn.entry(skill).or_default().push(e.name.clone());
             } else if e.stack >= 1 && !e.slots.iter().any(|s| s.state == SlotState::Free) {
@@ -143,4 +157,96 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.gear.worn = worn;
         Ok(())
     }
+
+    /// Keep a Fireflies in a Jar on the Toolbelt of each listed skill (a Utility slot; the jars are used up).
+    /// A missing one is made: Molten Glass from Bucket of Sand (Smithing), a Glass Jar (Crafting, 2 glass),
+    /// then Firefly + jar upgraded in the bank, and put on.
+    pub(crate) fn check_fireflies(&mut self) -> Result<()> {
+        let skills: Vec<String> = self
+            .cfg
+            .rest
+            .get("fireflies")
+            .and_then(|f| f.get("skills"))
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .unwrap_or_else(|| ["Farming", "Ranching", "Firemaking", "Combat"].map(String::from).to_vec());
+        let assume_worn = self.sub_num("fireflies", "assume_worn_hours", 24.0) * 3600.0;
+        let mut missing = Vec::new();
+        for skill in skills {
+            let name = jar_name(&skill);
+            if !self.g.open_bank()? {
+                return Ok(());
+            }
+            let info = self.g.gear_panel(&name)?;
+            self.g.clear_bank_search()?;
+            if info.as_ref().is_some_and(|i| i.worn) {
+                continue;
+            }
+            if let Some(i) = info.as_ref().filter(|i| i.stack > 0) {
+                if !i.can_equip() {
+                    // e.g. Combat: its Toolbelt slot is still a Shop purchase
+                    self.rs.jars_locked.insert(skill.clone(), now());
+                } else if self.g.equip_gear(&name, None)? && !self.g.dry_run {
+                    self.rs.jars_on.insert(skill.clone(), now());
+                    self.event("gear", &format!("Put {name} on the Toolbelt"));
+                }
+                continue;
+            }
+            // Not in the bank: on the Toolbelt (no placeholder, so the bank shows nothing), or used up. A jar
+            // put on in the last day counts as worn; after that a new one is made.
+            let t = now();
+            if t - self.rs.jars_on.get(&skill).copied().unwrap_or(0.0) < assume_worn
+                || t - self.rs.jars_locked.get(&skill).copied().unwrap_or(0.0) < 24.0 * 3600.0
+            {
+                continue;
+            }
+            missing.push(skill);
+        }
+        self.save_state();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let n = missing.len() as i64;
+        info!("fireflies: making jars for {}", missing.join(", "));
+        self.g.make_count("Smithing", "Smelting", "Molten Glass", 2 * n, 2.5)?;
+        let jars = self.g.make_count("Crafting", "Materials & Gems", "Glass Jar", n, 3.0)?;
+        let take = if jars > 0 { jars as usize } else { missing.len() };
+        let (mut made, mut failed) = (Vec::new(), Vec::new());
+        for skill in missing.into_iter().take(take) {
+            let name = jar_name(&skill);
+            if !self.g.upgrade_item("Firefly", &name)? || self.g.dry_run {
+                continue;
+            }
+            // Holding Upgrade is no proof: the Farming jar stayed at 0 twice while the journal said "made".
+            let info = if self.g.open_bank()? { self.g.gear_panel(&name)? } else { None };
+            self.g.clear_bank_search()?;
+            if !info.is_some_and(|i| i.stack > 0 || i.worn) {
+                self.rs.jars_locked.insert(skill.clone(), now()); // rest a day instead of spending glass every round
+                failed.push(skill);
+                continue;
+            }
+            if self.g.equip_gear(&name, None)? {
+                self.rs.jars_on.insert(skill.clone(), now());
+                made.push(format!("{skill} (put on)"));
+            } else {
+                made.push(skill);
+            }
+        }
+        self.save_state();
+        if !made.is_empty() {
+            self.event("gear", &format!("Fireflies in a Jar made for {}", made.join(", ")));
+        }
+        if !failed.is_empty() {
+            let text = format!(
+                "Fireflies in a Jar could not be made for {} (nothing came in after Upgrade); tried again tomorrow",
+                failed.join(", ")
+            );
+            self.event("warn", &text);
+        }
+        Ok(())
+    }
+}
+
+fn jar_name(skill: &str) -> String {
+    format!("Fireflies in a Jar ({skill})")
 }
