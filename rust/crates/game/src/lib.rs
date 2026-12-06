@@ -12,6 +12,7 @@ pub mod grid;
 pub mod hunting;
 pub mod locations;
 pub mod nav;
+pub mod quest;
 pub mod ranching;
 pub mod recipe;
 pub mod sell;
