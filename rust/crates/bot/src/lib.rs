@@ -22,6 +22,7 @@ use serde_json::Value;
 use tracing::{info, warn};
 
 mod activities;
+mod farm;
 mod fishing;
 mod makes;
 mod recipes;
@@ -29,6 +30,7 @@ mod smithing;
 mod thieving;
 
 pub use activities::{HuntSurvey, hunt_order};
+pub use farm::RanchLandState;
 pub use makes::{INDEX_SKILLS, RecipeIndex};
 pub use recipes::{RECIPE_SKILLS, goal_level, recipe_order};
 pub use smithing::{BAR_ORDER, better_bars, ore_for_bar};
@@ -145,6 +147,15 @@ pub struct RustState {
     /// Bar -> when it last did not start (rests 2 h).
     #[serde(default)]
     pub smelt_failed: BTreeMap<String, f64>,
+    /// Farming tab -> gold price of its next plot for sale.
+    #[serde(default)]
+    pub plot_prices: BTreeMap<String, i64>,
+    /// The Ranching overview, land by land.
+    #[serde(default)]
+    pub ranch_lands: Vec<RanchLandState>,
+    /// Price of the next Ranching land for sale.
+    #[serde(default)]
+    pub land_price: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,6 +227,7 @@ pub struct Bot<S: FrameSource + InputTarget> {
     smithy: smithing::Smithy,
     fishing: fishing::FishingRun,
     thief: thieving::ThiefRun,
+    farm: farm::FarmRun,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -252,6 +264,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             smithy,
             fishing: Default::default(),
             thief: Default::default(),
+            farm: Default::default(),
         }
     }
 
@@ -689,6 +702,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         // The errands come after the activity. Farm, bank and shop are not ported yet.
         if self.smelt_errand()? {
+            return Ok(());
+        }
+        if self.farm_errand()? {
             return Ok(());
         }
         if skill == "Firemaking" && self.tend_fire()? {

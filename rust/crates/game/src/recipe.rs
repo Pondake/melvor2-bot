@@ -215,7 +215,7 @@ impl<S: FrameSource> Game<S> {
     }
 
     /// Every reading of a small light text: cleaned at two thresholds and three scales, then plain.
-    fn white_text_reads(&mut self, img: &RgbImage, x: i32, y: i32, w: i32, h: i32) -> Result<Vec<String>> {
+    pub(crate) fn white_text_reads(&mut self, img: &RgbImage, x: i32, y: i32, w: i32, h: i32) -> Result<Vec<String>> {
         let (x0, y0) = (x.max(0) as u32, y.max(0) as u32);
         let (x1, y1) = (((x + w).max(0) as u32).min(img.width()), ((y + h).max(0) as u32).min(img.height()));
         if x1 <= x0 || y1 <= y0 {
