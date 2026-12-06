@@ -93,6 +93,9 @@ pub struct BankMemory {
     pub missing: Option<String>,
     /// The last `equip_food` found the food already in that slot.
     pub food_already_equipped: bool,
+    /// When (Unix seconds) an Equip click last put food into a slot. The game's save is written every so
+    /// often: until it is newer than this, its slot counts are from before the change.
+    pub food_changed_at: f64,
 }
 
 /// A piece of gear as its bank panel shows it (`Game::gear_panel`).
@@ -855,6 +858,8 @@ impl<S: FrameSource + InputTarget> Game<S> {
             }
             FoodSlot::Equip(line) => {
                 self.click(&line, &format!("equip {name} for {slot}"), PAGE_SETTLE, true)?;
+                self.bank.food_changed_at =
+                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
                 Ok(true)
             }
         }

@@ -63,9 +63,18 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     /// Pieces of the food selected for an activity, from the game's save; None when it cannot be read.
+    /// None while the save predates the last food equipped: Beef was equipped for Combat, the page read 80,
+    /// and a save from before the click said 0, so the fight was skipped for "no food" (2026-12-06).
     pub(crate) fn slot_food(&mut self, activity: &str) -> Option<i64> {
         self.read_save(30.0);
+        let changed = self.g.bank.food_changed_at;
+        if changed > 0.0 && self.save.as_ref().is_some_and(|s| s.header.written_unix < changed) {
+            self.read_save(0.0); // the game may have written a newer one since
+        }
         let save = self.save.as_ref()?;
+        if save.header.written_unix < changed {
+            return None;
+        }
         match save.selected_food(activity).ok()? {
             Some(item) => save.bank_count(&item).ok(),
             None => Some(0),
