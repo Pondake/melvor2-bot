@@ -1,0 +1,609 @@
+//! The Combat page, ported from `bot/game.py`: `combat_vitals`, `combat_eat`, the stance buttons
+//! (`stance_buttons`, `stance_trains_real`, `current_stance`, `set_stance`), the loadout header
+//! (`loadout`, `set_loadout`), `start_fight`, the Slayer task block (`slayer_task`, `jump_to_enemy`),
+//! `_close_popup` and `run_from_combat`. `open_combat` is in `nav`, the HP bar markers in `thieving`.
+//!
+//! Combat is an activity like Thieving: the own HP bar sits top left ("336 / 340" in white over the red
+//! fill), the food of the Combat slot and its Eat button at the bottom, the area and monster are picked
+//! in a popup, and the status bar reads "Combat <monster>" while a fight runs.
+//!
+//! Not ported: `stance_trains` (the posted-hover tooltip read; the tooltip no longer shows for a posted
+//! hover, `stance_trains_real` replaced it).
+
+use std::sync::LazyLock;
+use std::thread::sleep;
+use std::time::Duration;
+
+use anyhow::Result;
+use melvor_ocr::Line;
+use melvor_window::{FrameSource, InputTarget};
+use regex::Regex;
+use tracing::{info, warn};
+
+use crate::small::{Ink, sentence_read};
+use crate::text::{find, find_where, norm, similar};
+use crate::thieving::Vitals;
+use crate::Game;
+
+/// Every stance a weapon can have (melee, ranged, magic).
+pub const STANCES: &[&str] = &["Stab", "Slash", "Block", "Crush", "Accurate", "Powerful", "Long-Range", "Empowered", "Focused"];
+/// The melee skills a stance trains.
+pub const MELEE: &[&str] = &["Attack", "Strength", "Defence"];
+
+macro_rules! re {
+    ($name:ident, $pat:expr) => {
+        static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($pat).unwrap());
+    };
+}
+
+re!(HP_ONLY, r"^(\d+)\s*/\s*(\d+)$");
+re!(HP_ANY, r"(\d+)\s*/\s*(\d+)");
+re!(FOOD_LINE, r"\+\s*(\d+)\s*HP");
+re!(FOOD_HEAL, r"\+\s*(\d+)");
+re!(COUNT_ONLY, r"^[\d,]{1,7}$");
+re!(STANCE_HEAD, r"Attack Stance\s+(\w+)");
+re!(LOADOUT_NAME, r"^[A-Za-z ]{3,}$");
+re!(QUEST_AREA, r"Act\s*\d|Quest");
+re!(PROGRESS, r"^\s*([\dOo,]+)\s*/\s*([\dOo,]+)\s*$");
+re!(PROGRESS_MERGED, r"^\s*[\dOo,]{3,7}\s*$");
+re!(PROGRESS_LOOSE, r"^\s*([\dOo,]+)\s*[/|\\Il]\s*([\dOo,]+)\s*$");
+re!(MONSTER_NAME, r"^[A-Za-z][A-Za-z' -]{3,}$");
+
+/// What the Combat page taught (Python: attributes on `Game`).
+#[derive(Debug, Clone, Default)]
+pub struct CombatMemory {
+    /// The max HP read before: another one is a misread until it comes back three times.
+    pub hp_max_seen: Option<i64>,
+    /// (new max, reads in a row) while a different max keeps coming back.
+    pub hp_max_new: (Option<i64>, u32),
+}
+
+impl CombatMemory {
+    /// Is this max HP believable? A max that differs from the one seen before is a misread ("3/90" in a
+    /// fight at 390 max HP), unless the same new max comes back three times (Hitpoints went up).
+    pub fn accept_max(&mut self, hp_max: i64) -> bool {
+        match self.hp_max_seen {
+            Some(seen) if seen != hp_max => {
+                let streak = if self.hp_max_new.0 == Some(hp_max) { self.hp_max_new.1 + 1 } else { 1 };
+                self.hp_max_new = (Some(hp_max), streak);
+                if streak >= 3 {
+                    self.hp_max_seen = Some(hp_max);
+                    return true;
+                }
+                false
+            }
+            _ => {
+                (self.hp_max_seen, self.hp_max_new) = (Some(hp_max), (None, 0));
+                true
+            }
+        }
+    }
+}
+
+/// "336 / 340" as (HP, max). Not a level: the sidebar's "15/99" looks just like an HP reading, so a max of
+/// 99 never counts, and HP above its max is a misread.
+pub fn parse_hp(text: &str, whole: bool) -> Option<(i64, i64)> {
+    let c = if whole { HP_ONLY.captures(text.trim())? } else { HP_ANY.captures(text)? };
+    let (hp, max): (i64, i64) = (c[1].parse().ok()?, c[2].parse().ok()?);
+    (hp <= max && max != 99).then_some((hp, max))
+}
+
+/// The food count under the "+82 HP" line: "[chest] 177". OCR reads the chest icon as a digit or letter
+/// ("8176", "S 177"), so a line that starts right of the chest (`clean_x`) is the number itself; one that
+/// starts earlier has the chest in it, and then only the word after a space counts ("a 148").
+pub fn food_count_under(under: &[&Line], clean_x: i32) -> Option<i64> {
+    let parse = |t: &str| t.replace(',', "").parse::<i64>().ok();
+    if let Some(clean) = under.iter().find(|ln| ln.x >= clean_x && COUNT_ONLY.is_match(ln.text.trim())) {
+        return parse(clean.text.trim());
+    }
+    let top = under.iter().min_by_key(|ln| ln.cy())?;
+    let words: Vec<&str> = top.text.split_whitespace().collect();
+    match words.last() {
+        Some(last) if words.len() > 1 && COUNT_ONLY.is_match(last) => parse(last),
+        _ => None,
+    }
+}
+
+/// What a stance trains, from its tooltip text. Since v0.11.7 the tooltip also shows the XP split
+/// ("Attack 50%"); 0% trains nothing.
+pub fn stance_trains_from(words: &str) -> Vec<String> {
+    MELEE
+        .iter()
+        .filter(|s| {
+            let named = Regex::new(&format!(r"(?i){s}\s*(?:XP|Experience)")).unwrap();
+            let share = Regex::new(&format!(r"(?i){s}\W{{0,3}}(\d+)\s*%")).unwrap();
+            named.is_match(words) || share.captures_iter(words).any(|c| c[1].parse::<u32>().is_ok_and(|p| p > 0))
+        })
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// The stance named in Offensive Stats ("Attack Stance  Block"), from that one line.
+pub fn stance_in_line(text: &str) -> Option<String> {
+    STANCE_HEAD.captures(text).map(|c| c[1].to_string())
+}
+
+/// The loadout header above Equipment: the topmost plain word line that is not "Equipment".
+pub fn loadout_head(lines: &[Line]) -> Option<&Line> {
+    lines
+        .iter()
+        .filter(|ln| LOADOUT_NAME.is_match(ln.text.trim()) && !ln.text.to_lowercase().contains("equipment"))
+        .min_by_key(|ln| ln.cy())
+}
+
+fn progress_number(group: &str) -> i64 {
+    let digits: String = group.replace(['O', 'o'], "0").chars().filter(|c| c.is_ascii_digit()).collect();
+    digits.parse().unwrap_or(0)
+}
+
+/// Slayer progress "12 / 27" as (done, needed). OCR reads a zero as "O".
+pub fn parse_progress(text: &str) -> Option<(i64, i64)> {
+    PROGRESS.captures(text).map(|c| (progress_number(&c[1]), progress_number(&c[2])))
+}
+
+/// A progress whose slash OCR read as a digit ("23127" for "23 / 27"): that spot is read again.
+pub fn progress_merged(text: &str) -> bool {
+    PROGRESS.captures(text).is_none() && PROGRESS_MERGED.is_match(text)
+}
+
+/// The second read of a merged progress, where the slash can still come back as "|", "I" or "l".
+pub fn parse_progress_loose(text: &str) -> Option<(i64, i64)> {
+    PROGRESS_LOOSE.captures(text).map(|c| (progress_number(&c[1]), progress_number(&c[2])))
+}
+
+/// The Slayer task as (monster, kills done, kills needed), from the lines under the "Slayer Task" head.
+/// `reread` reads a merged progress line again (`progress_merged`). The monster's picture left of the
+/// name reads as a few stray letters ("STL"): the longest word line right above the progress is the name.
+pub fn slayer_from_lines(
+    lines: &[Line],
+    px: &dyn Fn(f64) -> i32,
+    reread: &mut dyn FnMut(&Line) -> Option<String>,
+) -> Option<(String, i64, i64)> {
+    let head = find(lines, "Slayer Task", 0.8)?;
+    let below: Vec<&Line> = lines.iter().filter(|ln| 0 < ln.cy() - head.cy() && ln.cy() - head.cy() < px(140.0)).collect();
+    for ln in &below {
+        let mut progress = parse_progress(&ln.text);
+        if progress.is_none() && progress_merged(&ln.text) {
+            progress = reread(ln).and_then(|raw| parse_progress_loose(&raw));
+        }
+        let Some((done, total)) = progress else { continue };
+        let name = below
+            .iter()
+            .filter(|n| 0 < ln.cy() - n.cy() && ln.cy() - n.cy() < px(45.0) && MONSTER_NAME.is_match(n.text.trim()))
+            .max_by_key(|n| n.text.trim().chars().count());
+        if let Some(name) = name
+            && total > 0
+        {
+            return Some((name.text.trim().to_string(), done, total));
+        }
+    }
+    None
+}
+
+fn pause(seconds: f64) {
+    sleep(Duration::from_secs_f64(seconds.max(0.0)));
+}
+
+fn is_eat(ln: &Line) -> bool {
+    ln.text.trim().chars().count() <= 4
+}
+
+impl<S: FrameSource> Game<S> {
+    /// Own HP (bar top left) and the food in the Combat slot (left of the Eat button). Combat page open.
+    pub fn combat_vitals(&mut self) -> Result<Vitals> {
+        let mut v = Vitals::default();
+        // Left of 0.11 w is the sidebar, whose skill levels ("15/99") look just like an HP reading. The HP
+        // bar hangs a fixed distance under the top edge (the UI scales with the width, not the height), so
+        // its band is in px, not a fraction of the height.
+        let (y0, y1) = (self.px(100.0)?, self.px(180.0)?);
+        let h = self.frame()?.height() as f64;
+        let (mut hp, mut hp_max) = (None, None);
+        for ln in self.read_union(0.11, y0 as f64 / h, 0.45, y1 as f64 / h)? {
+            if let Some((a, b)) = parse_hp(&ln.text, true) {
+                (hp, hp_max) = (Some(a), Some(b));
+            }
+        }
+        if hp.is_none() {
+            // White digits on the red bar, crossed by marker lines: read the cleaned bar.
+            let img = self.frame()?;
+            let w = img.width() as f64;
+            for text in self.white_text_reads(&img, (w * 0.11) as i32, y0, (w * 0.31) as i32, y1 - y0)? {
+                if let Some((a, b)) = parse_hp(&text, false) {
+                    (hp, hp_max) = (Some(a), Some(b));
+                    break;
+                }
+            }
+        }
+        if let Some(m) = hp_max
+            && !self.combat.accept_max(m)
+        {
+            (hp, hp_max) = (None, None);
+        }
+        let fill = self.hp_fill("combat")?;
+        if let (Some(a), Some(b), Some(fill)) = (hp, hp_max, fill)
+            && b > 0
+            && (a as f64 / b as f64) < fill - 0.25
+        {
+            // At UI scale 0.68 "336 / 340" came back as "3/340", "1/340", "37/340" while the bar was full: the
+            // bot ate seven times for nothing. The red fill of the bar decides then.
+            info!("combat: HP read {a}/{b} but the bar is {:.0}% full - taking the bar", fill * 100.0);
+            hp = Some((fill * b as f64).round_ties_even() as i64);
+        }
+        (v.hp, v.hp_max) = (hp, hp_max);
+        let low = self.read_union(0.22, 0.84, 0.52, 0.99)?;
+        if let Some(food) = low.iter().find(|ln| FOOD_LINE.is_match(&ln.text)) {
+            v.food_heal = FOOD_HEAL.captures(&food.text).and_then(|c| c[1].parse().ok());
+            // The chest starts under the "+" of "+82 HP" and the number about 30 px further. Cutting 24 px off
+            // a clean "381" left "3" or "1".
+            let (near_y, near_x, clean) = (self.px(40.0)?, self.px(60.0)?, self.px(22.0)?);
+            let under: Vec<&Line> = low
+                .iter()
+                .filter(|ln| 0 < ln.cy() - food.cy() && ln.cy() - food.cy() < near_y && (ln.cx() - food.cx()).abs() < near_x)
+                .collect();
+            v.food_count = food_count_under(&under, food.x + clean);
+            if v.food_count.is_none() {
+                let (dx, dy, w, h) = (self.px(31.0)?, self.px(6.0)?, self.px(64.0)?, self.px(36.0)?);
+                v.food_count = self.soft_number(food.x + dx, food.y + food.h + dy, w, h, 12.0)?;
+            }
+        }
+        Ok(v)
+    }
+
+    /// Is the Combat page on screen now? The title, or the "Run from Combat" button (the title is not
+    /// always read during a fight). Reads only.
+    pub fn combat_here(&mut self) -> Result<bool> {
+        if find(&self.read(0.30, 0.0, 0.56, 0.07, 1.0)?, "Combat", 0.8).is_some() {
+            return Ok(true);
+        }
+        Ok(find(&self.read_union(0.60, 0.84, 1.0, 0.99)?, "Run from Combat", 0.8).is_some())
+    }
+
+    /// The stance named in Offensive Stats ("Attack Stance  Block"); the name can be a line of its own
+    /// right of the label.
+    pub fn current_stance(&mut self) -> Result<Option<String>> {
+        let lines = self.read_union(0.25, 0.15, 0.45, 0.70)?;
+        let Some(head) = lines.iter().find(|ln| ln.text.contains("Attack Stance")) else { return Ok(None) };
+        if let Some(name) = stance_in_line(&head.text) {
+            return Ok(Some(name));
+        }
+        let near = self.px(10.0)?;
+        Ok(lines
+            .iter()
+            .find(|ln| (ln.cy() - head.cy()).abs() < near && ln.x > head.x + head.w)
+            .map(|ln| ln.text.trim().to_string()))
+    }
+
+    /// Combat page: name of the selected loadout ("Melee", "Ranged"), the header above Equipment.
+    pub fn loadout(&mut self) -> Result<Option<String>> {
+        let lines = self.read_union(0.10, 0.17, 0.24, 0.24)?;
+        Ok(loadout_head(&lines).map(|ln| ln.text.trim().to_string()))
+    }
+
+    /// Combat page: the Slayer task as (monster, kills done, kills needed); None when no task block shows.
+    pub fn slayer_task(&mut self) -> Result<Option<(String, i64, i64)>> {
+        let lines = self.read_union(0.20, 0.64, 0.50, 0.92)?;
+        let img = self.frame()?;
+        let px = self.px_fn()?;
+        let ocr = &self.ocr;
+        // The slash often comes back as a 1 ("23127"): read that spot again with its soft edges. The OCR box
+        // of a merged read can sit half a line too high: take a generous band.
+        let mut reread = |ln: &Line| -> Option<String> {
+            let (x, y) = (ln.x - px(6.0), ln.cy() - px(18.0));
+            let (w, h) = (ln.w + px(6.0) + px(10.0), px(18.0) + px(22.0));
+            let ink = Ink::from_crop(&img, x, y, w, h, |r, g, b| {
+                let (lo, hi) = (r.min(g).min(b), r.max(g).max(b));
+                if hi - lo < 60.0 { ((lo - 70.0) / 150.0).clamp(0.0, 1.0) } else { 0.0 }
+            })?;
+            sentence_read(ocr, &ink)
+        };
+        Ok(slayer_from_lines(&lines, &px, &mut reread))
+    }
+}
+
+impl<S: FrameSource + InputTarget> Game<S> {
+    /// Press Eat at the bottom of the Combat page.
+    pub fn combat_eat(&mut self) -> Result<bool> {
+        let lines = self.read_union(0.30, 0.84, 0.60, 0.99)?;
+        let Some(btn) = find_where(&lines, "Eat", 0.8, is_eat).cloned() else {
+            warn!("combat: Eat button not found");
+            return Ok(false);
+        };
+        self.click(&btn, "eat", 0.5, true)?;
+        Ok(true)
+    }
+
+    /// The safety eat while the user plays: past the guard that stands back for them, Combat page only.
+    pub fn combat_eat_unguarded(&mut self) -> Result<bool> {
+        let lines = self.read_union(0.30, 0.84, 0.60, 0.99)?;
+        let Some(btn) = find_where(&lines, "Eat", 0.8, is_eat).cloned() else { return Ok(false) };
+        if !self.dry_run {
+            self.win.click(btn.cx() as f64, btn.cy() as f64, Duration::from_millis(60))?;
+        }
+        pause(0.5);
+        Ok(true)
+    }
+
+    /// Stance buttons of the equipped weapon. They sit under "Stance" at the bottom of the equipment
+    /// panel, below the fold: scroll that panel down first.
+    pub fn stance_buttons(&mut self) -> Result<Vec<Line>> {
+        let read = |g: &mut Self| -> Result<Vec<Line>> {
+            Ok(g.read_union(0.10, 0.30, 0.30, 0.95)?
+                .into_iter()
+                .filter(|ln| STANCES.iter().any(|s| similar(ln.text.trim(), s) >= 0.9))
+                .collect())
+        };
+        let mut found = read(self)?;
+        if found.is_empty() {
+            let (w, h) = self.win.size()?;
+            self.win.scroll((w as f64 * 0.20).trunc(), (h as f64 * 0.62).trunc(), -5)?;
+            self.park_mouse()?;
+            pause(0.6);
+            found = read(self)?;
+        }
+        Ok(found)
+    }
+
+    /// What every stance of the equipped weapon trains, from its tooltip. The tooltip ignores a posted
+    /// hover, so this takes the real mouse: only when the caller checked that it may be used (the user is
+    /// away). Combat page open.
+    pub fn stance_trains_real(&mut self) -> Result<Vec<(String, Vec<String>)>> {
+        let buttons = self.stance_buttons()?;
+        let mut out = Vec::new();
+        if buttons.is_empty() {
+            return Ok(out);
+        }
+        let s2 = self.ocr_scale(2.0)?;
+        let mut m = self.win.real_mouse()?;
+        for btn in &buttons {
+            m.hover(btn.cx() as f64, btn.cy() as f64, Duration::from_secs_f64(1.4))?;
+            // The tooltip can show near the button or top right: read both.
+            let mut words: Vec<String> = self.read_union(0.10, 0.30, 0.60, 0.95)?.into_iter().map(|ln| ln.text).collect();
+            let img = self.frame()?;
+            let (w, h) = (img.width() as f64, img.height() as f64);
+            let region = ((w * 0.60) as i32, 0, (w * 0.28) as i32, (h * 0.10) as i32);
+            words.extend(self.ocr.read(&img, Some(region), s2)?.into_iter().map(|ln| ln.text));
+            out.push((btn.text.trim().to_string(), stance_trains_from(&words.join(" "))));
+        }
+        drop(m);
+        let text: Vec<String> = out.iter().map(|(k, v)| format!("{k} trains {}", if v.is_empty() { "?".into() } else { v.join(", ") })).collect();
+        info!("stances: {}", text.join("; "));
+        Ok(out)
+    }
+
+    pub fn set_stance(&mut self, name: &str) -> Result<bool> {
+        let buttons = self.stance_buttons()?;
+        let Some(btn) = find(&buttons, name, 0.9).cloned() else {
+            warn!("combat: stance {name} not available with this weapon");
+            return Ok(false);
+        };
+        self.click(&btn, &format!("stance {name}"), 0.4, true)?;
+        Ok(true)
+    }
+
+    /// Combat page: choose a loadout from the header's list (posted clicks work). Verified after.
+    pub fn set_loadout(&mut self, name: &str) -> Result<bool> {
+        let lines = self.read_union(0.10, 0.17, 0.24, 0.24)?;
+        let Some(head) = loadout_head(&lines).cloned() else {
+            warn!("combat: loadout header not found");
+            return Ok(false);
+        };
+        if similar(head.text.trim(), name) >= 0.9 {
+            return Ok(true);
+        }
+        self.click(&head, "open the loadout list", 0.6, false)?;
+        let below = self.px(15.0)?;
+        let opts: Vec<Line> = self
+            .read_union(0.10, 0.17, 0.26, 0.45)?
+            .into_iter()
+            .filter(|ln| ln.cy() > head.cy() + below && similar(ln.text.trim(), name) >= 0.9)
+            .collect();
+        let Some(opt) = opts.first() else {
+            warn!("combat: no loadout {name} in the list");
+            self.click(&head, "close the loadout list", 0.4, false)?;
+            return Ok(false);
+        };
+        self.click(opt, &format!("loadout {name}"), 0.8, false)?;
+        let ok = similar(&self.loadout()?.unwrap_or_default(), name) >= 0.9;
+        info!("combat: loadout {name} {}", if ok { "selected" } else { "did not stick" });
+        Ok(ok)
+    }
+
+    /// Close a popup with the lone "x" top right.
+    pub fn close_popup(&mut self) -> Result<()> {
+        if let Some(x) = self.read_union(0.85, 0.08, 1.0, 0.22)?.into_iter().find(|ln| ln.text.trim().to_lowercase() == "x") {
+            self.click(&x, "close popup", 0.5, false)?;
+        }
+        Ok(())
+    }
+
+    /// Pick an area and a monster and press Fight (Combat page open). `category` is the popup's tab:
+    /// "Combat Areas", or "Quests" (an area per quest, "Act 1 - Pointy Preparation").
+    pub fn start_fight(&mut self, area: &str, monster: &str, category: &str) -> Result<bool> {
+        let low = self.read_union(0.45, 0.84, 0.80, 0.99)?;
+        let opener = find(&low, "No Area Selected", 0.7)
+            .or_else(|| find(&low, area, 0.8))
+            .or_else(|| find(&low, "Combat Areas", 0.8))
+            .or_else(|| low.iter().find(|ln| QUEST_AREA.is_match(&ln.text)))
+            .cloned();
+        let Some(opener) = opener else {
+            warn!("combat: area button not found");
+            return Ok(false);
+        };
+        self.click(&opener, "open the area list", 0.9, false)?;
+        // The popup opens on the tab it was left on (or "No Category selected"): pick the tab first. Since
+        // quests came, it opened on Quests and "Corrupted Farmlands" was not in the list.
+        let top = self.read_union(0.05, 0.08, 0.97, 0.96)?;
+        let h = self.frame()?.height() as f64;
+        let tabs: Vec<Line> = top.iter().filter(|ln| (ln.cy() as f64) < h * 0.25).cloned().collect();
+        if let Some(tab) = find(&tabs, category, 0.85).cloned() {
+            self.click(&tab, &format!("category {category}"), 0.6, false)?;
+        } else if find(&top, "No Category selected.", 0.7).is_some() {
+            warn!("combat: no {category} category in the popup");
+        }
+        // The list keeps its scroll position: after a Slayer area further down, the first area was out of
+        // view ("Corrupted Farmlands not in the list" three times in a row). Scroll both ways.
+        let (w, hh) = self.win.size()?;
+        let mut place = None;
+        let mut seen: Vec<Line> = Vec::new();
+        for notches in [0, 10, -10] {
+            if notches != 0 {
+                self.win.scroll((w as f64 * 0.22).trunc(), (hh as f64 * 0.60).trunc(), notches)?;
+                self.park_mouse()?;
+                pause(0.5);
+            }
+            seen = self.read_union(0.10, 0.22, 0.34, 0.96)?;
+            place = find(&seen, area, 0.85).cloned();
+            if place.is_none() && category == "Quests" {
+                // "Act 1 - Pointy" / "Preparation": wrapped over two lines.
+                let key = norm(area).split_whitespace().next().unwrap_or("").to_string();
+                place = seen.iter().find(|ln| !key.is_empty() && norm(&ln.text).contains(&key)).cloned();
+            }
+            if place.is_some() {
+                break;
+            }
+        }
+        let Some(place) = place else {
+            let saw: Vec<&str> = seen.iter().take(8).map(|ln| ln.text.as_str()).collect();
+            warn!("combat: area {area} not in the list (saw: {})", if saw.is_empty() { "nothing".into() } else { saw.join(", ") });
+            self.close_popup()?;
+            return Ok(false);
+        };
+        self.click(&place, &format!("area {area}"), 0.9, false)?;
+        let lines = self.read_union(0.32, 0.18, 0.97, 0.96)?;
+        let words = monster.split_whitespace().count();
+        let name = lines.iter().find(|ln| {
+            let head: Vec<&str> = ln.text.split_whitespace().take(words).collect();
+            similar(&head.join(" "), monster) >= 0.85
+        });
+        let fight = name.and_then(|n| {
+            lines.iter().filter(|ln| similar(&ln.text, "Fight") >= 0.9).min_by_key(|f| (f.cy() - n.cy()).abs())
+        });
+        let Some(fight) = fight.cloned() else {
+            warn!("combat: {monster} not found in {area}");
+            self.close_popup()?;
+            return Ok(false);
+        };
+        self.click(&fight, &format!("fight {monster}"), 0.9, true)?;
+        if self.dry_run {
+            self.close_popup()?;
+        }
+        Ok(true)
+    }
+
+    /// Combat page: "Jump To Enemy" in the Slayer Task block starts the fight with the task's monster.
+    pub fn jump_to_enemy(&mut self) -> Result<bool> {
+        let Some(btn) = find(&self.read_union(0.20, 0.64, 0.50, 0.95)?, "Jump To Enemy", 0.8).cloned() else {
+            warn!("combat: Jump To Enemy not found");
+            return Ok(false);
+        };
+        self.click(&btn, "jump to the Slayer task enemy", 0.9, true)?;
+        Ok(true)
+    }
+
+    /// Leave the running fight ("Run from Combat"). Never Escape: on most pages it opens the game menu.
+    pub fn run_from_combat(&mut self) -> Result<bool> {
+        if !self.open_combat()? {
+            return Ok(false);
+        }
+        let Some(btn) = find(&self.read_union(0.60, 0.84, 1.0, 0.99)?, "Run from Combat", 0.8).cloned() else {
+            return Ok(false);
+        };
+        self.click(&btn, "run from combat", 0.9, true)?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn l(text: &str, x: i32, y: i32) -> Line {
+        Line { text: text.into(), x, y, w: 60, h: 16 }
+    }
+
+    #[test]
+    fn hp_text() {
+        assert_eq!(parse_hp("336 / 340", true), Some((336, 340)));
+        assert_eq!(parse_hp(" 171/390 ", true), Some((171, 390)));
+        assert_eq!(parse_hp("15/99", true), None); // a sidebar level
+        assert_eq!(parse_hp("400 / 340", true), None);
+        assert_eq!(parse_hp("HP 12 / 40 x", true), None);
+        assert_eq!(parse_hp("HP 12 / 40 x", false), Some((12, 40)));
+    }
+
+    #[test]
+    fn a_new_max_needs_three_reads() {
+        let mut m = CombatMemory::default();
+        assert!(m.accept_max(390));
+        assert!(!m.accept_max(90)); // "3/90" in a fight at 390
+        assert!(m.accept_max(390));
+        assert!(!m.accept_max(400));
+        assert!(!m.accept_max(400));
+        assert!(m.accept_max(400)); // Hitpoints went up
+        assert!(m.accept_max(400));
+        assert!(!m.accept_max(390));
+    }
+
+    #[test]
+    fn food_count_beside_the_chest() {
+        let a = l("177", 130, 40);
+        assert_eq!(food_count_under(&[&a], 122), Some(177));
+        let b = l("8176", 100, 40); // the chest read as "8"
+        assert_eq!(food_count_under(&[&b], 122), None);
+        let c = l("a 148", 100, 40);
+        assert_eq!(food_count_under(&[&c], 122), Some(148));
+        let d = l("1,203", 125, 40);
+        assert_eq!(food_count_under(&[&d], 122), Some(1203));
+    }
+
+    #[test]
+    fn slayer_progress_as_read() {
+        assert_eq!(parse_progress("12 / 27"), Some((12, 27)));
+        assert_eq!(parse_progress("2O / 27"), Some((20, 27)));
+        assert_eq!(parse_progress("23127"), None);
+        assert!(progress_merged("23127"));
+        assert!(!progress_merged("12 / 27"));
+        assert!(!progress_merged("Scarecrow"));
+        assert_eq!(parse_progress_loose("23/27"), Some((23, 27)));
+        assert_eq!(parse_progress_loose("23 | 27"), Some((23, 27)));
+        assert_eq!(parse_progress_loose("23 l 27"), Some((23, 27)));
+        assert_eq!(parse_progress_loose("23127"), None);
+    }
+
+    #[test]
+    fn slayer_block_with_a_merged_progress() {
+        let px = |v: f64| v as i32;
+        let lines = vec![
+            l("Slayer Task", 100, 100),
+            l("Master Bob", 100, 130),
+            l("STL", 40, 170),
+            l("Scarecrow", 100, 170),
+            l("23127", 100, 200),
+        ];
+        let mut asked = 0;
+        let mut reread = |_: &Line| {
+            asked += 1;
+            Some("23/27".to_string())
+        };
+        assert_eq!(slayer_from_lines(&lines, &px, &mut reread), Some(("Scarecrow".into(), 23, 27)));
+        assert_eq!(asked, 1);
+        let mut none = |_: &Line| None;
+        assert_eq!(slayer_from_lines(&lines, &px, &mut none), None);
+        assert_eq!(slayer_from_lines(&lines[1..], &px, &mut none), None); // no head
+    }
+
+    #[test]
+    fn stance_tooltips() {
+        assert_eq!(stance_trains_from("Slash Attack 50% Strength 50% Defence 0%"), vec!["Attack", "Strength"]);
+        assert_eq!(stance_trains_from("Block: gives Defence XP"), vec!["Defence"]);
+        assert!(stance_trains_from("Crush").is_empty());
+        assert_eq!(stance_in_line("Attack Stance  Block"), Some("Block".into()));
+        assert_eq!(stance_in_line("Attack Stance"), None);
+    }
+
+    #[test]
+    fn loadout_header() {
+        let lines = vec![l("Equipment", 10, 60), l("Melee", 10, 40), l("12", 10, 20)];
+        assert_eq!(loadout_head(&lines).map(|ln| ln.text.as_str()), Some("Melee"));
+    }
+}

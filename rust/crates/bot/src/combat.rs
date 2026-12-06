@@ -1,0 +1,569 @@
+//! Combat in the rotation, ported from `Bot` in `bot/main.py`: `start_combat`, `choose_stance`, `note_task`,
+//! `drop_misread_too_hard`, `too_hard_now`, `food_budget_spent` and `tend_fight`. The Combat page itself
+//! (vitals, Eat, stance, loadout, the area popup, the Slayer block) is in `melvor_game::combat`.
+//!
+//! A fight costs food: it starts only with `combat.min_food` equipped in the Combat slot (equipped from the
+//! bank when short) and HP eaten up to `eat_up_to` first. While it runs the bot looks again within about a
+//! second, skips every errand, eats as a backup next to the game's auto-eat (`backup_eat_limit`, shared with
+//! Thieving), runs when HP stays within one hit after eating, and leaves a monster that eats the food too fast
+//! (`too_hard`, kept out for `too_hard_hours`).
+//!
+//! Python's guard lets a fight go on while the user plays (the bot keeps clicking in their game). Not
+//! ported: the guard is never bypassed here. While the user plays, `emergency_eat_fight` only eats, unguarded,
+//! when the Combat page is already open, as Thieving's emergency eat does.
+//!
+//! Not ported: arrows for the Ranged loadout (`ensure_ammo`) and quest fights (`quest_fight`).
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+use std::thread::sleep;
+use std::time::Duration;
+
+use anyhow::Result;
+use melvor_game::combat::MELEE;
+use melvor_game::thieving::Vitals;
+use melvor_game::{UserActive, similar};
+use melvor_window::{FrameSource, InputTarget};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tracing::{debug, info, warn};
+
+use crate::thieving::HpPage;
+use crate::{Bot, now};
+
+static ATE_FOOD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"ate (\d+) food").unwrap());
+
+/// A monster that ate the food too fast or left HP within one hit (`too_hard` in the Python state file).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TooHard {
+    #[serde(default)]
+    pub t: f64,
+    #[serde(default)]
+    pub why: String,
+}
+
+/// The food count over one fight (Python: `fight_log`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FightLog {
+    pub monster: String,
+    /// When the count below was taken as the baseline.
+    pub t: f64,
+    /// Food equipped at `t`.
+    pub food: i64,
+    /// Looks in a row at or below the reserve.
+    pub low: u32,
+    /// A higher count read once (more food equipped?); believed when read again.
+    pub up: Option<i64>,
+}
+
+impl FightLog {
+    pub fn new(monster: &str, t: f64, food: i64) -> Self {
+        Self { monster: monster.into(), t, food, low: 0, up: None }
+    }
+}
+
+/// What a Combat turn keeps in memory.
+#[derive(Debug, Default)]
+pub struct CombatRun {
+    /// HP at the last look of a fight this bot watches; None when no fight is watched.
+    pub last_hp: Option<i64>,
+    /// The last max HP read: a misread "242/4007" leaves none.
+    pub last_hp_max: Option<i64>,
+    /// The biggest HP drop between two looks.
+    pub worst_drop: i64,
+    pub fight: Option<FightLog>,
+    pub slayer_read_at: f64,
+    pub vitals: Option<Vitals>,
+    pub last_emergency: f64,
+}
+
+/// Leave a fight before the food runs out: when it eats more than `max_per_min` pieces a minute (the game's
+/// auto-eat and the bot's own) after the first 3 minutes, or when two looks in a row show `reserve` or less.
+/// Rainbow Slime ate the whole stack in nine minutes and left 6 of 320 HP. A count that rises is believed only
+/// when read twice, and a drop of more than max(200, half the stack) within 10 minutes is a misread: one "8000"
+/// became the base and the next good read looked like 8000 pieces eaten ("ate 8000 food in 9 min").
+pub fn food_budget_spent(fl: &mut FightLog, count: i64, t: f64, max_per_min: f64, reserve: i64) -> Option<String> {
+    if count > fl.food {
+        if fl.up == Some(count) {
+            (fl.food, fl.t, fl.up) = (count, t, None);
+        } else {
+            fl.up = Some(count);
+        }
+        return None;
+    }
+    fl.up = None;
+    let used = fl.food - count;
+    if used > 200.max(fl.food / 2) && t - fl.t < 600.0 {
+        (fl.food, fl.t) = (count, t);
+        return None;
+    }
+    let minutes = (t - fl.t) / 60.0;
+    let rate = if minutes >= 3.0 { used as f64 / minutes } else { 0.0 };
+    if rate > max_per_min {
+        return Some(format!("ate {used} food in {minutes:.0} min"));
+    }
+    fl.low = if count <= reserve { fl.low + 1 } else { 0 };
+    if fl.low >= 2 && used > 0 {
+        return Some(format!("only {count} food left after eating {used} in {minutes:.0} min"));
+    }
+    None
+}
+
+/// Why `monster` is skipped for now, or None. A mark lasts `hours`.
+pub fn too_hard_now(marks: &BTreeMap<String, TooHard>, monster: &str, t: f64, hours: f64) -> Option<String> {
+    marks.iter().find(|(name, e)| similar(name, monster) >= 0.85 && t - e.t < hours * 3600.0).map(|(_, e)| {
+        if e.why.is_empty() { "ate the food too fast".to_string() } else { e.why.clone() }
+    })
+}
+
+/// Forget "too hard" marks that came from a misread food count: no fight eats 500 pieces. One misread "8000"
+/// kept Evil Plant, the fallback monster, out for a day.
+pub fn drop_misread_too_hard(marks: &mut BTreeMap<String, TooHard>) {
+    marks.retain(|name, e| {
+        let misread = ATE_FOOD.captures(&e.why).and_then(|c| c[1].parse::<i64>().ok()).is_some_and(|n| n > 500);
+        if misread {
+            info!("combat: {name} was marked too hard by a misread ({}) - forgotten", e.why);
+        }
+        !misread
+    });
+}
+
+/// The melee skill to train: the lowest of Attack, Strength and Defence (ties: in that order).
+pub fn lowest_melee(levels: &BTreeMap<String, u32>) -> Option<&'static str> {
+    let stats: Vec<(&'static str, u32)> = MELEE.iter().map(|s| levels.get(*s).map(|l| (*s, *l))).collect::<Option<_>>()?;
+    stats.iter().min_by_key(|(_, l)| *l).map(|(s, _)| *s)
+}
+
+/// The melee convention until the tooltips have been read: Stab and Accurate train Attack, Slash, Crush and
+/// Powerful Strength, Block Defence.
+pub fn default_stance_table() -> Vec<(String, Vec<String>)> {
+    [("Stab", "Attack"), ("Accurate", "Attack"), ("Slash", "Strength"), ("Crush", "Strength"), ("Powerful", "Strength"), ("Block", "Defence")]
+        .iter()
+        .map(|(s, k)| (s.to_string(), vec![k.to_string()]))
+        .collect()
+}
+
+/// The stance for `lowest`: one that trains only that skill, else one that trains it among others; and the
+/// weapon must have it (its button on the page).
+pub fn stance_pick(table: &[(String, Vec<String>)], lowest: &str, on_page: &[String]) -> Option<String> {
+    let only: Vec<&String> = table.iter().filter(|(_, t)| t.len() == 1 && t[0] == lowest).map(|(s, _)| s).collect();
+    let picks = if only.is_empty() {
+        table.iter().filter(|(_, t)| t.iter().any(|k| k == lowest)).map(|(s, _)| s).collect()
+    } else {
+        only
+    };
+    picks.into_iter().find(|s| on_page.iter().any(|b| similar(b, s) >= 0.9)).cloned()
+}
+
+impl<S: FrameSource + InputTarget> Bot<S> {
+    /// The rotation's step is Combat and the status bar shows a fight.
+    pub(crate) fn fighting(&self) -> bool {
+        self.current().skill == "Combat" && self.status.as_ref().is_some_and(|st| st.skill.as_deref() == Some("Combat"))
+    }
+
+    fn combat_cfg(&self) -> Value {
+        self.cfg.rest.get("combat").cloned().unwrap_or(Value::Object(Default::default()))
+    }
+
+    fn combat_str(&self, key: &str, default: &str) -> String {
+        self.combat_cfg().get(key).and_then(Value::as_str).unwrap_or(default).to_string()
+    }
+
+    fn combat_hard(&self, monster: &str) -> Option<String> {
+        too_hard_now(&self.rs.too_hard, monster, now(), self.sub_num("combat", "too_hard_hours", 24.0))
+    }
+
+    /// The Combat page's HP and food, the food count checked against the game's save (the chest icon in
+    /// front of the count reads as a digit, as on the Thieving header).
+    pub(crate) fn fight_vitals(&mut self) -> Result<Vitals> {
+        let mut v = self.g.combat_vitals()?;
+        if let Some(saved) = self.slot_food("Combat")
+            && v.food_count.is_none_or(|n| n > saved + 50)
+        {
+            if v.food_count.is_some() {
+                info!("combat: page reads {:?} food, the save says {saved} - taking the save", v.food_count);
+            }
+            v.food_count = Some(saved);
+        }
+        Ok(v)
+    }
+
+    /// Remember the Slayer task; a new monster is a line in the journal.
+    fn note_task(&mut self, task: &(String, i64, i64)) {
+        let old = self.rs.slayer.clone();
+        if old.as_ref().is_none_or(|o| o.0 != task.0) {
+            if let Some(o) = &old {
+                self.event("slayer", &format!("Task done: {} ({} kills)", o.0, o.2));
+            }
+            self.event("slayer", &format!("New task: {}, {} of {}", task.0, task.1, task.2));
+        }
+        if old.as_ref() != Some(task) {
+            self.rs.slayer = Some(task.clone());
+            self.save_state();
+        }
+    }
+
+    /// The stance to click, or None to leave the user's. "keep" (the default; "auto" in old configs) leaves it:
+    /// what a stance trains depends on the weapon, and the tooltip that said so no longer shows for a posted
+    /// hover. "balance": the stance that trains the lowest melee skill, its tooltips read once per weapon with
+    /// the real mouse (only while the user is away). Any other word is a stance name.
+    fn choose_stance(&mut self, wanted: &str) -> Result<Option<String>> {
+        let wanted = wanted.trim();
+        let lower = wanted.to_lowercase();
+        if wanted.is_empty() || lower == "keep" || lower == "auto" {
+            return Ok(None);
+        }
+        if lower != "balance" {
+            return Ok(Some(wanted.to_string()));
+        }
+        let Some(lowest) = lowest_melee(&self.levels) else { return Ok(None) };
+        let weapon = self.rs.weapon.kind.clone().unwrap_or_else(|| "unknown".into());
+        let mut known: Vec<(String, Vec<String>)> =
+            self.rs.stance_map.get(&weapon).map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+        if known.is_empty() && self.real_mouse_may() && self.g.real_allowed() {
+            match self.g.stance_trains_real() {
+                Ok(read) => {
+                    known = read.into_iter().filter(|(_, v)| !v.is_empty()).collect();
+                    if !known.is_empty() {
+                        self.rs.stance_map.insert(weapon, known.iter().cloned().collect());
+                        self.save_state();
+                    }
+                }
+                Err(e) if e.is::<UserActive>() => return Err(e),
+                Err(e) => {
+                    warn!("combat: stance tooltips not read with the real mouse: {e:#}");
+                    self.fishing.real_failed_at = now();
+                }
+            }
+        }
+        let table = if known.is_empty() { default_stance_table() } else { known };
+        let on_page: Vec<String> = self.g.stance_buttons()?.iter().map(|ln| ln.text.trim().to_string()).collect();
+        let pick = stance_pick(&table, lowest, &on_page);
+        if let Some(p) = &pick {
+            let stats: Vec<String> = MELEE.iter().map(|s| format!("{s} {}", self.levels.get(*s).copied().unwrap_or(0))).collect();
+            info!("stance: {lowest} is lowest ({}) -> {p}", stats.join(", "));
+        }
+        Ok(pick)
+    }
+
+    /// Fight the Slayer task's monster (or the configured one), with enough food in the Combat slot.
+    pub(crate) fn start_combat(&mut self) -> Result<bool> {
+        let area = self.combat_str("area", "Corrupted Farmlands");
+        let fallback = self.combat_str("monster", "Evil Plant");
+        let need = self.sub_num("combat", "min_food", 20.0) as i64;
+        let (fighting, detail) = match &self.status {
+            Some(st) if st.skill.as_deref() == Some("Combat") => (true, st.detail.clone()),
+            _ => (false, String::new()),
+        };
+        if !self.g.open_combat()? {
+            return Ok(false);
+        }
+        let mut v = self.fight_vitals()?;
+        if v.food_count.unwrap_or(0) < need {
+            // Best food first; a failed bank visit or a stack sitting in another skill's slot moves on to the
+            // next food instead of skipping the fight.
+            for (heals, name) in self.food_choices(need)?.into_iter().take(6) {
+                info!("combat: {} food equipped, need {need} -> equip {name} (+{heals} HP)", v.food_count.unwrap_or(0));
+                self.g.equip_food(&name, "Combat")?;
+                self.note_food_missing();
+                if !self.g.open_combat()? {
+                    return Ok(false);
+                }
+                v = self.fight_vitals()?;
+                if v.food_count.unwrap_or(0) >= need {
+                    break;
+                }
+            }
+        }
+        self.combat.vitals = Some(v);
+        if v.food_count.unwrap_or(0) < need {
+            self.skip_reason = format!("Combat needs {need} food, {} equipped", v.food_count.unwrap_or(0));
+            return Ok(false);
+        }
+        v = self.eat_up(v, HpPage::Combat)?;
+        if v.food_count == Some(0) {
+            self.skip_reason = "no food left (eating did not heal)".into();
+            return Ok(false);
+        }
+        // Markers from a Thieving target or the last monster are not this fight's.
+        self.thief.last_markers = None;
+        if let (Some(hp), Some(hp_max)) = (v.hp, v.hp_max)
+            && hp >= hp_max
+        {
+            self.g.hp_markers(v.hp, hp_max)?; // full HP before the fight: measure the bar for the markers
+            self.sync_bar_extent();
+        }
+        // Slayer mode: the task names the monster and "Jump To Enemy" finds it. Without a readable task the
+        // configured area and monster are the fallback.
+        let mut task = if self.combat_str("mode", "slayer") == "slayer" { self.g.slayer_task()? } else { None };
+        let mut monster = fallback.clone();
+        if let Some(t) = &task {
+            self.note_task(t);
+            monster = t.0.clone();
+            info!("combat: Slayer task {} {}/{}", t.0, t.1, t.2);
+        }
+        if let Some(hard) = self.combat_hard(&monster) {
+            if task.is_some() && similar(&fallback, &monster) < 0.8 && self.combat_hard(&fallback).is_none() {
+                info!("combat: {monster} is too strong ({hard}) - fighting {fallback} instead");
+                (task, monster) = (None, fallback.clone());
+            } else {
+                self.skip_reason = format!("{monster} is too strong for now ({hard})");
+                return Ok(false);
+            }
+        }
+        (self.combat.last_hp, self.combat.worst_drop) = (None, 0);
+        self.combat.fight = Some(FightLog::new(&monster, now(), v.food_count.unwrap_or(0)));
+        if fighting && similar(&detail, &monster) >= 0.8 {
+            info!("Combat: already fighting {monster}");
+        } else {
+            // Melee stances only fit the Melee loadout (Ranged has Accurate / Long-Range): leave others alone.
+            let loadout = self.g.loadout()?.unwrap_or_else(|| "Melee".into());
+            let stance = if similar(&loadout, "Melee") >= 0.9 { self.choose_stance(&self.combat_str("stance", "keep"))? } else { None };
+            if similar(&loadout, "Ranged") >= 0.9 {
+                info!("combat: Ranged loadout - the Rust port does not check the arrows yet");
+            }
+            if let Some(stance) = stance
+                && similar(&self.g.current_stance()?.unwrap_or_default(), &stance) < 0.9
+                && self.g.set_stance(&stance)?
+            {
+                self.event("activity", &format!("Combat stance {stance} (trains the lowest melee skill)"));
+            }
+            let started = if task.is_some() { self.g.jump_to_enemy()? } else { self.g.start_fight(&area, &monster, "Combat Areas")? };
+            if !started {
+                return Ok(false);
+            }
+        }
+        self.target_name = monster;
+        Ok(true)
+    }
+
+    /// Leave the running fight; the status bar no longer counts as fighting afterwards (so `next_activity`
+    /// does not run a second time).
+    pub(crate) fn run_from_fight(&mut self) -> Result<()> {
+        self.g.run_from_combat()?;
+        self.combat.last_hp = None;
+        if let Some(st) = self.status.as_mut()
+            && st.skill.as_deref() == Some("Combat")
+        {
+            st.skill = None;
+        }
+        Ok(())
+    }
+
+    /// Mark the monster as too hard: it is kept out for `too_hard_hours`.
+    fn mark_too_hard(&mut self, monster: &str, why: &str) {
+        self.rs.too_hard.insert(monster.to_string(), TooHard { t: now(), why: why.to_string() });
+        self.save_state();
+    }
+
+    /// During a fight: eat when HP is low; run when the food is gone or one more hit could end it. True =
+    /// left Combat.
+    pub(crate) fn tend_fight(&mut self) -> Result<bool> {
+        let eat_below = self.sub_num("combat", "eat_below", 50.0);
+        if !self.g.open_combat()? {
+            return Ok(false);
+        }
+        let mut v = self.fight_vitals()?;
+        self.combat.vitals = Some(v);
+        let (Some(mut hp), Some(hp_max)) = (v.hp, v.hp_max.filter(|m| *m > 0)) else {
+            debug!("combat: HP not readable this tick");
+            return Ok(false);
+        };
+        self.combat.last_hp_max = Some(hp_max);
+        if let Some(last) = self.combat.last_hp
+            && last > hp
+        {
+            self.combat.worst_drop = self.combat.worst_drop.max(last - hp);
+        }
+        // The game eats by itself below its auto-eat line (white marker on the HP bar). The bot only eats as a
+        // backup: below that line or within reach of the monster's max hit (orange marker). Eating up to 2.2
+        // times the worst drop between two looks ate 72 pieces in nine minutes.
+        let limit = self.backup_eat_limit(&v, eat_below)?;
+        let mut eaten = 0;
+        while (hp as f64) < limit && v.food_count.unwrap_or(0) > 0 && eaten < 2 {
+            info!("combat: HP {hp}/{hp_max} (eat below {limit:.0}) -> eat");
+            if !self.g.combat_eat()? || self.g.dry_run {
+                break;
+            }
+            eaten += 1;
+            self.thief.eats += 1;
+            v = self.fight_vitals()?;
+            self.combat.vitals = Some(v);
+            match v.hp {
+                Some(h) => hp = h,
+                None => break,
+            }
+        }
+        self.combat.last_hp = Some(hp);
+        let (max_per_min, reserve) = (self.sub_num("combat", "max_food_per_min", 2.0), self.sub_num("combat", "food_reserve", 5.0) as i64);
+        let spent = match (self.combat.fight.as_mut(), v.food_count) {
+            (Some(fl), Some(count)) => food_budget_spent(fl, count, now(), max_per_min, reserve),
+            _ => None,
+        };
+        let monster = if self.target_name.is_empty() { "the fight".to_string() } else { self.target_name.clone() };
+        let many = self.cfg.rotation.len() > 1;
+        if let Some(spent) = spent
+            && !self.g.dry_run
+        {
+            warn!("combat: {spent} - running from {monster}");
+            self.mark_too_hard(&monster, &spent);
+            let hours = self.sub_num("combat", "too_hard_hours", 24.0);
+            self.event("warn", &format!("Ran from {monster}: {spent}. Skipped for {hours} h"));
+            self.run_from_fight()?;
+            if many {
+                self.next_activity("the fight eats the food too fast")?;
+            }
+            return Ok(true);
+        }
+        if v.food_count == Some(0) && many {
+            self.next_activity("out of food")?;
+            return Ok(true);
+        }
+        // Run when one more hit could end it. Under 25% is normal now (the game eats at its own line), so the
+        // old "below a quarter" rule would run from every fight.
+        let max_hit = self.thief.last_markers.and_then(|m| m.1).filter(|m| *m > 0);
+        let danger = max_hit.map_or(hp_max as f64 * 0.15, |m| m as f64);
+        if (hp as f64) <= danger && !self.g.dry_run {
+            // One read is not enough to run on: "171/390" came back as "1/390" and the bot left a fight it was
+            // winning. Two more looks; the best of them decides.
+            let mut looks = Vec::new();
+            for _ in 0..2 {
+                sleep(Duration::from_millis(600));
+                if let Some(h) = self.g.combat_vitals()?.hp {
+                    looks.push(h);
+                }
+            }
+            if looks.iter().any(|h| *h as f64 > danger) {
+                info!("combat: HP read {hp}, then {looks:?} - not running");
+                return Ok(false);
+            }
+            // Still this low after eating: the food cannot keep up with this monster.
+            warn!("combat: HP {hp}/{hp_max} after eating - running");
+            self.event("warn", &format!("Ran from {monster}: HP {hp} of {hp_max} after eating"));
+            if !self.target_name.is_empty() {
+                self.mark_too_hard(&monster, &format!("HP {hp} of {hp_max} after eating"));
+            }
+            self.run_from_fight()?;
+            if many {
+                self.next_activity("fight too dangerous")?;
+            }
+            return Ok(true);
+        }
+        if self.combat_str("mode", "slayer") == "slayer" && now() - self.combat.slayer_read_at > 45.0 {
+            self.combat.slayer_read_at = now(); // not every look: reading costs time the fight does not wait for
+            if let Some(task) = self.g.slayer_task()? {
+                self.note_task(&task);
+                let detail = self.status.as_ref().filter(|st| st.skill.as_deref() == Some("Combat")).map(|st| st.detail.clone());
+                let first = task.0.split_whitespace().next().unwrap_or("").to_lowercase();
+                if let Some(detail) = detail.filter(|d| !d.is_empty())
+                    && !detail.to_lowercase().contains(&first)
+                    && similar(&detail, &task.0) < 0.6
+                    && self.combat_hard(&task.0).is_none()
+                {
+                    info!("combat: fighting {detail} but the Slayer task is {} -> jump", task.0);
+                    if self.g.jump_to_enemy()? {
+                        self.target_name = task.0.clone();
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// While the user plays: eat during a fight when HP is low, without leaving their page and past the guard
+    /// (only Eat is clicked). Only when the Combat page is already open.
+    pub(crate) fn emergency_eat_fight(&mut self) {
+        let fighting = self.status.as_ref().is_some_and(|st| st.skill.as_deref() == Some("Combat"));
+        if !fighting || self.current().skill != "Combat" || now() - self.combat.last_emergency < 3.0 {
+            return;
+        }
+        self.combat.last_emergency = now();
+        let eat_below = self.sub_num("combat", "eat_below", 50.0);
+        if !matches!(self.g.combat_here(), Ok(true)) {
+            return;
+        }
+        let Ok(v) = self.g.combat_vitals() else { return };
+        if let (Some(hp), Some(hp_max)) = (v.hp, v.hp_max.filter(|m| *m > 0))
+            && (hp as f64) < hp_max as f64 * eat_below / 100.0
+        {
+            info!("combat: HP {hp}/{hp_max} while you play -> eat");
+            if let Err(e) = self.g.combat_eat_unguarded() {
+                warn!("combat: emergency eat failed: {e:#}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn budget_rate_after_three_minutes() {
+        let mut fl = FightLog::new("Rainbow Slime", 0.0, 100);
+        assert_eq!(food_budget_spent(&mut fl, 95, 120.0, 2.0, 5), None); // 2 min: no rate yet
+        assert_eq!(food_budget_spent(&mut fl, 80, 240.0, 2.0, 5), Some("ate 20 food in 4 min".into()));
+        let mut ok = FightLog::new("Evil Plant", 0.0, 100);
+        assert_eq!(food_budget_spent(&mut ok, 96, 240.0, 2.0, 5), None);
+    }
+
+    #[test]
+    fn budget_misreads() {
+        let mut fl = FightLog::new("Evil Plant", 0.0, 300);
+        assert_eq!(food_budget_spent(&mut fl, 8000, 60.0, 2.0, 5), None); // one high read
+        assert_eq!(fl.food, 300);
+        assert_eq!(food_budget_spent(&mut fl, 299, 90.0, 2.0, 5), None);
+        assert_eq!(fl.up, None);
+        assert_eq!(food_budget_spent(&mut fl, 500, 100.0, 2.0, 5), None);
+        assert_eq!(food_budget_spent(&mut fl, 500, 110.0, 2.0, 5), None); // read twice: new food
+        assert_eq!((fl.food, fl.t), (500, 110.0));
+        assert_eq!(food_budget_spent(&mut fl, 3, 200.0, 2.0, 5), None); // 497 gone in 90 s: a misread
+        assert_eq!((fl.food, fl.t), (3, 200.0));
+    }
+
+    #[test]
+    fn budget_reserve_needs_two_looks() {
+        let mut fl = FightLog::new("Scarecrow", 0.0, 30);
+        assert_eq!(food_budget_spent(&mut fl, 5, 1200.0, 2.0, 5), None);
+        assert_eq!(food_budget_spent(&mut fl, 4, 1260.0, 2.0, 5), Some("only 4 food left after eating 26 in 21 min".into()));
+        let mut fl = FightLog::new("Scarecrow", 0.0, 30);
+        assert_eq!(food_budget_spent(&mut fl, 5, 1200.0, 2.0, 5), None);
+        assert_eq!(food_budget_spent(&mut fl, 6, 1260.0, 2.0, 5), None); // the count rose once: not believed yet
+        assert_eq!(food_budget_spent(&mut fl, 5, 1320.0, 2.0, 5), None); // low again from 0
+    }
+
+    #[test]
+    fn too_hard_marks() {
+        let mut marks = BTreeMap::new();
+        marks.insert("Rainbow Slime".to_string(), TooHard { t: 1000.0, why: "ate 30 food in 9 min".into() });
+        marks.insert("Evil Plant".to_string(), TooHard { t: 1000.0, why: "ate 8000 food in 9 min".into() });
+        assert_eq!(too_hard_now(&marks, "Rainbow Slime", 2000.0, 24.0), Some("ate 30 food in 9 min".into()));
+        assert_eq!(too_hard_now(&marks, "Rainbow Slime", 1000.0 + 25.0 * 3600.0, 24.0), None);
+        assert_eq!(too_hard_now(&marks, "Scarecrow", 2000.0, 24.0), None);
+        drop_misread_too_hard(&mut marks);
+        assert!(marks.contains_key("Rainbow Slime"));
+        assert!(!marks.contains_key("Evil Plant"));
+    }
+
+    #[test]
+    fn stance_for_the_lowest_skill() {
+        let mut levels = BTreeMap::new();
+        assert_eq!(lowest_melee(&levels), None);
+        levels.extend([("Attack".to_string(), 30), ("Strength".to_string(), 25), ("Defence".to_string(), 25)]);
+        assert_eq!(lowest_melee(&levels), Some("Strength")); // a tie goes to the first in order
+        let page: Vec<String> = ["Slash", "Crush", "Block"].iter().map(|s| s.to_string()).collect();
+        let table = default_stance_table();
+        assert_eq!(stance_pick(&table, "Strength", &page), Some("Slash".into()));
+        assert_eq!(stance_pick(&table, "Defence", &page), Some("Block".into()));
+        assert_eq!(stance_pick(&table, "Attack", &page), None); // a 2H Sword has no Stab
+        // From tooltips: Slash trains Attack and Strength, nothing trains only Attack.
+        let read = vec![
+            ("Slash".to_string(), vec!["Attack".to_string(), "Strength".to_string()]),
+            ("Crush".to_string(), vec!["Strength".to_string()]),
+            ("Block".to_string(), vec!["Defence".to_string()]),
+        ];
+        assert_eq!(stance_pick(&read, "Attack", &page), Some("Slash".into()));
+        assert_eq!(stance_pick(&read, "Strength", &page), Some("Crush".into()));
+    }
+}

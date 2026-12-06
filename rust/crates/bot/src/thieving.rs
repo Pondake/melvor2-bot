@@ -1,6 +1,7 @@
 //! Thieving in the rotation, ported from `Bot` in `bot/main.py`: `start_thieving`, `_thieving_fed`,
 //! `eat_up`, `food_choices`, `best_thieving_location`, `stall_turn`, `thief_xp_of`, `backup_eat_limit`,
-//! `note_auto_eat_short`, `tend_thief`, `stop_thieving` and `emergency_eat`.
+//! `note_auto_eat_short`, `tend_thief`, `stop_thieving` and `emergency_eat`. `eat_up`, `food_choices` and
+//! `backup_eat_limit` serve Combat too.
 //!
 //! Thieving costs HP: it starts only with enough food equipped (equipped from the bank when short),
 //! eats up to `eat_up_to` of max HP first, and while it runs the bot eats as a backup next to the
@@ -60,6 +61,13 @@ pub struct AutoEatShort {
     pub who: String,
     pub max_hit: i64,
     pub auto: i64,
+}
+
+/// The page whose HP header `eat_up` reads and whose Eat it presses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HpPage {
+    Thieving,
+    Combat,
 }
 
 /// What a Thieving turn keeps in memory.
@@ -158,27 +166,38 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         Ok(out)
     }
 
-    fn note_food_missing(&mut self) {
+    pub(crate) fn note_food_missing(&mut self) {
         if let Some(name) = self.g.bank_missing().map(String::from) {
             self.rs.food_missing.insert(name, now());
         }
     }
 
     /// Eat before starting: after a fight that ended at 6 of 320 HP the first hit could end the next one.
-    /// Eats up to `eat_up_to` of max HP (the game's auto-eat does the rest).
-    fn eat_up(&mut self, mut v: Vitals, what: &str) -> Result<Vitals> {
+    /// Eats up to `eat_up_to` of max HP (the game's auto-eat does the rest). Thieving and Combat alike.
+    pub(crate) fn eat_up(&mut self, mut v: Vitals, page: HpPage) -> Result<Vitals> {
+        let what = match page {
+            HpPage::Thieving => "thieving",
+            HpPage::Combat => "combat",
+        };
         let up_to = self.num("eat_up_to", 0.6);
         let Some(limit) = v.hp_max.map(|m| m as f64 * up_to) else { return Ok(v) };
         let (mut eaten, mut duds) = (0, 0);
         while v.hp.is_some_and(|hp| (hp as f64) < limit) && v.food_count.unwrap_or(0) > 0 && eaten < 10 {
             let before = v.hp.unwrap_or(0);
-            if !self.g.eat(true)? || self.g.dry_run {
+            let ate = match page {
+                HpPage::Thieving => self.g.eat(true)?,
+                HpPage::Combat => self.g.combat_eat()?,
+            };
+            if !ate || self.g.dry_run {
                 break;
             }
             eaten += 1;
             self.thief.eats += 1;
             sleep(Duration::from_millis(500));
-            v = self.thief_vitals()?;
+            v = match page {
+                HpPage::Thieving => self.thief_vitals()?,
+                HpPage::Combat => self.fight_vitals()?,
+            };
             duds = if v.hp.is_some_and(|hp| hp <= before) { duds + 1 } else { 0 };
             if duds >= 3 {
                 // Eating that does not heal means no food is left, whatever the header count says: on
@@ -191,7 +210,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if eaten > 0 {
             info!("{what}: ate {eaten} before starting, HP {:?}/{:?}", v.hp, v.hp_max);
         }
-        self.thief.vitals = Some(v);
+        match page {
+            HpPage::Thieving => self.thief.vitals = Some(v),
+            HpPage::Combat => self.combat.vitals = Some(v),
+        }
         Ok(v)
     }
 
@@ -307,7 +329,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.skip_reason = format!("Thieving needs {need} food, {} equipped", v.food_count.unwrap_or(0));
             return Ok(false);
         }
-        v = self.eat_up(v, "thieving")?;
+        v = self.eat_up(v, HpPage::Thieving)?;
         if v.food_count == Some(0) {
             self.stop_thieving();
             if retry {
