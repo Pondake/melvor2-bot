@@ -6,8 +6,10 @@
 
 pub mod agility;
 pub mod bank;
+pub mod combat;
 pub mod farming;
 pub mod fishing;
+pub mod gear;
 pub mod grid;
 pub mod hunting;
 pub mod locations;
@@ -155,6 +157,8 @@ pub struct Game<S: FrameSource> {
     pub bar_extent: thieving::BarExtents,
     /// What the Farming page taught the last visit (prices, timers, plots without seeds).
     pub farm: FarmMemory,
+    /// What the Combat page taught (the max HP seen, a new max coming back).
+    pub combat: combat::CombatMemory,
 }
 
 impl<S: FrameSource> Game<S> {
@@ -178,6 +182,7 @@ impl<S: FrameSource> Game<S> {
             bank: BankMemory::default(),
             bar_extent: Default::default(),
             farm: FarmMemory::default(),
+            combat: Default::default(),
         })
     }
 
