@@ -140,7 +140,7 @@ class BotUsesTheSave(unittest.TestCase):
     def bot(self, fake):
         from bot.main import Bot
         b = Bot.__new__(Bot)
-        b.cfg, b.food_changed_at, b.save_cmp, b.save_cmp_logged = {}, {}, {}, time.time()
+        b.cfg, b.food_changed_at, b.save_cmp, b.save_cmp_logged, b.save_cmp_last = {}, {}, {}, time.time(), {}
         b.saves = type("W", (), {"get": lambda self, max_age=None: fake})()
         b.inventory, b.fire_logs = {}, {}
         return b

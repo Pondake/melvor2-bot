@@ -232,6 +232,7 @@ class Bot:
         self.food_changed_at: dict[str, float] = {}  # activity -> when the bot last equipped food for it
         self.save_cmp: dict[str, list[int]] = {}     # what -> [agreed with OCR, differed]
         self.save_cmp_logged = time.time()
+        self.save_cmp_last: dict[str, tuple] = {}     # what -> (OCR value, when) last logged
         self.stock_synced_at = 0.0
         self.load_state()
         self.last_reselect = 0.0
@@ -467,7 +468,11 @@ class Bot:
         same = from_ocr is not None and abs(from_save - from_ocr) <= tolerance
         self.save_cmp.setdefault(what, [0, 0])[0 if same else 1] += 1
         if not same:
-            log.info("save: %s %s from the save, OCR read %s", what, from_save, from_ocr)
+            # The same disagreement every look (the Thieving header read "81158" for 1158) once a minute.
+            last = self.save_cmp_last.get(what)
+            if not last or last[0] != from_ocr or time.time() - last[1] >= 60:
+                self.save_cmp_last[what] = (from_ocr, time.time())
+                log.info("save: %s %s from the save, OCR read %s", what, from_save, from_ocr)
         if time.time() - self.save_cmp_logged >= 600 and self.save_cmp:
             log.info("save vs OCR (10 min): %s", ", ".join(f"{k} {a} same / {d} differed"
                                                           for k, (a, d) in sorted(self.save_cmp.items())))
