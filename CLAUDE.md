@@ -854,6 +854,19 @@ into bars by rule. No game files are modified.
   and the number-based spacing put "Tab 1" in the sidebar, so a cell click opened Combat.
 - Recipe categories are found with `read_union`: a single read missed "Arrows" at UI scale 0.81, so
   Fletching never saw an arrow recipe.
+- The game's save file (`bot/save.py`, read-only): a Brotli stream that is never closed (decode up to the end
+  of the input; a strict decoder fails there) holding .NET BinaryWriter data, save version 33 = 0.11.8; any
+  other version is refused. `SaveWatch` re-reads it at most every 2 s (~30 ms) and gives None when it is
+  missing, unreadable or its header timestamp is over 15 s old (the file's modified time lags ~20 s): then OCR.
+  It is opened with read, write and delete sharing (`read_shared`; Python's open() lacks delete sharing and
+  could block the game's replace). Used for: the food count per activity (`merge_vitals`: an empty slot read
+  as "80" killed the character, a full one read as 0 skipped Thieving), levels (`save_levels`, `skill_level`,
+  `sync_from_save` every minute, taken as exact), bank counts (`known_count`, the stock list), HP only when
+  the screen's is unreadable (it can be 10 s stale; max HP is not saved). Food equipped after the last write
+  is not in it yet: `equip_food` stamps `food_changed_at` and `await_save` waits for the next write.
+  Disagreements are logged ("save: ... OCR read ..."), with a summary every 10 min. Off: `save_file.use`
+  false. Tests: `python -m unittest tests.test_save` (reads a copy of the save). Format notes: branch
+  `feature/rust-port-efa6e2`, `rust/SAVE_FORMAT.md`.
 - Tested live: Mining, Woodcutting (Cut), Astrology (Select + Study), Fishing spot choice,
   Farming harvest, plant and water, Cooking (Create), Firemaking, Fletching, Runecrafting,
   equipping food from the bank, Thieving with the Eat click, Combat, opening Bird Nests, buying

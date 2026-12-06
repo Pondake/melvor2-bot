@@ -18,6 +18,7 @@ import time
 from .game import GRIDS, SKILLS, Game, Status, Vitals, norm, parse_amount, same_item, similar
 from .window import GameWindow, GameWindowError
 from . import desktop, steam
+from .save import SaveWatch
 from .paths import RESOURCES, ROOT, use_root
 
 CONFIG_PATH = ROOT / "config.json"
@@ -226,6 +227,12 @@ class Bot:
         self.fire_logs: dict[str, int] = {}   # burnable logs in the bank, by recipe
         self.fire_next: int | None = None     # Firemaking level of the next log recipe
         self.game_build: str | None = None    # Steam build id of the installed game, last seen
+        # The game's own save file: exact food counts, levels and bank counts where OCR misread them.
+        self.saves = SaveWatch()
+        self.food_changed_at: dict[str, float] = {}  # activity -> when the bot last equipped food for it
+        self.save_cmp: dict[str, list[int]] = {}     # what -> [agreed with OCR, differed]
+        self.save_cmp_logged = time.time()
+        self.stock_synced_at = 0.0
         self.load_state()
         self.last_reselect = 0.0
         self.last_smelt_check = 0.0
@@ -407,8 +414,144 @@ class Bot:
         return any(act.get("enabled", True) and act.get("until") and same_item(self.until_item(act), item)
                    for act in self.rotation)
 
+    # --- the game's save file -----------------------------------------------------------
+    def game_save(self):
+        """The game's own save when it is fresh (at most ~15 s old, known version), else None: then OCR."""
+        if not self.cfg.get("save_file", {}).get("use", True):
+            return None
+        return self.saves.get()
+
+    def equip_food(self, name: str, activity: str) -> bool:
+        """Equip food in the bank. The save shows the new food only from its next write (~10 s)."""
+        try:
+            return self.g.equip_food(name, activity)
+        finally:
+            self.food_changed_at[activity] = time.time()
+
+    def await_save(self, after: float, timeout: float = 14.0) -> bool:
+        """Wait for a save written after `after` (the game writes one about every 10 s)."""
+        if self.game_save() is None:
+            return False
+        end = time.time() + timeout
+        while time.time() < end and not self.ctl.stop.is_set():
+            s = self.saves.get()
+            if s is None:
+                return False
+            if s.written > after:
+                return True
+            self.ctl.stop.wait(1.0)
+        return False
+
+    def save_food(self, activity: str) -> tuple[str | None, int] | None:
+        """(food, pieces left) in an activity's slot from the save; (None, 0) for an empty slot. None when
+        the save is not usable or was written before the bot last equipped food there."""
+        s = self.game_save()
+        if s is None or s.written <= self.food_changed_at.get(activity, 0.0) + 0.5:
+            return None
+        try:
+            return s.food(activity)
+        except Exception as e:  # noqa: BLE001 - a layout surprise means: OCR
+            log.debug("save: food for %s unreadable: %s", activity, e)
+            return None
+
+    def save_hp(self) -> int | None:
+        s = self.game_save()
+        try:
+            return s.hp() if s else None
+        except Exception as e:  # noqa: BLE001
+            log.debug("save: HP unreadable: %s", e)
+            return None
+
+    def compare_save(self, what: str, from_save, from_ocr, tolerance: int = 0) -> None:
+        """Log where the save and OCR disagree, and every 10 min how often they agreed."""
+        same = from_ocr is not None and abs(from_save - from_ocr) <= tolerance
+        self.save_cmp.setdefault(what, [0, 0])[0 if same else 1] += 1
+        if not same:
+            log.info("save: %s %s from the save, OCR read %s", what, from_save, from_ocr)
+        if time.time() - self.save_cmp_logged >= 600 and self.save_cmp:
+            log.info("save vs OCR (10 min): %s", ", ".join(f"{k} {a} same / {d} differed"
+                                                          for k, (a, d) in sorted(self.save_cmp.items())))
+            self.save_cmp, self.save_cmp_logged = {}, time.time()
+
+    def merge_vitals(self, v: Vitals | None, activity: str) -> Vitals | None:
+        """The screen's vitals with the food count from the save: an empty slot once read as "80" (the
+        character died) and a full one as 0 (Thieving was skipped with 1,293 Glowfin in the bank). The
+        save lags a few pieces behind while eating, which does not matter. HP stays the screen's."""
+        if v is not None and v.hp_max:
+            self.hp_max_seen = v.hp_max  # the save has no max HP: the screen's last reading
+        food = self.save_food(activity)
+        if v is None or food is None:
+            return v
+        name, count = food
+        # Eating between two saves (about 10 s) takes a few pieces: that is no disagreement.
+        self.compare_save(f"{activity} food ({name or 'empty'})", count, v.food_count, tolerance=6)
+        return Vitals(v.hp, v.hp_max, v.food_heal, count)
+
+    def thief_vitals(self) -> Vitals:
+        return self.merge_vitals(self.g.read_vitals(), "Thieving")
+
+    def thief_vitals_here(self) -> Vitals | None:
+        return self.merge_vitals(self.g.read_vitals_here(), "Thieving")
+
+    def fight_vitals(self) -> Vitals:
+        return self.merge_vitals(self.g.combat_vitals(), "Combat")
+
+    def save_levels(self) -> dict[str, int] | None:
+        s = self.game_save()
+        try:
+            return {k: v for k, v in s.skill_levels().items() if k in SKILLS} if s else None
+        except Exception as e:  # noqa: BLE001
+            log.debug("save: levels unreadable: %s", e)
+            return None
+
+    def skill_level(self, skill: str) -> int | None:
+        """A skill's level: exact from the save, else the sidebar (OCR)."""
+        levels = self.save_levels()
+        if levels and skill in levels:
+            return levels[skill]
+        return self.g.skill_level(skill)
+
+    def sync_from_save(self) -> None:
+        """Once a minute: levels and the stock list's counts from the save."""
+        now = time.time()
+        if now - self.stock_synced_at < 60:
+            return
+        s = self.game_save()
+        if s is None:
+            return
+        self.stock_synced_at = now
+        levels = self.save_levels()
+        if levels:
+            for skill, level in levels.items():
+                old = self.levels.get(skill)
+                if old is not None and (level < old or level > old + 2):
+                    log.info("save: %s level %d (the screen gave %d)", skill, level, old)
+            self.note_levels(levels, exact=True)
+        try:
+            changed = []
+            for key, slot in self.inventory.items():
+                n = s.bank_count(key)
+                if n is None:
+                    continue
+                if slot.get("count") is not None and abs(slot["count"] - n) > max(5, n // 20):
+                    changed.append(f"{key} {slot['count']} -> {n}")
+                slot["count"], slot["t"] = n, now
+            if changed:
+                log.info("save: stock list corrected: %s", ", ".join(changed[:15]))
+        except Exception as e:  # noqa: BLE001
+            log.debug("save: bank unreadable: %s", e)
+
     def known_count(self, name: str) -> int | None:
-        """Pieces of `name` in the bank as last seen: the stock list, else the Firemaking page."""
+        """Pieces of `name` in the bank: exact from the save, else as last seen (the stock list, else the
+        Firemaking page)."""
+        s = self.game_save()
+        if s is not None:
+            try:
+                n = s.bank_count(name)
+            except Exception:  # noqa: BLE001
+                n = None
+            if n is not None:
+                return n
         known = self.stock(name, 12 * 3600)
         if known:
             return known["count"]
@@ -720,16 +863,21 @@ class Bot:
         self.gold_seen = gold
         self.event("gold", f"{gold:,} GP{change}", gp=gold)
 
-    def note_levels(self, levels: dict[str, int]) -> None:
+    def note_levels(self, levels: dict[str, int], exact: bool = False) -> None:
         """Remember skill levels; a level gained is a line in the journal.
 
         Levels only go up, one or two at a time. A lower read or a big jump is a misread unless
-        the same value comes back a second time."""
+        the same value comes back a second time. `exact` levels (from the save) are always taken."""
         for skill, level in levels.items():
             if skill not in SKILLS:
                 continue
             old = self.levels.get(skill)
-            if old is None:
+            if exact and old is not None and level != old:
+                self.levels[skill] = level
+                self.level_pending.pop(skill, None)
+                if old < level <= old + 2:
+                    self.event("level", f"{skill} level {level}" + (f" (was {old})" if level > old + 1 else ""))
+            elif old is None:
                 self.levels[skill] = level
             elif old < level <= old + 2 or (level > old and self.level_pending.get(skill) == level):
                 self.levels[skill] = level
@@ -770,7 +918,7 @@ class Bot:
             return False
         cond = act.get("only_while_below")  # ["Fletching", 5]: a helper step for another skill's goal
         if cond:
-            level = self.g.skill_level(cond[0])
+            level = self.skill_level(cond[0])
             if level is not None and level >= int(cond[1]):
                 self.skip_reason = f"{cond[0]} is level {level}, no longer needed"
                 self.last_reselect = time.time()
@@ -820,10 +968,12 @@ class Bot:
                 self.target_name = name or ""
                 if not ok:
                     self.skip_reason = f"no Agility course with {agcfg.get('min_success', 80)}% success or more"
-                elif (getattr(self.g, "agility_success", 100) or 100) < 100:
-                    # A failed run hurts (Climb 3: 1-42 HP): the game's auto-eat needs food in the Agility slot.
+                elif ((getattr(self.g, "agility_success", 100) or 100) < 100
+                      and ((self.save_food("Agility") or (None, 0))[1] < agcfg.get("min_food", 20))):
+                    # A failed run hurts (Climb 3: 1-42 HP): the game's auto-eat needs food in the Agility slot
+                    # (the save says when it already has enough).
                     for heals, food in self.food_choices(agcfg.get("min_food", 20))[:3]:
-                        if self.g.equip_food(food, "Agility") or self.g.food_already_equipped:
+                        if self.equip_food(food, "Agility") or self.g.food_already_equipped:
                             break
                     self.g.open_skill("Agility")
         elif skill in RECIPE_SKILLS:
@@ -1093,7 +1243,7 @@ class Bot:
         if recipes:
             self.food = {k: v for k, v in self.food.items() if re.fullmatch(r"[A-Z][a-z']+(?: [A-Za-z']+)*", k) and len(k.split()[0]) > 2}
             self.food_read_at = time.time()
-            self.cooking_level = self.g.skill_level("Cooking") or self.cooking_level
+            self.cooking_level = self.skill_level("Cooking") or self.cooking_level
             ahead = [n for n in self.g.cooking_locked if self.cooking_level is None or n > self.cooking_level]
             self.cooking_next = min(ahead) if ahead else None
             self.save_state()
@@ -1232,7 +1382,7 @@ class Bot:
         """Make something on a recipe page, mostly to train the skill up to a goal level."""
         skill, goal = act["skill"], self.goal_level(act)
         if goal:
-            level = self.g.skill_level(skill)
+            level = self.skill_level(skill)
             if level is not None and level >= goal:
                 self.skip_reason = f"{skill} is level {level}, goal {goal} reached"
                 return False
@@ -1370,7 +1520,7 @@ class Bot:
         fighting = bool(st and st.skill == "Combat")
         if not self.g.open_combat():
             return False
-        v = self.vitals = self.g.combat_vitals()
+        v = self.vitals = self.fight_vitals()
         if v.food_heal:
             self.equipped_heals.add(v.food_heal)
         if (v.food_count or 0) < need:
@@ -1378,11 +1528,12 @@ class Bot:
             # another skill's slot moves on to the next food instead of skipping the fight.
             for heals, name in self.food_choices(need)[:6]:
                 log.info("combat: %d food equipped, need %d -> equip %s (+%d HP)", v.food_count or 0, need, name, heals)
-                self.g.equip_food(name, "Combat")
+                self.equip_food(name, "Combat")
                 self.note_food_missing()
+                self.await_save(self.food_changed_at["Combat"])
                 if not self.g.open_combat():
                     return False
-                v = self.vitals = self.g.combat_vitals()
+                v = self.vitals = self.fight_vitals()
                 if v.food_heal:
                     self.equipped_heals.add(v.food_heal)
                 if (v.food_count or 0) >= need:
@@ -1390,7 +1541,7 @@ class Bot:
         if (v.food_count or 0) < need:
             self.skip_reason = f"Combat needs {need} food, {v.food_count or 0} equipped"
             return False
-        v = self.eat_up(v, self.g.combat_eat, self.g.combat_vitals, "combat")
+        v = self.eat_up(v, self.g.combat_eat, self.fight_vitals, "combat")
         if v.food_count == 0:
             self.skip_reason = "no food left (eating did not heal)"
             return False
@@ -1515,7 +1666,7 @@ class Bot:
         ccfg = self.cfg.get("combat", {})
         if not self.g.open_combat():
             return False
-        v = self.vitals = self.g.combat_vitals()
+        v = self.vitals = self.fight_vitals()
         if v.food_heal:
             self.equipped_heals.add(v.food_heal)
         if v.hp is None or not v.hp_max:
@@ -1535,7 +1686,7 @@ class Bot:
                 break
             eaten += 1
             self.eats += 1
-            v = self.vitals = self.g.combat_vitals()
+            v = self.vitals = self.fight_vitals()
             if v.food_heal:
                 self.equipped_heals.add(v.food_heal)
         self.last_hp = v.hp
@@ -1569,7 +1720,7 @@ class Bot:
             looks = [v.hp]
             for _ in range(2):
                 time.sleep(0.6)
-                again = self.g.combat_vitals()
+                again = self.fight_vitals()
                 if again.hp is not None:
                     looks.append(again.hp)
             if max(looks) > danger:
@@ -1654,14 +1805,14 @@ class Bot:
         need = tcfg.get("min_food", 20)
         if not self.g.open_skill("Thieving"):
             return False
-        v = self.vitals = self.g.read_vitals()
+        v = self.vitals = self.thief_vitals()
         if v.food_heal:
             self.equipped_heals.add(v.food_heal)
         for _ in range(2):  # a low count is read again before a trip to the bank
             if (v.food_count or 0) >= need:
                 break
             time.sleep(0.6)
-            again = self.g.read_vitals()
+            again = self.thief_vitals()
             if (again.food_count or 0) > (v.food_count or 0):
                 v = self.vitals = again
         return self._thieving_fed(v, need, tcfg)
@@ -1673,23 +1824,25 @@ class Bot:
             # bank had none ("Trout not found"). Try the next food then.
             for heals, name in self.food_choices(need)[:6]:
                 log.info("thieving: %d food equipped, need %d -> equip %s (+%d HP)", v.food_count or 0, need, name, heals)
-                self.g.equip_food(name, "Thieving")
+                self.equip_food(name, "Thieving")
                 self.note_food_missing()
+                self.await_save(self.food_changed_at["Thieving"])
                 if not self.g.open_skill("Thieving"):
                     return False
-                v = self.vitals = self.g.read_vitals()
+                v = self.vitals = self.thief_vitals()
                 if v.food_heal:
                     self.equipped_heals.add(v.food_heal)
                 if (v.food_count or 0) >= need or getattr(self.g, "food_already_equipped", False):
                     break
-        if (v.food_count or 0) < need and getattr(self.g, "food_already_equipped", False):
+        if ((v.food_count or 0) < need and getattr(self.g, "food_already_equipped", False)
+                and self.save_food("Thieving") is None):  # the save's count is exact: no override
             log.info("thieving: the header reads %s food but the bank says it is equipped - going on",
                      v.food_count)
             v = Vitals(v.hp, v.hp_max, v.food_heal, need)
         if (v.food_count or 0) < need:
             self.skip_reason = f"Thieving needs {need} food, {v.food_count or 0} equipped"
             return False
-        v = self.eat_up(v, self.g.eat, self.g.read_vitals, "thieving")
+        v = self.eat_up(v, self.g.eat, self.thief_vitals, "thieving")
         if v.food_count == 0:
             self.stop_thieving()
             if retry:
@@ -1927,17 +2080,25 @@ class Bot:
         tcfg = self.cfg.get("thieving", {})
         if not self.g.open_skill("Thieving"):
             return False
-        v = self.vitals = self.g.read_vitals()
+        v = self.vitals = self.thief_vitals()
         for _ in range(2):  # one unreadable look is common; read again before giving up
             if v.hp is not None and v.hp_max:
                 break
             time.sleep(0.5)
-            v = self.vitals = self.g.read_vitals()
+            v = self.vitals = self.thief_vitals()
         if v.food_heal:
             self.equipped_heals.add(v.food_heal)
         if v.hp is None or not v.hp_max:
             self.hp_unread += 1
             low_before = self.last_hp_frac is not None and self.last_hp_frac < tcfg.get("eat_below", 60) / 100
+            # The save knows HP (up to ~10 s old). A low value there means eat now; a high one is no
+            # all-clear (it can be stale), so the blind-eat rule below still applies.
+            hp, hp_max = self.save_hp(), v.hp_max or getattr(self, "hp_max_seen", None)
+            if hp is not None and hp_max:
+                log.info("thieving: HP unreadable on screen, the save says %d/%d", hp, hp_max)
+                if hp < hp_max * tcfg.get("eat_below", 60) / 100:
+                    self.g.eat()
+                    return False
             if self.hp_unread >= 3 or low_before:
                 # HP 22/180 once stayed unread for minutes while Thieving went on: eat blind rather
                 # than let the character die. Food is cheap.
@@ -1956,7 +2117,7 @@ class Bot:
                 break
             eaten += 1
             self.eats += 1
-            v = self.vitals = self.g.read_vitals()
+            v = self.vitals = self.thief_vitals()
             if v.food_heal:
                 self.equipped_heals.add(v.food_heal)
             if v.hp is not None:
@@ -2001,7 +2162,7 @@ class Bot:
             return
         self.last_emergency = time.time()
         try:
-            v = self.g.read_vitals_here()
+            v = self.thief_vitals_here()
         except Exception:
             return
         if v and v.hp is not None and v.hp_max and v.hp < v.hp_max * self.cfg.get("thieving", {}).get("eat_below", 60) / 100:
@@ -2792,7 +2953,7 @@ class Bot:
             self.shop.append({"category": "Ranching", "name": "Ranching land", "skill": None, "level": None,
                               "costs": [(self.gold or 0, self.land_price)], "plot": "Ranching land"})
         for skill in {e["skill"] for e in self.shop if e.get("skill")}:
-            level = self.g.skill_level(skill)
+            level = self.skill_level(skill)
             if level is not None:
                 self.levels[skill] = level
         # Every card shows the same gold, but single reads lose a digit ("3.44K" -> "44K"). Take the
@@ -3218,6 +3379,7 @@ class Bot:
                 log.info("game window was left 'always on top' - cleared")
         except Exception as e:  # noqa: BLE001 - a window flag is never worth a tick
             log.debug("clear_topmost: %s", e)
+        self.sync_from_save()
         popup = self.g.dismiss_popup()
         if popup and popup.startswith("YOU DIED"):
             log.warning("the character died - pressed Respawn")
@@ -3436,7 +3598,8 @@ class Bot:
                     # The badge looked lit every minute once without work: ignore it until the next timer.
                     self.badge_muted_until = min(now + 10 * 60, getattr(self, "farm_ready_at", now + 600))
                     log.info("farming: nothing to do - the sidebar badge is ignored until the next plot is ready")
-            self.note_levels(self.g.skill_levels())
+            levels = self.save_levels()
+            self.note_levels(levels or self.g.skill_levels(), exact=bool(levels))
             ocfg = self.cfg.get("open_items", {})
             if (ocfg.get("names") and self.current["skill"] != "Thieving" and not self.bank_full()
                     and now - self.last_open_items >= ocfg.get("every_minutes", 60) * 60):
