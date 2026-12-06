@@ -259,6 +259,18 @@ pub fn tab_row(lines: &[Line], min_gap: i32, left: i32) -> Vec<Line> {
 }
 
 /// Titles of the selected item's panel (the item name and its price on one line, near the top).
+/// The sale price per piece in the panel's title row ("o Trout 66", "!lected Item Bird Nest a 28": icons,
+/// name, the coin read as a letter or a quote, the price). It shows also for an empty stack, where the
+/// Sell block says "Sell 0 for 0 GP".
+pub fn title_price(panel: &[Line], name: &str, px: &dyn Fn(f64) -> i32) -> Option<f64> {
+    let re = Regex::new(&format!(r"(?i){}\s+(?:\S{{1,2}}\s+)?\W?([\d,]+)\s*$", regex::escape(name))).ok()?;
+    panel
+        .iter()
+        .filter(|ln| ln.cy() < px(200.0))
+        .find_map(|ln| re.captures(&ln.text))
+        .and_then(|m| m[1].replace(',', "").parse::<f64>().ok())
+}
+
 pub fn panel_titles(panel: &[Line], px: &dyn Fn(f64) -> i32) -> Vec<String> {
     panel.iter().filter(|ln| ln.cy() < px(200.0) && ln.h >= px(15.0)).map(|ln| item_title(&ln.text)).collect()
 }
@@ -1191,6 +1203,12 @@ mod tests {
         assert_eq!((info.kind.as_str(), info.text.as_str()), ("container", "Contains low level Seeds for Farming."));
         let trout = [l("!lected Item Trout '66", 2100, 110, 300, 24), l("Food Heals for. +152", 2160, 150, 300, 18)];
         assert_eq!(item_description(&trout, "Trout", 1000.0).text, "Food Heals for. +152");
+        // The price per piece sits in the title row, also for an empty stack.
+        let id = |v: f64| v as i32;
+        assert_eq!(title_price(&nest, "Bird Nest", &id), Some(28.0));
+        assert_eq!(title_price(&trout, "Trout", &id), Some(66.0));
+        assert_eq!(title_price(&[l("o Oak Log 6", 2160, 110, 120, 24)], "Oak Log", &id), Some(6.0));
+        assert_eq!(title_price(&[l("Contains 3 Seeds", 2160, 150, 120, 18)], "Bird Nest", &id), None);
     }
 
     #[test]

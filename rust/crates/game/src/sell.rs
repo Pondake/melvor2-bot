@@ -14,6 +14,7 @@ use melvor_window::{FrameSource, InputTarget, Key};
 use regex::Regex;
 use tracing::{info, warn};
 
+use crate::bank::title_price;
 use crate::shop::is_action_button;
 use crate::Game;
 
@@ -58,15 +59,21 @@ impl<S: FrameSource + InputTarget> Game<S> {
     }
 
     fn appraise_selected(&mut self, name: &str) -> Result<Option<(i64, f64)>> {
-        if self.bank_select(name)?.is_none() {
-            return Ok(None);
-        }
+        let Some(panel) = self.bank_select(name)? else { return Ok(None) };
+        let px = self.px_fn()?;
+        // The title row shows the price per piece, also for an empty stack ("Sell 0 for 0 GP" after All:
+        // Trout and Bird Nest were never priced). The Sell block gives the stack.
+        let header = title_price(&panel, name, &px);
         let (rows, _) = self.sell_rows()?;
-        if self.press_all(&rows, name)?.is_none() {
-            return Ok(None);
-        }
-        let (_, offer) = self.sell_rows()?;
-        Ok(offer.filter(|o| o.0 > 0).map(|(n, gp)| (n, gp as f64 / n as f64)))
+        let offer = match self.press_all(&rows, name)? {
+            Some(_) => self.sell_rows()?.1.filter(|o| o.0 > 0),
+            None => None,
+        };
+        Ok(match (offer, header) {
+            (Some((n, gp)), _) => Some((n, gp as f64 / n as f64)),
+            (None, Some(each)) => Some((0, each)),
+            (None, None) => None,
+        })
     }
 
     /// Bank: sell part of the stack of `name`.

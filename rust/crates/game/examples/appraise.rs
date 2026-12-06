@@ -1,5 +1,5 @@
 //! Live: the sale price of items as the price lookup reads it (`appraise_item`: presses "All" in the Sell
-//! block, sells nothing). Only the Bank page and its search change; stop the other bot first.
+//! block, sells nothing). An item without a price keeps its frame as appraise_<name>.png. Only the Bank page and its search change; stop the other bot first.
 //!
 //!   cargo run --release -p melvor-game --example appraise -- "Oak Log" "Trout"
 
@@ -13,7 +13,19 @@ fn main() -> Result<()> {
     println!("ui scale: {:.3}", g.ui()?);
     for name in std::env::args().skip(1) {
         let t = std::time::Instant::now();
-        println!("{name:?}: {:?} ({:.1} s)", g.appraise_item(&name)?, t.elapsed().as_secs_f64());
+        let worth = g.appraise_item(&name)?;
+        println!("{name:?}: {worth:?} ({:.1} s)", t.elapsed().as_secs_f64());
+        if worth.is_none() && g.bank_select(&name)?.is_some() {
+            // Not priced: keep the frame and what the Sell block read gave.
+            let file = format!("appraise_{}.png", name.replace(' ', "_"));
+            g.snap()?.save(&file)?;
+            let (rows, offer) = g.sell_rows()?;
+            println!("  sell block {offer:?} ({file})");
+            for ln in rows {
+                println!("    {:>5} {:>5} {:>4} {:>3}  {}", ln.x, ln.y, ln.w, ln.h, ln.text);
+            }
+            g.clear_bank_search()?;
+        }
     }
     Ok(())
 }
