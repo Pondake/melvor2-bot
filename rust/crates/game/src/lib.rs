@@ -4,6 +4,7 @@
 //! `read` / `read_union`, the status bar (`Game::status`), the GP rate in it and the sidebar levels.
 //! Regions are fractions of the client size; pixel offsets are reference px through `Game::px`.
 
+pub mod bank;
 pub mod grid;
 pub mod nav;
 pub mod recipe;
@@ -20,6 +21,7 @@ use melvor_ocr::{Line, Ocr, Region};
 use melvor_window::{FrameSource, ScaledWindow, py_round};
 use regex::Regex;
 
+pub use bank::{BANK_PANEL_X, BankMemory, GearPanel, ItemInfo};
 pub use nav::UserActive;
 pub use recipe::{Recipe, RecipeMemory};
 pub use smithing::RecipeIo;
@@ -136,6 +138,8 @@ pub struct Game<S: FrameSource> {
     pub last_cards: std::collections::HashMap<String, Vec<(String, String)>>,
     /// What the recipe pages learned (locked levels, burn interval, anvil choice).
     pub recipes: RecipeMemory,
+    /// What the bank pages learned (search box, the last item not found).
+    pub bank: BankMemory,
 }
 
 impl<S: FrameSource> Game<S> {
@@ -156,6 +160,7 @@ impl<S: FrameSource> Game<S> {
             logs_dir: None,
             last_cards: Default::default(),
             recipes: RecipeMemory::default(),
+            bank: BankMemory::default(),
         })
     }
 
