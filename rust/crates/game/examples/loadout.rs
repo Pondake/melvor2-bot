@@ -8,6 +8,7 @@ use melvor_game::Game;
 use melvor_window::{FrameSource, GameWindow, ImageSource, set_dpi_aware};
 
 fn report<S: FrameSource>(g: &mut Game<S>) -> Result<()> {
+    println!("loadout: {:?}", g.loadout()?);
     for ln in g.read_union(0.08, 0.10, 0.40, 0.40)? {
         println!("  {:>5} {:>5} {:>4} {:>3}  {}", ln.x, ln.y, ln.w, ln.h, ln.text);
     }
@@ -28,9 +29,8 @@ fn main() -> Result<()> {
             let mut g = Game::new(GameWindow::default())?;
             println!("ui scale: {:.3}", g.ui()?);
             if !g.open_combat()? {
-                anyhow::bail!("Combat page did not open");
+                println!("Combat page not recognised: frame in loadout.png");
             }
-            println!("loadout: {:?}", g.loadout()?);
             g.snap()?.save("loadout.png")?;
             report(&mut g)
         }

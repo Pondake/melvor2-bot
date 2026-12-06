@@ -123,12 +123,19 @@ pub fn stance_in_line(text: &str) -> Option<String> {
     STANCE_HEAD.captures(text).map(|c| c[1].to_string())
 }
 
-/// The loadout header above Equipment: the topmost plain word line that is not "Equipment".
-pub fn loadout_head(lines: &[Line]) -> Option<&Line> {
-    lines
-        .iter()
-        .filter(|ln| LOADOUT_NAME.is_match(ln.text.trim()) && !ln.text.to_lowercase().contains("equipment"))
-        .min_by_key(|ln| ln.cy())
+/// The loadout header: the plain word line right above "Equipment". Without that line, the topmost plain word
+/// line that is not "Equipment". The header sits a fixed distance under the top edge (the UI scales with the
+/// width): a band from 0.17 to 0.24 of the height missed "Melee" at y 242 of a 1004 px frame.
+pub fn loadout_head<'a>(lines: &'a [Line], px: &dyn Fn(f64) -> i32) -> Option<&'a Line> {
+    let named = |ln: &&Line| LOADOUT_NAME.is_match(ln.text.trim()) && !ln.text.to_lowercase().contains("equipment");
+    if let Some(eq) = lines.iter().find(|ln| similar(ln.text.trim(), "Equipment") >= 0.85) {
+        return lines
+            .iter()
+            .filter(named)
+            .filter(|ln| ln.cy() < eq.cy() && eq.cy() - ln.cy() < px(70.0) && (ln.cx() - eq.cx()).abs() < px(140.0))
+            .max_by_key(|ln| ln.cy());
+    }
+    lines.iter().filter(named).min_by_key(|ln| ln.cy())
 }
 
 fn progress_number(group: &str) -> i64 {
@@ -275,8 +282,9 @@ impl<S: FrameSource> Game<S> {
 
     /// Combat page: name of the selected loadout ("Melee", "Ranged"), the header above Equipment.
     pub fn loadout(&mut self) -> Result<Option<String>> {
-        let lines = self.read_union(0.10, 0.17, 0.24, 0.24)?;
-        Ok(loadout_head(&lines).map(|ln| ln.text.trim().to_string()))
+        let lines = self.read_union(0.10, 0.10, 0.26, 0.40)?;
+        let px = self.px_fn()?;
+        Ok(loadout_head(&lines, &px).map(|ln| ln.text.trim().to_string()))
     }
 
     /// Combat page: the Slayer task as (monster, kills done, kills needed); None when no task block shows.
@@ -382,8 +390,9 @@ impl<S: FrameSource + InputTarget> Game<S> {
 
     /// Combat page: choose a loadout from the header's list (posted clicks work). Verified after.
     pub fn set_loadout(&mut self, name: &str) -> Result<bool> {
-        let lines = self.read_union(0.10, 0.17, 0.24, 0.24)?;
-        let Some(head) = loadout_head(&lines).cloned() else {
+        let lines = self.read_union(0.10, 0.10, 0.26, 0.40)?;
+        let px = self.px_fn()?;
+        let Some(head) = loadout_head(&lines, &px).cloned() else {
             warn!("combat: loadout header not found");
             return Ok(false);
         };
@@ -393,7 +402,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         self.click(&head, "open the loadout list", 0.6, false)?;
         let below = self.px(15.0)?;
         let opts: Vec<Line> = self
-            .read_union(0.10, 0.17, 0.26, 0.45)?
+            .read_union(0.10, 0.10, 0.30, 0.60)?
             .into_iter()
             .filter(|ln| ln.cy() > head.cy() + below && similar(ln.text.trim(), name) >= 0.9)
             .collect();
@@ -603,7 +612,12 @@ mod tests {
 
     #[test]
     fn loadout_header() {
+        let px = |v: f64| v as i32;
         let lines = vec![l("Equipment", 10, 60), l("Melee", 10, 40), l("12", 10, 20)];
-        assert_eq!(loadout_head(&lines).map(|ln| ln.text.as_str()), Some("Melee"));
+        assert_eq!(loadout_head(&lines, &px).map(|ln| ln.text.as_str()), Some("Melee"));
+        // Live at 1815 x 1004: a name higher up on the page is not the header.
+        let lines = vec![l("Combat Style", 10, 30), l("Melee", 10, 242), l("Equipment", 10, 284)];
+        assert_eq!(loadout_head(&lines, &px).map(|ln| ln.text.as_str()), Some("Melee"));
+        assert_eq!(loadout_head(&[l("Melee", 10, 40)], &px).map(|ln| ln.text.as_str()), Some("Melee"));
     }
 }

@@ -162,6 +162,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 wearable.push(t.clone());
             }
         }
+        info!("ranged: bows {tiers:?}, wearable {wearable:?}");
         for tier in wearable.iter().rev() {
             let name = format!("{tier} Bow");
             let rank = bow_rank(&name, &tiers);
@@ -172,6 +173,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let info = self.g.gear_panel(&name)?;
             self.g.clear_bank_search()?;
             if info.as_ref().is_some_and(|i| i.worn) {
+                info!("ranged: {name} is worn");
                 return Ok(());
             }
             if let Some(i) = info.filter(|i| i.stack > 0) {
@@ -210,6 +212,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     wearable.push(tier.clone());
                 }
             }
+            info!("ranged: {piece}: wearable {wearable:?}");
             for tier in wearable.iter().rev() {
                 // best wearable first
                 let name = format!("{tier} {piece}");
@@ -222,10 +225,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     && let Some((stat, level)) = &i.need
                     && *level > self.levels.get(stat).copied().unwrap_or(0)
                 {
+                    info!("ranged: {name} needs a higher level (its panel says so)");
                     continue;
                 }
                 if info.as_ref().is_some_and(|i| i.worn) {
+                    info!("ranged: {name} is worn");
                     break;
+                }
+                if info.is_none() {
+                    info!("ranged: no {name} in the bank");
                 }
                 if let Some(i) = info.filter(|i| i.stack > 0) {
                     if i.can_equip() && self.g.equip_gear(&name, None)? {

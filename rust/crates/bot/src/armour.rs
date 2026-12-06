@@ -473,6 +473,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             info!("gear: {name} needs {stat} {level}");
             return Ok(level);
         }
+        info!("gear: no level requirement read for {name} - guessing {guess}");
         Ok(guess)
     }
 
