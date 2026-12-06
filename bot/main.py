@@ -875,8 +875,13 @@ class Bot:
 
         Levels only go up, one or two at a time. A lower read or a big jump is a misread unless
         the same value comes back a second time. `exact` levels (from the save) are always taken."""
+        exact_levels = None if exact else self.save_levels()
         for skill, level in levels.items():
             if skill not in SKILLS:
+                continue
+            if exact_levels and skill in exact_levels:
+                # The save knows the level: a screen read never overrides it. The sidebar once read the
+                # Runecrafting row (51) as Crafting (39), twice, and the journal said "Crafting level 51".
                 continue
             old = self.levels.get(skill)
             if exact and old is not None and level != old:
