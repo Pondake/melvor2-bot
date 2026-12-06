@@ -1,8 +1,9 @@
 //! The bot loop, ported from `Bot` in `bot/main.py`: the rotation, turn lengths, standing back for the
 //! user, pop-ups and the window's troubles.
 //!
-//! So far only the card skills (Mining, Woodcutting, Astrology) are started; every other step is
-//! skipped with "not ported to Rust yet". The errands (smelting, farm, bank, shop) are not here yet.
+//! So far the card skills (Mining, Woodcutting, Astrology) and the recipe skills (Cooking, Firemaking,
+//! Fletching, Runecrafting, Crafting, Herblore, Smithing) are started; every other step is skipped
+//! with "not ported to Rust yet". The errands (smelting, farm, bank, shop) are not here yet.
 //! Levels and bank counts come from the game's save file (`melvor-save`) when it can be read.
 
 use std::collections::BTreeMap;
@@ -19,6 +20,10 @@ use melvor_window::{FrameSource, InputTarget, WindowError, WindowErrorKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{info, warn};
+
+mod recipes;
+
+pub use recipes::{RECIPE_SKILLS, goal_level, recipe_order};
 
 /// Skills whose page shows in the status bar while it is open.
 pub const PAGE_SKILLS: &[&str] = &["Farming"];
@@ -83,6 +88,15 @@ pub struct RustState {
     pub events: Vec<Event>,
     #[serde(default)]
     pub known_targets: BTreeMap<String, Vec<String>>,
+    /// Food from the Cooking page: name -> (cooked pieces in the bank, HP per piece).
+    #[serde(default)]
+    pub food: BTreeMap<String, (Option<i64>, Option<i64>)>,
+    /// skill -> recipe -> when it was last started (recipes close in xp take turns).
+    #[serde(default)]
+    pub recipes_made: BTreeMap<String, BTreeMap<String, f64>>,
+    /// "skill|recipe" -> when it did not start (left alone for two hours).
+    #[serde(default)]
+    pub failed_recipes: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +162,8 @@ pub struct Bot<S: FrameSource + InputTarget> {
     save_read_at: f64,
     /// When the user last had the game in front with recent input (ms since the epoch), set by a thread.
     pub game_front_at: Arc<AtomicU64>,
+    /// Last look at the log count while burning.
+    fire_look: f64,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -178,6 +194,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             save: None,
             save_read_at: 0.0,
             game_front_at: Arc::new(AtomicU64::new(0)),
+            fire_look: 0.0,
         }
     }
 
@@ -453,6 +470,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             } else {
                 false
             }
+        } else if skill == "Cooking" {
+            self.start_cooking(&step)?
+        } else if skill == "Firemaking" {
+            self.start_firemaking()?
+        } else if RECIPE_SKILLS.contains(&skill) {
+            self.start_recipe_skill(&step)?
         } else {
             self.skip_reason = "not ported to Rust yet".into();
             false
@@ -569,6 +592,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return self.try_start();
         }
         // No errands yet (smelting, farm, bank, shop): see the port backlog.
+        if skill == "Firemaking" && self.tend_fire()? {
+            return Ok(());
+        }
         let mine = st.level;
         let leveled = matches!((mine, self.level), (Some(m), Some(l)) if m > l);
         if let Some(m) = mine

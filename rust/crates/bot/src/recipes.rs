@@ -1,0 +1,280 @@
+//! Recipe skills in the rotation, ported from `Bot` in `bot/main.py`: `start_cooking`,
+//! `start_firemaking`, `tend_fire` and `start_recipe_skill` (Fletching, Runecrafting, Crafting,
+//! Herblore, Smithing).
+//!
+//! Not ported yet: the recipe index (a named target reads every category, not only its own), vial
+//! supplies for Herblore, waiting fish for Cooking, the bank guard, and the Sacrificial Anvil (always off).
+
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use anyhow::Result;
+use melvor_game::{Recipe, similar};
+use melvor_store::Step;
+use melvor_window::{FrameSource, InputTarget};
+use regex::Regex;
+use serde_json::Value;
+use tracing::info;
+
+use crate::{Bot, now};
+
+/// Skills made on a recipe page like Cooking's (Cooking and Firemaking have their own rules).
+pub const RECIPE_SKILLS: &[&str] = &["Fletching", "Runecrafting", "Crafting", "Herblore", "Smithing"];
+
+static LEVEL_GOAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)level\s*(\d+)").unwrap());
+static LEVEL_TARGET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^level\s*\d").unwrap());
+static CHOOSING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(best|least|random|level\s*\d)").unwrap());
+
+/// Level at which an activity is done: `until_level`, or a target like "level 5".
+pub fn goal_level(step: &Step) -> Option<u32> {
+    if let Some(n) = step.rest.get("until_level").and_then(Value::as_u64) {
+        return Some(n as u32);
+    }
+    LEVEL_GOAL.captures(step.target.as_deref().unwrap_or("")).and_then(|m| m[1].parse().ok())
+}
+
+/// Most xp per make, counted down for recipes with input for fewer than `enough` makes.
+fn score(r: &Recipe, enough: i64) -> f64 {
+    let makes = r.raw / r.need.max(1);
+    r.xp.unwrap_or(1) as f64 * (makes as f64 / enough.max(1) as f64).min(1.0)
+}
+
+/// Order to try recipes in: categories as listed (basic first); within one, the most xp per make, and
+/// recipes within 15% of the best take turns (made longest ago first). A named recipe goes first.
+pub fn recipe_order(recipes: &[Recipe], made: &std::collections::BTreeMap<String, f64>, enough: i64, wanted: &str) -> Vec<Recipe> {
+    let ready: Vec<&Recipe> = recipes.iter().filter(|r| r.raw >= r.need).collect();
+    let mut categories: Vec<&str> = Vec::new();
+    for r in recipes {
+        if !categories.contains(&r.category.as_str()) {
+            categories.push(&r.category);
+        }
+    }
+    let mut order: Vec<Recipe> = Vec::new();
+    for category in categories {
+        let mut ranked: Vec<&Recipe> = ready.iter().copied().filter(|r| r.category == category).collect();
+        ranked.sort_by(|a, b| score(b, enough).total_cmp(&score(a, enough))); // stable, like Python's sort
+        let Some(first) = ranked.first() else { continue };
+        let top = score(first, enough);
+        let mut close: Vec<&Recipe> = ranked.iter().copied().filter(|r| score(r, enough) >= 0.85 * top).collect();
+        close.sort_by(|a, b| made.get(&a.name).unwrap_or(&0.0).total_cmp(made.get(&b.name).unwrap_or(&0.0)));
+        let rest: Vec<&Recipe> = ranked.iter().copied().filter(|r| !close.iter().any(|c| std::ptr::eq(*c, *r))).collect();
+        order.extend(close.into_iter().chain(rest).cloned());
+    }
+    order.sort_by_key(|r| similar(&r.name, wanted) < 0.8); // stable: a named recipe goes first
+    order
+}
+
+impl<S: FrameSource + InputTarget> Bot<S> {
+    /// A number in a config section (`cooking.min_raw`).
+    fn sub_num(&self, section: &str, key: &str, default: f64) -> f64 {
+        self.cfg.rest.get(section).and_then(|s| s.get(key)).and_then(Value::as_f64).unwrap_or(default)
+    }
+
+    fn doing(&self, skill: &str, name: &str) -> bool {
+        self.status.as_ref().is_some_and(|st| st.skill.as_deref() == Some(skill) && similar(&st.detail, name) >= 0.8)
+    }
+
+    /// Cook the best-healing food there are ingredients for (or the recipe the step names).
+    pub(crate) fn start_cooking(&mut self, step: &Step) -> Result<bool> {
+        let categories: Vec<String> = self
+            .cfg
+            .rest
+            .get("cooking")
+            .and_then(|c| c.get("categories"))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .unwrap_or_else(|| vec!["Basic Food".into()]);
+        let min_raw = self.sub_num("cooking", "min_raw", 10.0) as i64;
+        let recipes = self.g.survey_cooking(&categories)?;
+        for r in &recipes {
+            self.rs.food.insert(r.name.clone(), (r.stock, r.heals));
+        }
+        if !recipes.is_empty() {
+            self.save_state();
+        }
+        let ready: Vec<&Recipe> = recipes.iter().filter(|r| r.raw >= min_raw).collect();
+        if ready.is_empty() {
+            self.skip_reason = "nothing to cook".into();
+            return Ok(false);
+        }
+        let want = step.target.as_deref().unwrap_or("").trim();
+        let best = if !want.is_empty() && !["auto", "best"].contains(&want.to_lowercase().as_str()) {
+            // A recipe by name ("Lobster"): that one, while there is fish for it.
+            match ready.iter().find(|r| similar(&r.name, want) >= 0.85) {
+                Some(r) => *r,
+                None => {
+                    self.skip_reason = format!("no raw fish for {want}");
+                    return Ok(false);
+                }
+            }
+        } else {
+            // Python's max: the first of equal ones.
+            let mut best = ready[0];
+            for r in &ready[1..] {
+                if r.heals > best.heals {
+                    best = r;
+                }
+            }
+            best
+        };
+        if self.doing("Cooking", &best.name) {
+            info!("Cooking: {} already running", best.name);
+        } else if !self.g.cook(best)? {
+            return Ok(false);
+        }
+        self.target_name = best.name.clone();
+        Ok(true)
+    }
+
+    /// Burn the highest log recipe there are logs for (the list is in unlock order), and leave the
+    /// reserve of every kind: shop upgrades and Fletching need them.
+    pub(crate) fn start_firemaking(&mut self) -> Result<bool> {
+        let logs = self.g.survey_firemaking()?;
+        let keep = self.sub_num("firemaking", "keep", 200.0) as i64;
+        let min_logs = self.sub_num("firemaking", "min_logs", 10.0) as i64;
+        let Some(best) = logs.iter().rfind(|r| r.raw - keep >= min_logs).cloned() else {
+            self.skip_reason = format!("no logs to burn above the reserve of {keep}");
+            return Ok(false);
+        };
+        if self.doing("Firemaking", &best.name) {
+            info!("Firemaking: {} already burning", best.name);
+        } else if !self.g.burn(&best)? {
+            return Ok(false);
+        }
+        self.target_name = best.name.clone();
+        if keep > 0 && self.cfg.rotation.len() > 1 {
+            // The game burns until the logs are gone; leave in time to keep the reserve.
+            let budget = (best.raw - keep) as f64 * self.g.recipes.burn_interval;
+            self.duration = if self.duration > 0.0 { self.duration.min(budget) } else { budget };
+            info!("Firemaking: {} {} to burn, keep {keep} -> at most {:.0} min", best.raw - keep, best.name, self.duration / 60.0);
+        }
+        Ok(true)
+    }
+
+    /// While burning: look at the log count every couple of minutes and stop at the reserve. The time
+    /// estimate alone burned 734 Normal Logs down to 37. True = left Firemaking.
+    pub(crate) fn tend_fire(&mut self) -> Result<bool> {
+        let burning_now = self.status.as_ref().is_some_and(|st| st.skill.as_deref() == Some("Firemaking"));
+        if !burning_now || now() - self.fire_look < 120.0 {
+            return Ok(false);
+        }
+        self.fire_look = now();
+        let keep = self.sub_num("firemaking", "keep", 200.0) as i64;
+        let logs = self.g.survey_firemaking()?;
+        let name = if self.target_name.is_empty() {
+            self.status.as_ref().map(|s| s.detail.clone()).unwrap_or_default()
+        } else {
+            self.target_name.clone()
+        };
+        if let Some(burning) = logs.iter().find(|r| similar(&r.name, &name) >= 0.8)
+            && burning.raw <= keep
+        {
+            info!("Firemaking: {} {} left, the reserve is {keep} -> stop", burning.raw, burning.name);
+            self.g.stop_burning()?;
+            if self.cfg.rotation.len() > 1 {
+                self.next_activity(&format!("{} down to the reserve", burning.name))?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Make something on a recipe page, mostly to train the skill up to a goal level.
+    pub(crate) fn start_recipe_skill(&mut self, step: &Step) -> Result<bool> {
+        let skill = step.skill.as_str();
+        if let Some(goal) = goal_level(step)
+            && let Some(&level) = self.levels.get(skill)
+            && level >= goal
+        {
+            self.skip_reason = format!("{skill} is level {level}, goal {goal} reached");
+            return Ok(false);
+        }
+        if let Some(st) = &self.status
+            && st.skill.as_deref() == Some(skill)
+        {
+            info!("{skill}: already making {}", if st.detail.is_empty() { "something" } else { &st.detail });
+            self.target_name = st.detail.clone();
+            return Ok(true);
+        }
+        let categories: Option<Vec<String>> = step
+            .rest
+            .get("categories")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect());
+        let recipes = self.g.survey_recipes(skill, categories.as_deref())?;
+        let wanted = step.target.clone().unwrap_or_default();
+        let enough = self.sub_num("recipes", "min_makes", 100.0) as i64;
+        let made = self.rs.recipes_made.get(skill).cloned().unwrap_or_default();
+        let mut order = recipe_order(&recipes, &made, enough, &wanted);
+        // A supply or until step, or a Smithing step that names its recipe: that recipe or nothing.
+        let named = !wanted.is_empty() && !CHOOSING.is_match(&wanted) && !LEVEL_TARGET.is_match(&wanted);
+        let only = step.rest.get("only").and_then(Value::as_bool).unwrap_or(false) || step.rest.contains_key("until");
+        if (only || (skill == "Smithing" && named)) && !wanted.is_empty() {
+            order.retain(|r| similar(&r.name, &wanted) >= 0.8);
+        }
+        // A recipe that did not start lacks an ingredient the bot cannot see (only the first is read):
+        // leave it alone for two hours. A named recipe gets one try per turn anyway.
+        if !named {
+            let t = now();
+            order.retain(|r| t - self.rs.failed_recipes.get(&format!("{skill}|{}", r.name)).copied().unwrap_or(0.0) > 7200.0);
+        }
+        // The Sacrificial Anvil destroys what is made; not ported yet, so it stays off.
+        self.g.recipes.anvil_want = false;
+        for r in order {
+            if !self.g.create_recipe(skill, &r)? || self.g.dry_run {
+                continue;
+            }
+            std::thread::sleep(Duration::from_secs_f64(2.5));
+            let key = format!("{skill}|{}", r.name);
+            if self.g.status()?.skill.as_deref() == Some(skill) {
+                self.target_name = r.name.clone();
+                self.rs.failed_recipes.remove(&key);
+                self.rs.recipes_made.entry(skill.to_string()).or_default().insert(r.name.clone(), now());
+                self.save_state();
+                return Ok(true);
+            }
+            self.rs.failed_recipes.insert(key, now());
+            self.save_state();
+            info!("{skill}: {} did not start (another ingredient missing?) - not again for 2 h", r.name);
+        }
+        self.skip_reason = format!("nothing to make for {skill}");
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use melvor_ocr::Line;
+    use std::collections::BTreeMap;
+
+    fn r(name: &str, category: &str, raw: i64, need: i64, xp: i64) -> Recipe {
+        let mut r = Recipe::new(name, category, Line { text: name.into(), x: 0, y: 0, w: 1, h: 1 }, raw);
+        r.need = need;
+        r.xp = Some(xp);
+        r
+    }
+
+    #[test]
+    fn willow_bow_beats_a_few_oak_bows() {
+        // Oak Bow: 8 logs, 4 makes, +16 -> 0.64; Willow Bow: 420 logs, +33 -> 33.
+        let list = [r("Oak Bow", "Bows", 8, 2, 16), r("Willow Bow", "Bows", 420, 2, 33)];
+        let order = recipe_order(&list, &BTreeMap::new(), 100, "best");
+        assert_eq!(order[0].name, "Willow Bow");
+    }
+
+    #[test]
+    fn close_recipes_take_turns() {
+        let list = [r("Mind Rune", "Runes", 500, 1, 10), r("Water Rune", "Runes", 500, 1, 9)];
+        let made = BTreeMap::from([("Mind Rune".to_string(), 100.0)]);
+        assert_eq!(recipe_order(&list, &made, 100, "best")[0].name, "Water Rune");
+    }
+
+    #[test]
+    fn named_recipe_first_and_goals() {
+        let list = [r("Arrow Shaft", "Arrows", 500, 1, 5), r("Normal Bow", "Bows", 500, 1, 8)];
+        assert_eq!(recipe_order(&list, &BTreeMap::new(), 100, "Normal Bow")[0].name, "Normal Bow");
+        let step: Step = serde_json::from_str(r#"{"skill": "Fletching", "target": "level 5"}"#).unwrap();
+        assert_eq!(goal_level(&step), Some(5));
+    }
+}

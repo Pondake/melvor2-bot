@@ -213,7 +213,7 @@ fn first_run(cols: &[usize], gap: i32) -> Option<(usize, usize)> {
 }
 
 impl<S: FrameSource> Game<S> {
-    fn frame(&mut self) -> anyhow::Result<RgbImage> {
+    pub(crate) fn frame(&mut self) -> anyhow::Result<RgbImage> {
         match &self.img {
             Some(img) => Ok(img.clone()),
             None => self.snap(),

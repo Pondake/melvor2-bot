@@ -6,6 +6,7 @@
 
 pub mod grid;
 pub mod nav;
+pub mod recipe;
 pub mod small;
 pub mod text;
 
@@ -19,7 +20,8 @@ use melvor_window::{FrameSource, ScaledWindow, py_round};
 use regex::Regex;
 
 pub use nav::UserActive;
-pub use text::{SKILLS, find, find_all, find_vs, is_button, norm, similar, split_merged_skill};
+pub use recipe::{Recipe, RecipeMemory};
+pub use text::{SKILLS, find, find_all, find_vs, is_button, norm, same_item, similar, split_merged_skill};
 
 /// Sidebar skill rows are this many px apart at UI scale 1.0; their pitch gives the real UI scale.
 pub const SIDEBAR_PITCH: f64 = 41.0;
@@ -124,6 +126,8 @@ pub struct Game<S: FrameSource> {
     pub logs_dir: Option<std::path::PathBuf>,
     /// skill -> (card name, type) of the last grid scan.
     pub last_cards: std::collections::HashMap<String, Vec<(String, String)>>,
+    /// What the recipe pages learned (locked levels, burn interval, anvil choice).
+    pub recipes: RecipeMemory,
 }
 
 impl<S: FrameSource> Game<S> {
@@ -143,6 +147,7 @@ impl<S: FrameSource> Game<S> {
             stuck_count: 0,
             logs_dir: None,
             last_cards: Default::default(),
+            recipes: RecipeMemory::default(),
         })
     }
 

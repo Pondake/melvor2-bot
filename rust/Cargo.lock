@@ -219,6 +219,7 @@ dependencies = [
  "melvor-save",
  "melvor-store",
  "melvor-window",
+ "regex",
  "serde",
  "serde_json",
  "tracing",

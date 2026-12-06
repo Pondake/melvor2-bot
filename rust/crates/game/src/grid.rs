@@ -116,7 +116,7 @@ fn letters(s: &str) -> usize {
 }
 
 /// Python's `max(items, key=...)`: the first of equal maxima.
-fn first_max<T, K: PartialOrd>(items: impl IntoIterator<Item = T>, key: impl Fn(&T) -> K) -> Option<T> {
+pub(crate) fn first_max<T, K: PartialOrd>(items: impl IntoIterator<Item = T>, key: impl Fn(&T) -> K) -> Option<T> {
     let mut best: Option<(K, T)> = None;
     for item in items {
         let k = key(&item);

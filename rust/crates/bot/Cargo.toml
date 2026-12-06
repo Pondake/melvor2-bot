@@ -1,6 +1,6 @@
 [package]
 name = "melvor-bot"
-description = "The bot loop: rotation, turns, standing back for the user. Card skills only so far."
+description = "The bot loop: rotation, turns, standing back for the user. Card and recipe skills so far."
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
@@ -16,6 +16,7 @@ serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 fastrand.workspace = true
+regex.workspace = true
 melvor-window.workspace = true
 melvor-ocr.workspace = true
 melvor-game.workspace = true

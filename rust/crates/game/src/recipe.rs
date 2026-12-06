@@ -1,0 +1,864 @@
+//! Recipe pages, ported from `bot/game.py`: the shared frame of Cooking, Fletching, Runecrafting,
+//! Crafting, Herblore and Smithing (categories left, cards in the middle, the selected recipe's panel
+//! right with Create), the Sacrificial Anvil tick, and Firemaking's log list.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+use std::thread::sleep;
+use std::time::Duration;
+
+use anyhow::Result;
+use image::{Rgb, RgbImage};
+use melvor_ocr::Line;
+use melvor_window::{FrameSource, InputTarget, py_round};
+use regex::Regex;
+use tracing::{debug, info, warn};
+
+use crate::grid::first_max;
+use crate::nav::PAGE_SETTLE;
+use crate::small::{Ink, parse_amount, sentence_read, white_ink};
+use crate::text::{find, find_vs, find_where, norm, same_item, similar};
+use crate::Game;
+
+macro_rules! re {
+    ($name:ident, $pat:expr) => {
+        static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($pat).unwrap());
+    };
+}
+
+re!(ICON_SCRAPS, r"^(?:\S{1,2}\s+)+");
+re!(ICON_BEFORE_CAPITAL, r"^((?:\S{1,2}\s+)+)[A-Z]");
+re!(UNLOCKED, r"Unlocked\W*([\dOo]+)\s*/");
+re!(THREE_LETTERS, r"[A-Za-z]{3,}");
+re!(SECTION_HEAD, r"^(?:\S{1,2}\s+)?[A-Z][A-Za-z' &]{3,}$");
+re!(SECTION_WORD, r"Runes|Gear|Bars|Materials|Items|Arrows|Bows");
+re!(TWO_H, r"\b[2Z]H\b");
+re!(POTION_TIER, r"\s+P[\dIl]+\s*-\s*[A-Z]$");
+re!(NAME_CHARS, r"^[A-Za-z' ]{3,}$");
+re!(CAMEL, r"[a-z][A-Z]");
+re!(NOT_A_RECIPE, r"(?i)level|choose|recipe|unlock");
+re!(XP_BADGE, r"\+\s*(\d+)\s*$");
+re!(COUNT, r"([\d,.]+[KkM]?)\s*/\s*(\d+)");
+re!(COUNT_FULL, r"^([\d,.]+[KkM]?)\s*/\s*(\d+)$");
+re!(COUNT_SOFT, r"([\d,.]+[KkM]?)\s*[/|]\s*(\d+)");
+re!(COUNT_LOOSE, r"^\s*([\d,]+)\s*[/|\\]?\s*[iIl1|/!]{1,3}\s*$");
+re!(INPUT_NAME, r"^[A-Za-z][A-Za-z' ]{2,}$");
+re!(COOKING_LEVEL, r"(?i)Cooking Level\s*(\d+)");
+re!(NOT_FOOD, r"(?i)cooking|level|choose|recipe|food|proteins|unlock");
+re!(HEALS, r"(?i)heals\s*for\s*[:.;,]?\s*\+?\s*(\d+)");
+re!(AMOUNT_ONLY, r"^[\d,.]+\s*[KkMm]?$");
+re!(FIREMAKING_LEVEL, r"(?i)Firemaking Level\s*(\d+)");
+re!(NOT_A_LOG, r"(?i)choose|recipe|firemaking|level|^logs$|lanterns");
+re!(INTERVAL, r"(\d+)[.,](\d{2})\s*s\b");
+
+/// One recipe card.
+#[derive(Debug, Clone)]
+pub struct Recipe {
+    pub name: String,
+    pub category: String,
+    pub line: Line,
+    /// Ingredient pieces in the bank ("have" of have / need; only the first ingredient is read).
+    pub raw: i64,
+    /// HP per piece; None = not food.
+    pub heals: Option<i64>,
+    /// Cooked pieces in the bank.
+    pub stock: Option<i64>,
+    /// Ingredient pieces one make takes ("need" of have / need).
+    pub need: i64,
+    /// The card only shows after scrolling the recipe list down.
+    pub below: bool,
+    /// Skill xp per make ("+3" top right of the card).
+    pub xp: Option<i64>,
+}
+
+impl Recipe {
+    pub fn new(name: &str, category: &str, line: Line, raw: i64) -> Self {
+        Self { name: name.into(), category: category.into(), line, raw, heals: None, stock: None, need: 1, below: false, xp: None }
+    }
+}
+
+/// What the recipe pages learned (the Python fields on `Game`).
+#[derive(Debug, Clone)]
+pub struct RecipeMemory {
+    /// Levels of locked Cooking recipes seen on the last survey (the lowest is the next unlock).
+    pub cooking_locked: BTreeSet<u32>,
+    pub firemaking_locked: BTreeSet<u32>,
+    /// Seconds per log, read from the Firemaking page.
+    pub burn_interval: f64,
+    /// May the next Smithing create run with the Sacrificial Anvil on?
+    pub anvil_want: bool,
+    /// Inputs of the last `make_count`: item -> pieces in the bank.
+    pub last_inputs: BTreeMap<String, i64>,
+}
+
+impl Default for RecipeMemory {
+    fn default() -> Self {
+        Self {
+            cooking_locked: BTreeSet::new(),
+            firemaking_locked: BTreeSet::new(),
+            burn_interval: 4.0,
+            anvil_want: false,
+            last_inputs: BTreeMap::new(),
+        }
+    }
+}
+
+/// Lines with the icon scraps in front taken off ("0 Trout" -> "Trout"), same place.
+fn named(lines: &[Line]) -> Vec<Line> {
+    lines.iter().map(|ln| Line { text: ICON_SCRAPS.replace(&ln.text, "").into_owned(), ..ln.clone() }).collect()
+}
+
+/// Python's `str.isupper`: at least one cased letter and no lower case one.
+fn is_upper(s: &str) -> bool {
+    s.chars().any(|c| c.is_alphabetic() && c.is_uppercase()) && !s.chars().any(|c| c.is_lowercase())
+}
+
+fn pause(seconds: f64) {
+    sleep(Duration::from_secs_f64(seconds));
+}
+
+/// Bright green pixels of a button (Create, Plant): green well above red and blue.
+fn is_green(p: &Rgb<u8>) -> bool {
+    let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+    g > 80 && g > r + 50 && g > b + 50
+}
+
+/// Connected areas (8-connected) of `mask` inside `(x0, y0, w, h)`: (x, y, w, h, area) relative to the
+/// region, as OpenCV's `connectedComponentsWithStats` gives them.
+fn components(img: &RgbImage, x0: u32, y0: u32, w: u32, h: u32, mask: impl Fn(&Rgb<u8>) -> bool) -> Vec<(i32, i32, i32, i32, i32)> {
+    let (w, h) = (w as usize, h as usize);
+    let mut on = vec![false; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            on[y * w + x] = mask(img.get_pixel(x0 + x as u32, y0 + y as u32));
+        }
+    }
+    let mut seen = vec![false; w * h];
+    let mut out = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..w * h {
+        if !on[start] || seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        stack.push(start);
+        let (mut minx, mut miny, mut maxx, mut maxy, mut area) = (usize::MAX, usize::MAX, 0, 0, 0i32);
+        while let Some(i) = stack.pop() {
+            let (x, y) = (i % w, i / w);
+            (minx, miny, maxx, maxy) = (minx.min(x), miny.min(y), maxx.max(x), maxy.max(y));
+            area += 1;
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                    if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                        continue;
+                    }
+                    let j = ny as usize * w + nx as usize;
+                    if on[j] && !seen[j] {
+                        seen[j] = true;
+                        stack.push(j);
+                    }
+                }
+            }
+        }
+        out.push((minx as i32, miny as i32, (maxx - minx + 1) as i32, (maxy - miny + 1) as i32, area));
+    }
+    out
+}
+
+/// Pixel region of fractions of the image: (x0, y0, x1, y1), as Python's `int(rx * w)`.
+fn pixels(img: &RgbImage, rx0: f64, ry0: f64, rx1: f64, ry1: f64) -> (u32, u32, u32, u32) {
+    let (w, h) = (img.width() as f64, img.height() as f64);
+    ((rx0 * w) as u32, (ry0 * h) as u32, ((rx1 * w) as u32).min(img.width()), ((ry1 * h) as u32).min(img.height()))
+}
+
+impl<S: FrameSource> Game<S> {
+    /// The "have / need" on a recipe card's item icon, just below the recipe name.
+    pub fn count_below(&mut self, lines: &[Line], name: &Line) -> Result<Option<(i64, i64)>> {
+        let img = self.frame()?;
+        let (p40, p84, p14) = (self.px(40.0)?, self.px(84.0)?, self.px(14.0)?);
+        // First the soft read (see `sentence_read`): hard-mask reads turned "93 / 1" into "9331", and the
+        // bot then smelted at 93 ore against a rule of 200.
+        let (y0, x0) = ((name.y + p40).max(0), (name.x - p14).max(0));
+        if let Some(ink) = Ink::from_crop(&img, x0, y0, name.x + p84 - x0, name.y + p84 - y0, white_ink) {
+            let soft = sentence_read(&self.ocr, &ink).unwrap_or_default().replace(['O', 'o'], "0");
+            if let Some(hit) = COUNT_SOFT.captures(&soft)
+                && let Some(have) = parse_amount(&hit[1])
+            {
+                return Ok(Some((have, hit[2].parse().unwrap_or(1))));
+            }
+        }
+        // A cleaned crop of that spot reads small white digits best; one read is not enough ("509 / 1"
+        // came back as "509M" at one scale and right at the next): the first read that parses.
+        let (p10, p48, p90, p30) = (self.px(10.0)?, self.px(48.0)?, self.px(90.0)?, self.px(30.0)?);
+        let reads = self.white_text_reads(&img, name.x - p10, name.y + p48, p90, p30)?;
+        if let Some(m) = reads.iter().find_map(|t| COUNT.captures(t)) {
+            return Ok(Some((parse_amount(&m[1]).unwrap_or(0), m[2].parse().unwrap_or(1))));
+        }
+        // "35/1" is often read as "35 il" or "35 l1": digits, then junk that stands for "/1".
+        for text in &reads {
+            if let Some(loose) = COUNT_LOOSE.captures(text) {
+                return Ok(loose[1].replace(',', "").parse().ok().map(|n| (n, 1)));
+            }
+        }
+        let (p150, p120) = (self.px(150.0)?, self.px(120.0)?);
+        let near = lines
+            .iter()
+            .filter(|c| {
+                COUNT_FULL.is_match(c.text.trim())
+                    && (c.cx() - name.cx()).abs() < p150
+                    && 0 < c.cy() - name.cy()
+                    && c.cy() - name.cy() < p120
+            })
+            .min_by_key(|c| c.cy() - name.cy());
+        Ok(near.and_then(|c| COUNT_FULL.captures(c.text.trim())).map(|m| (parse_amount(&m[1]).unwrap_or(0), m[2].parse().unwrap_or(1))))
+    }
+
+    /// Every reading of a small light text: cleaned at two thresholds and three scales, then plain.
+    fn white_text_reads(&mut self, img: &RgbImage, x: i32, y: i32, w: i32, h: i32) -> Result<Vec<String>> {
+        let (x0, y0) = (x.max(0) as u32, y.max(0) as u32);
+        let (x1, y1) = (((x + w).max(0) as u32).min(img.width()), ((y + h).max(0) as u32).min(img.height()));
+        if x1 <= x0 || y1 <= y0 {
+            return Ok(Vec::new());
+        }
+        let crop = image::imageops::crop_imm(img, x0, y0, x1 - x0, y1 - y0).to_image();
+        let mut out = Vec::new();
+        for threshold in [170u8, 150] {
+            let clean = RgbImage::from_fn(crop.width(), crop.height(), |cx, cy| {
+                let p = crop.get_pixel(cx, cy);
+                if p[0].min(p[1]).min(p[2]) > threshold { Rgb([0, 0, 0]) } else { Rgb([255, 255, 255]) }
+            });
+            for scale in [2.0, 4.0, 3.0] {
+                let s = self.ocr_scale(scale)?;
+                let text = self.ocr.read(&clean, None, s)?.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
+                if !text.is_empty() {
+                    out.push(text);
+                }
+            }
+        }
+        let s = self.ocr_scale(3.0)?;
+        let text = self.ocr.read(&crop, None, s)?.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
+        if !text.is_empty() {
+            out.push(text);
+        }
+        Ok(out)
+    }
+
+    /// Text of every bright green button in the region, each read on its own. White bold text on a
+    /// bright green button is missed by page-wide OCR at every scale; cut out on its own it reads fine.
+    pub fn green_buttons(&mut self, rx0: f64, ry0: f64, rx1: f64, ry1: f64) -> Result<Vec<Line>> {
+        let img = self.frame()?;
+        let (x0, y0, x1, y1) = pixels(&img, rx0, ry0, rx1, ry1);
+        let (p60, p18, p70) = (self.px(60.0)?, self.px(18.0)?, self.px(70.0)?);
+        let mut out = Vec::new();
+        for (bx, by, bw, bh, area) in components(&img, x0, y0, x1 - x0, y1 - y0, is_green) {
+            if bw < p60 || bh < p18 || bh > p70 || (area as f64) < (bw * bh) as f64 * 0.4 {
+                continue;
+            }
+            for scale in [1.0, 1.5] {
+                let found = self.ocr.read(&img, Some((x0 as i32 + bx, y0 as i32 + by, bw, bh)), scale)?;
+                if !found.is_empty() {
+                    let text = found.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ").trim().to_string();
+                    out.push(Line { text, x: x0 as i32 + bx, y: y0 as i32 + by, w: bw, h: bh });
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Is this category the one open? Its name sits as a label above the recipe cards.
+    pub fn category_shown(&mut self, category: &str) -> Result<bool> {
+        Ok(find(&self.read_union(0.20, 0.03, 0.60, 0.14)?, category, 0.85).is_some())
+    }
+
+    /// The recipe panel's Create button. White on bright green is often missed by page OCR.
+    pub fn create_button(&mut self) -> Result<Option<Line>> {
+        if let Some(create) = find(&self.read(0.57, 0.70, 0.80, 0.98, 1.0)?, "Create", 0.8) {
+            return Ok(Some(create.clone()));
+        }
+        if let Some(create) = find(&self.green_buttons(0.50, 0.70, 0.90, 0.99)?, "Create", 0.8) {
+            return Ok(Some(create.clone()));
+        }
+        // Not even read cut out on its own: the one wide bright green button at the bottom is Create.
+        let img = self.frame()?;
+        let (x0, y0, x1, y1) = pixels(&img, 0.50, 0.70, 0.90, 0.99);
+        let (p150, p18, p70) = (self.px(150.0)?, self.px(18.0)?, self.px(70.0)?);
+        let wide: Vec<_> = components(&img, x0, y0, x1 - x0, y1 - y0, is_green)
+            .into_iter()
+            .filter(|&(_, _, bw, bh, area)| bw >= p150 && p18 <= bh && bh <= p70 && area as f64 >= (bw * bh) as f64 * 0.4)
+            .collect();
+        Ok(match wide.as_slice() {
+            [(bx, by, bw, bh, _)] => Some(Line { text: "Create".into(), x: x0 as i32 + bx, y: y0 as i32 + by, w: *bw, h: *bh }),
+            _ => None,
+        })
+    }
+
+    /// Categories in the left column that have something unlocked ("Arrows / Unlocked: 3 / 11").
+    pub fn recipe_categories(&mut self) -> Result<Vec<String>> {
+        let mut lines = self.read_union(0.10, 0.08, 0.335, 0.96)?;
+        lines.sort_by_key(|l| l.cy());
+        let (p110, p11, p45, p27) = (self.px(110.0)?, self.px(11.0)?, self.px(45.0)?, self.px(27.0)?);
+        let mut out = Vec::new();
+        for ln in &lines {
+            let Some(m) = UNLOCKED.captures(&ln.text) else { continue };
+            if m[1].replace(['O', 'o'], "0") == "0" {
+                continue;
+            }
+            let names = lines.iter().filter(|n| {
+                0 < ln.cy() - n.cy()
+                    && ln.cy() - n.cy() < p110
+                    && n.h >= p11
+                    && !n.text.to_lowercase().contains("unlocked")
+                    && THREE_LETTERS.is_match(&n.text)
+            });
+            // A long name wraps over two lines ("Intermediate Wizard" / "Gear"): the first is enough to click.
+            if let Some(best) = first_max(names, |n| (n.cy() > ln.cy() - p45, -(ln.cy() - n.cy() - p27).abs())) {
+                out.push(best.text.trim().to_string());
+            }
+        }
+        Ok(out)
+    }
+
+    fn recipes_on_screen(&mut self, category: &str) -> Result<Vec<Recipe>> {
+        let lines = self.read_union(0.24, 0.12, 0.57, 0.95)?;
+        let (p40, p11, p14, p300) = (self.px(40.0)?, self.px(11.0)?, self.px(14.0)?, self.px(300.0)?);
+        let mut order: Vec<&Line> = lines.iter().collect();
+        order.sort_by_key(|l| (py_round(l.cy() as f64 / p40 as f64), l.cx()));
+        let mut recipes = Vec::new();
+        for name in order {
+            // "2H" is the one digit a recipe name holds ("Copper 2H Sword"); OCR may read it "ZH".
+            let text = TWO_H.replace_all(name.text.trim(), "2H").into_owned();
+            let plain = POTION_TIER.replace(&text.replace("2H", "TwoH"), "").into_owned(); // "Mining Potion P1-A"
+            let first = text.split_whitespace().next().unwrap_or("");
+            if name.h < p11
+                || !NAME_CHARS.is_match(&plain)
+                || first.chars().count() < 2 // a section header read with its icon: "O Secondary Runes"
+                || (is_upper(&text) && text.chars().count() > 3)
+                || CAMEL.is_match(&text) // icon scraps: "LIKLIJ", "klKLIJ"
+                || NOT_A_RECIPE.is_match(&text)
+            {
+                continue;
+            }
+            // Locked cards and section headers have no count.
+            let Some((have, need)) = self.count_below(&lines, name)? else { continue };
+            // "111 +3": the bar icon reads as "111"; the nearest badge to the right is this card's.
+            let badge = lines
+                .iter()
+                .filter(|l| (l.cy() - name.cy()).abs() < p14 && 0 < l.cx() - name.cx() && l.cx() - name.cx() < p300 && XP_BADGE.is_match(&l.text))
+                .min_by_key(|l| l.cx() - name.cx());
+            let mut r = Recipe::new(&text, category, Line { text: text.clone(), ..name.clone() }, have);
+            r.need = need;
+            r.xp = badge.and_then(|b| XP_BADGE.captures(&b.text)).and_then(|m| m[1].parse().ok());
+            recipes.push(r);
+        }
+        Ok(recipes)
+    }
+
+    /// A recipe card by name. At small UI scales a long name wraps ("Headless" / "Arrows") and is read
+    /// whole one time and cut the next: a card whose name starts with the other counts too.
+    fn find_card(&mut self, name: &str) -> Result<Option<Line>> {
+        let lines = named(&self.read_union(0.24, 0.12, 0.62, 0.95)?);
+        if let Some(hit) = find_where(&lines, name, 0.85, |ln| same_item(&ln.text, name, 0.85)) {
+            return Ok(Some(hit.clone()));
+        }
+        let key = norm(name);
+        Ok(lines
+            .iter()
+            .find(|ln| {
+                let t = norm(&ln.text);
+                t.chars().count() >= 5 && key.chars().count() >= 5 && (t.starts_with(&key) || key.starts_with(&t))
+            })
+            .cloned())
+    }
+}
+
+impl<S: FrameSource + InputTarget> Game<S> {
+    fn scroll_recipes(&mut self, notches: i32, settle: f64) -> Result<()> {
+        let (w, h) = self.win.size()?;
+        self.win.scroll((w as f64 * 0.40).trunc(), (h as f64 * 0.60).trunc(), notches)?;
+        self.park_mouse()?;
+        pause(settle);
+        Ok(())
+    }
+
+    /// Unlocked recipes of one category (page open) with the first ingredient's have / need.
+    pub fn category_recipes(&mut self, skill: &str, category: &str) -> Result<Vec<Recipe>> {
+        if let Some(cat) = find(&self.read_union(0.10, 0.08, 0.335, 0.96)?, category, 0.85).cloned() {
+            self.click(&cat, &format!("{skill} category {category}"), PAGE_SETTLE, false)?;
+        } else if !self.category_shown(category)? {
+            debug!("{skill}: category {category} not found");
+            return Ok(Vec::new());
+        }
+        let mut recipes = self.recipes_on_screen(category)?;
+        if recipes.is_empty() {
+            // Collapsible sections ("Elemental Runes" under Standard Runes) show no card when collapsed.
+            let p18 = self.px(18.0)?;
+            let mut heads: Vec<Line> = self
+                .read_union(0.24, 0.12, 0.57, 0.60)?
+                .into_iter()
+                .filter(|ln| {
+                    ln.h >= p18 && similar(&ln.text, category) < 0.8 && SECTION_HEAD.is_match(ln.text.trim()) && SECTION_WORD.is_match(&ln.text)
+                })
+                .collect();
+            heads.sort_by_key(|l| std::cmp::Reverse(l.cy())); // bottom first: the positions above stay
+            for head in heads.iter().take(4) {
+                self.click(head, &format!("{skill}: open section {}", head.text.trim()), 0.6, false)?;
+            }
+            if !heads.is_empty() {
+                recipes = self.recipes_on_screen(category)?;
+                info!("{skill}: opened {} collapsed sections in {category}, {} recipes", heads.len(), recipes.len());
+            }
+        }
+        // Long categories go on below the fold: scroll once and add what shows up, then scroll back so the
+        // first cards are where `create_recipe` looks.
+        self.scroll_recipes(-6, 0.5)?;
+        let more: Vec<Recipe> = self.recipes_on_screen(category)?;
+        self.scroll_recipes(6, 0.4)?;
+        let seen: BTreeSet<String> = recipes.iter().map(|r| r.name.clone()).collect();
+        recipes.extend(more.into_iter().filter(|r| !seen.contains(&r.name)).map(|mut r| {
+            r.below = true;
+            r
+        }));
+        Ok(recipes)
+    }
+
+    /// Every unlocked recipe of a skill, category by category, in reading order.
+    pub fn survey_recipes(&mut self, skill: &str, categories: Option<&[String]>) -> Result<Vec<Recipe>> {
+        if !self.open_skill(skill)? {
+            return Ok(Vec::new());
+        }
+        let names = match categories {
+            Some(c) if !c.is_empty() => c.to_vec(),
+            _ => {
+                let first = self.recipe_categories()?;
+                if first.is_empty() { self.recipe_categories()? } else { first } // a second look if the first was empty
+            }
+        };
+        let mut found = Vec::new();
+        for category in &names {
+            found.extend(self.category_recipes(skill, category)?);
+        }
+        let list: Vec<String> = found.iter().map(|r| format!("{} {}/{}", r.name, r.raw, r.need)).collect();
+        info!("{skill} recipes: {}", if list.is_empty() { "none read".into() } else { list.join(", ") });
+        Ok(found)
+    }
+
+    /// Select a recipe (its page open) and press Create.
+    pub fn create_recipe(&mut self, skill: &str, recipe: &Recipe) -> Result<bool> {
+        if let Some(cat) = find(&self.read_union(0.10, 0.08, 0.335, 0.96)?, &recipe.category, 0.85).cloned() {
+            self.click(&cat, &format!("{skill} category {}", recipe.category), PAGE_SETTLE, false)?;
+        }
+        // Not on screen: below the fold, or above it (the list keeps the scroll of the last survey).
+        let mut card = self.find_card(&recipe.name)?;
+        for notches in [-6, 12] {
+            if card.is_some() {
+                break;
+            }
+            self.scroll_recipes(notches, 0.5)?;
+            card = self.find_card(&recipe.name)?;
+        }
+        let Some(card) = card else {
+            warn!("{skill}: recipe {} not found", recipe.name);
+            return Ok(false);
+        };
+        self.click(&card, &format!("select {}", recipe.name), PAGE_SETTLE, false)?;
+        if skill == "Smithing" {
+            let want = self.recipes.anvil_want;
+            if self.set_anvil(want)? == Some(false) && !want {
+                warn!("smithing: Sacrificial Anvil may be on - {} not made", recipe.name);
+                return Ok(false); // never make bars or gear with the anvil on: they would be destroyed
+            }
+        }
+        let Some(create) = self.create_button()? else {
+            warn!("{skill}: Create button not found");
+            return Ok(false);
+        };
+        self.click(&create, &format!("{skill}: make {}", recipe.name), PAGE_SETTLE, true)?;
+        Ok(true)
+    }
+}
+
+impl<S: FrameSource> Game<S> {
+    /// (the checkbox, ticked) of "Use Sacrificial Anvil" in the recipe panel; None when not shown.
+    pub fn anvil_box(&mut self) -> Result<Option<(Line, bool)>> {
+        let lines = self.read_union(0.545, 0.70, 0.82, 0.98)?;
+        let Some(label) = find(&lines, "Use Sacrificial Anvil", 0.8).cloned() else { return Ok(None) };
+        let img = self.frame()?;
+        let (p14, p10, p340, p32) = (self.px(14.0)?, self.px(10.0)?, self.px(340.0)?, self.px(32.0)?);
+        let (y0, y1) = (label.cy() - p14, label.cy() + p14);
+        let x0 = label.x + label.w + p10;
+        let x1 = (x0 + p340).min(img.width() as i32);
+        let (by0, by1) = (y0.max(0), y1.min(img.height() as i32));
+        if x1 <= x0 || by1 <= by0 {
+            return Ok(None);
+        }
+        let (bw, bh) = ((x1 - x0) as usize, (by1 - by0) as usize);
+        let band: Vec<i32> = (0..bh)
+            .flat_map(|y| (0..bw).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let p = img.get_pixel((x0 + x as i32) as u32, (by0 + y as i32) as u32);
+                p[0].max(p[1]).max(p[2]) as i32
+            })
+            .collect();
+        let at = |x: usize, y: usize| band[y * bw + x];
+        let mut sorted = band.clone();
+        sorted.sort_unstable();
+        let n = sorted.len();
+        let median = if n % 2 == 1 { sorted[n / 2] as f64 } else { (sorted[n / 2 - 1] + sorted[n / 2]) as f64 / 2.0 };
+        let bg = median as i32;
+        let cols: Vec<usize> = (0..bw)
+            .filter(|&x| {
+                let edge = (0..bh).filter(|&y| at(x, y) > bg + 15 && at(x, y) < 170).count() as f64 / bh as f64;
+                (0.35..=0.9).contains(&edge)
+            })
+            .collect();
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for x in cols {
+            match groups.last_mut() {
+                Some(g) if x - *g.last().unwrap() <= 2 => g.push(x),
+                _ => groups.push(vec![x]),
+            }
+        }
+        let centres: Vec<f64> = groups.iter().map(|g| g.iter().sum::<usize>() as f64 / g.len() as f64).collect();
+        let pair = centres.windows(2).rev().find(|p| p10 as f64 <= p[1] - p[0] && p[1] - p[0] <= p32 as f64).map(|p| (p[0], p[1]));
+        let Some((pa, pb)) = pair else { return Ok(None) };
+        let (a, b) = ((pa as usize + 3).min(bw), (pb as usize).saturating_sub(2).min(bw));
+        let used_rows: Vec<usize> = (0..bh).filter(|&y| (0..bw).any(|x| at(x, y) > bg + 15)).collect();
+        let rows: Vec<usize> = if used_rows.len() > 6 {
+            used_rows[2.min(used_rows.len())..used_rows.len().saturating_sub(2)].to_vec()
+        } else {
+            (0..bh).collect()
+        };
+        let inner: Vec<i32> = rows.iter().flat_map(|&y| (a..b.max(a)).map(move |x| (x, y))).map(|(x, y)| at(x, y)).collect();
+        let ticked = !inner.is_empty() && inner.iter().filter(|&&v| v > 140).count() as f64 / inner.len() as f64 > 0.06;
+        let bx = Line { text: "anvil".into(), x: x0 + pa as i32, y: y0, w: (pb - pa) as i32, h: y1 - y0 };
+        Ok(Some((bx, ticked)))
+    }
+
+    /// Selected recipe panel: {input item: pieces in the bank} from the Input table.
+    pub fn recipe_inputs(&mut self) -> Result<BTreeMap<String, i64>> {
+        let lines = self.read_union(0.57, 0.15, 0.80, 0.50)?;
+        let head_cy = find(&lines, "Output", 0.9).map(|h| h.cy());
+        let p12 = self.px(12.0)?;
+        let mut out = BTreeMap::new();
+        for ln in &lines {
+            let name = ln.text.trim();
+            if !INPUT_NAME.is_match(name) || ["Input", "Qty", "You Have", "Output"].contains(&name) {
+                continue;
+            }
+            if head_cy.is_some_and(|cy| ln.cy() >= cy) {
+                continue;
+            }
+            let mut nums: Vec<&Line> = lines
+                .iter()
+                .filter(|o| (o.cy() - ln.cy()).abs() < p12 && o.x > ln.x + ln.w && parse_amount(o.text.trim()).is_some())
+                .collect();
+            nums.sort_by_key(|o| o.x);
+            if nums.len() >= 2 {
+                out.insert(name.to_string(), parse_amount(nums[nums.len() - 1].text.trim()).unwrap_or(0));
+            }
+        }
+        Ok(out)
+    }
+
+    /// (heals, cooked pieces in the bank) of the selected Cooking recipe, from the panel on the right.
+    /// From 0.545: at UI scale 0.68 the panel starts at 0.56 and "Heals for" was cut off at 0.57.
+    pub fn recipe_panel(&mut self) -> Result<(Option<i64>, Option<i64>)> {
+        let lines = self.read_union(0.545, 0.08, 0.80, 0.62)?;
+        let heals = lines.iter().rev().find_map(|l| HEALS.captures(&l.text)).and_then(|m| m[1].parse().ok());
+        let mut haves: Vec<&Line> = lines.iter().filter(|l| similar(&l.text, "You Have") >= 0.8).collect();
+        haves.sort_by_key(|l| l.cy());
+        let mut stock = None;
+        if haves.len() >= 2 {
+            // Input (ingredients) on top, Output (the food) below.
+            let hdr = haves[haves.len() - 1].clone();
+            let (p70, p60) = (self.px(70.0)?, self.px(60.0)?);
+            let num = lines
+                .iter()
+                .filter(|l| 0 < l.cy() - hdr.cy() && l.cy() - hdr.cy() < p70 && (l.cx() - hdr.cx()).abs() < p60 && AMOUNT_ONLY.is_match(l.text.trim()))
+                .min_by_key(|l| l.cy());
+            stock = match num {
+                Some(n) => parse_amount(&n.text),
+                None => {
+                    // A lone "0" or "5": OCR skips single digits.
+                    let (p35, p22, p32) = (self.px(35.0)?, self.px(22.0)?, self.px(32.0)?);
+                    self.read_small_number(hdr.cx() - p35, hdr.cy() + p22, p70, p32, true, 7.0)?
+                }
+            };
+        }
+        Ok((heals, stock))
+    }
+}
+
+impl<S: FrameSource + InputTarget> Game<S> {
+    /// Put the Sacrificial Anvil tick to `on`. Some(true) when it is so now, Some(false) when it would
+    /// not change (locked), None when the box is not on screen.
+    pub fn set_anvil(&mut self, on: bool) -> Result<Option<bool>> {
+        let Some((bx, ticked)) = self.anvil_box()? else { return Ok(None) };
+        if ticked == on {
+            return Ok(Some(true));
+        }
+        let what = if on { "on" } else { "off" };
+        self.click(&bx, &format!("sacrificial anvil {what}"), 0.4, true)?;
+        let ok = self.anvil_box()?.is_some_and(|(_, t)| t == on);
+        if !ok {
+            // If the click did toggle it, a box the bot cannot read as "on" would stay on and destroy the
+            // next bars: click once more, back to how it was.
+            warn!("smithing: the Sacrificial Anvil did not turn {what} - clicked back");
+            self.click(&bx, "sacrificial anvil back", 0.4, true)?;
+        }
+        Ok(Some(ok))
+    }
+
+    /// Make about `count` of a recipe, then press Stop (Create keeps going until the input runs out).
+    /// Returns how many were started for (0 when it did not start).
+    pub fn make_count(&mut self, skill: &str, category: &str, recipe_name: &str, count: i64, seconds_each: f64) -> Result<i64> {
+        self.recipes.anvil_want = false; // made to be used: never destroyed on the anvil
+        if !self.open_skill(skill)? {
+            return Ok(0);
+        }
+        let Some(r) = self.category_recipes(skill, category)?.into_iter().find(|r| similar(&r.name, recipe_name) >= 0.85) else {
+            info!("{skill}: no recipe {recipe_name} in {category}");
+            return Ok(0);
+        };
+        let count = count.min(r.raw / r.need.max(1));
+        if count <= 0 || !self.create_recipe(skill, &r)? {
+            return Ok(0);
+        }
+        self.recipes.last_inputs = self.recipe_inputs()?;
+        if self.dry_run {
+            return Ok(count);
+        }
+        pause(count as f64 * seconds_each + 0.5);
+        // Stop must really be pressed (Create runs until the input is gone): look wide, check the status.
+        let mut stopped = false;
+        for _ in 0..3 {
+            if let Some(stop) = find(&self.read_union(0.57, 0.55, 1.0, 0.99)?, "Stop", 0.85).cloned() {
+                self.click(&stop, &format!("stop {skill} after {count} {}", r.name), PAGE_SETTLE, true)?;
+            }
+            if self.status()?.skill.as_deref() != Some(skill) {
+                stopped = true;
+                break;
+            }
+            pause(1.0);
+        }
+        if !stopped {
+            warn!("{skill}: could not stop {} - it keeps using its input", r.name);
+        }
+        pause(0.5);
+        let left = self.recipe_inputs()?;
+        if !left.is_empty() {
+            self.recipes.last_inputs = left; // what is left after making them
+        }
+        info!("{skill}: made about {count} {}", r.name);
+        Ok(count)
+    }
+
+    // --- Cooking -----------------------------------------------------------------------------
+
+    /// Unlocked recipes of one Cooking category (page already open), with ingredients in the bank.
+    pub fn cooking_recipes(&mut self, category: &str) -> Result<Vec<Recipe>> {
+        if let Some(cat) = find(&self.read(0.10, 0.08, 0.335, 0.70, 1.0)?, category, 0.85).cloned() {
+            self.click(&cat, &format!("cooking category {category}"), PAGE_SETTLE, false)?;
+        } else if !self.category_shown(category)? {
+            debug!("cooking: category {category} not found");
+            return Ok(Vec::new());
+        }
+        let lines = self.read_union(0.24, 0.12, 0.57, 0.95)?;
+        // Locked cards only say "Cooking Level 23": remember them, the lowest is the next unlock.
+        for l in &lines {
+            if let Some(n) = COOKING_LEVEL.captures(&l.text).and_then(|m| m[1].parse().ok()) {
+                self.recipes.cooking_locked.insert(n);
+            }
+        }
+        let p11 = self.px(11.0)?;
+        let mut recipes = Vec::new();
+        for name in &lines {
+            let raw = name.text.trim();
+            // "o Trout": the icon read as a letter in front.
+            let text = match ICON_BEFORE_CAPITAL.captures(raw) {
+                Some(m) => raw[m.get(1).unwrap().end()..].to_string(),
+                None => raw.to_string(),
+            };
+            if name.h < p11 || !NAME_CHARS.is_match(&text) || NOT_FOOD.is_match(&text) {
+                continue;
+            }
+            if let Some((have, _)) = self.count_below(&lines, name)? {
+                recipes.push(Recipe::new(&text, category, name.clone(), have));
+            }
+        }
+        Ok(recipes)
+    }
+
+    /// Every unlocked food recipe with its ingredient count, healing and cooked stock.
+    pub fn survey_cooking(&mut self, categories: &[String]) -> Result<Vec<Recipe>> {
+        if !self.open_skill("Cooking")? {
+            return Ok(Vec::new());
+        }
+        self.recipes.cooking_locked.clear();
+        let mut found = Vec::new();
+        for category in categories {
+            for mut r in self.cooking_recipes(category)? {
+                self.click(&r.line, &format!("look at recipe {}", r.name), 0.6, false)?;
+                (r.heals, r.stock) = self.recipe_panel()?;
+                if r.heals.is_none() {
+                    // Panel not drawn yet, or a missed line: look once more.
+                    pause(0.6);
+                    (r.heals, r.stock) = self.recipe_panel()?;
+                }
+                if r.heals.is_some() {
+                    found.push(r); // no healing = not food (bait and the like)
+                }
+            }
+        }
+        let list: Vec<String> = found
+            .iter()
+            .map(|r| {
+                let stock = r.stock.map_or("?".into(), |s| s.to_string());
+                format!("{} x{stock} (+{} HP, raw {})", r.name, r.heals.unwrap_or(0), r.raw)
+            })
+            .collect();
+        info!("food: {}", if list.is_empty() { "no food recipes read".into() } else { list.join(", ") });
+        Ok(found)
+    }
+
+    /// Select a recipe (Cooking page open) and press Create.
+    pub fn cook(&mut self, recipe: &Recipe) -> Result<bool> {
+        if let Some(cat) = find(&self.read(0.10, 0.08, 0.335, 0.70, 1.0)?, &recipe.category, 0.85).cloned() {
+            self.click(&cat, &format!("cooking category {}", recipe.category), PAGE_SETTLE, false)?;
+        }
+        let Some(card) = self.find_card(&recipe.name)? else {
+            warn!("cooking: recipe {} not found", recipe.name);
+            return Ok(false);
+        };
+        self.click(&card, &format!("select {}", recipe.name), PAGE_SETTLE, false)?;
+        let Some(create) = self.create_button()? else {
+            warn!("cooking: Create button not found");
+            return Ok(false);
+        };
+        self.click(&create, &format!("cook {}", recipe.name), PAGE_SETTLE, true)?;
+        Ok(true)
+    }
+
+    // --- Firemaking --------------------------------------------------------------------------
+
+    /// Unlocked log recipes in list order (= unlock order) with the logs in the bank.
+    pub fn survey_firemaking(&mut self) -> Result<Vec<Recipe>> {
+        if !self.open_skill("Firemaking")? {
+            return Ok(Vec::new());
+        }
+        // The list's place follows the UI scale: find the label anywhere and read the list around it.
+        let head = self.read_union(0.08, 0.04, 0.62, 0.16)?;
+        let label = find(&head, "Choose Recipe", 0.8).cloned();
+        if find_where(&head, "Logs", 0.85, |ln| ln.text.trim().chars().count() <= 6).is_none() {
+            // The categories are icons without text, stacked left of the list; logs is the first.
+            let Some(label) = &label else {
+                warn!("firemaking: recipe list not found");
+                return Ok(Vec::new());
+            };
+            let (p237, p10, p69, p20) = (self.px(237.0)?, self.px(10.0)?, self.px(69.0)?, self.px(20.0)?);
+            let logs = Line { text: "logs category".into(), x: label.cx() - p237 - p10, y: label.cy() + p69 - p10, w: p20, h: p20 };
+            self.click(&logs, "firemaking: logs category", PAGE_SETTLE, false)?;
+        }
+        let w = self.frame()?.width() as f64;
+        let (x0, x1) = match &label {
+            Some(l) => {
+                let p280 = self.px(280.0)? as f64;
+                ((l.cx() as f64 - p280) / w, (l.cx() as f64 + p280) / w)
+            }
+            None => (0.12, 0.32),
+        };
+        let mut lines = self.read_union(x0.max(0.06), 0.07, x1.min(0.95), 0.96)?;
+        self.recipes.firemaking_locked =
+            lines.iter().filter_map(|l| FIREMAKING_LEVEL.captures(&l.text).and_then(|m| m[1].parse().ok())).collect();
+        lines.sort_by_key(|l| l.cy());
+        let p11 = self.px(11.0)?;
+        let mut logs = Vec::new();
+        for name in &lines {
+            let text = name.text.trim();
+            if name.h < p11 || !NAME_CHARS.is_match(text) || NOT_A_LOG.is_match(text) {
+                continue;
+            }
+            if let Some((have, _)) = self.count_below(&lines, name)? {
+                logs.push(Recipe::new(text, "Logs", name.clone(), have));
+            }
+        }
+        let list: Vec<String> = logs.iter().map(|r| format!("{} {}", r.name, r.raw)).collect();
+        let next = self.recipes.firemaking_locked.first().map(|n| format!("; next recipe at level {n}")).unwrap_or_default();
+        info!("firemaking: {}{next}", if list.is_empty() { "no log recipes read".into() } else { list.join(", ") });
+        Ok(logs)
+    }
+
+    /// Select a log recipe (Firemaking page open, logs category shown) and start burning.
+    pub fn burn(&mut self, recipe: &Recipe) -> Result<bool> {
+        let Some(card) = find(&self.read_union(0.12, 0.07, 0.32, 0.96)?, &recipe.name, 0.85).cloned() else {
+            warn!("firemaking: recipe {} not found", recipe.name);
+            return Ok(false);
+        };
+        self.click(&card, &format!("select {}", recipe.name), PAGE_SETTLE, false)?;
+        let lines = self.read(0.40, 0.70, 0.85, 0.97, 1.0)?;
+        for l in &lines {
+            // "Oak Log [clock] 4.00s" under the button.
+            if let Some(m) = INTERVAL.captures(&l.text) {
+                let v: f64 = format!("{}.{}", &m[1], &m[2]).parse().unwrap_or(0.0);
+                if (0.5..=60.0).contains(&v) {
+                    self.recipes.burn_interval = v;
+                }
+            }
+        }
+        if find_vs(&lines, "Stop Burning", "Start Burning", 0.8).is_some() {
+            info!("Firemaking: {} already burning", recipe.name);
+            return Ok(true);
+        }
+        let Some(start) = find_vs(&lines, "Start Burning", "Stop Burning", 0.8).cloned() else {
+            warn!("firemaking: Start Burning button not found");
+            return Ok(false);
+        };
+        self.click(&start, &format!("burn {}", recipe.name), PAGE_SETTLE, true)?;
+        Ok(true)
+    }
+
+    /// Firemaking page open: press Stop Burning.
+    pub fn stop_burning(&mut self) -> Result<bool> {
+        let Some(stop) = find_vs(&self.read(0.40, 0.70, 0.85, 0.97, 1.0)?, "Stop Burning", "Start Burning", 0.8).cloned() else {
+            return Ok(false);
+        };
+        self.click(&stop, "stop burning", PAGE_SETTLE, true)?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn components_like_opencv() {
+        let mut img = RgbImage::from_pixel(20, 10, Rgb([0, 0, 0]));
+        for x in 2..8 {
+            for y in 1..4 {
+                img.put_pixel(x, y, Rgb([10, 200, 10]));
+            }
+        }
+        img.put_pixel(8, 4, Rgb([10, 200, 10])); // diagonal neighbour: same component
+        img.put_pixel(15, 8, Rgb([10, 200, 10]));
+        let mut c = components(&img, 0, 0, 20, 10, is_green);
+        c.sort();
+        assert_eq!(c, vec![(2, 1, 7, 4, 19), (15, 8, 1, 1, 1)]);
+    }
+
+    #[test]
+    fn upper_like_python() {
+        assert!(is_upper("LIKLIJ"));
+        assert!(!is_upper("Oak"));
+        assert!(!is_upper("123"));
+    }
+
+    #[test]
+    fn icon_before_capital() {
+        let m = ICON_BEFORE_CAPITAL.captures("o Trout").unwrap();
+        assert_eq!(&"o Trout"[m.get(1).unwrap().end()..], "Trout");
+        assert!(ICON_BEFORE_CAPITAL.captures("Trout").is_none());
+    }
+}

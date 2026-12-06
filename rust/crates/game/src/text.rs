@@ -170,6 +170,17 @@ pub fn is_button(text: &str, label: &str) -> bool {
         && !t.contains("full")
 }
 
+/// Do two item names name the same item? A close match is not enough when the first word is the
+/// tier: "Rune Platebody" and "Iron Platebody" score above 0.85.
+pub fn same_item(a: &str, b: &str, cut: f64) -> bool {
+    if similar(a, b) < cut {
+        return false;
+    }
+    let (na, nb) = (norm(a), norm(b));
+    let (wa, wb): (Vec<&str>, Vec<&str>) = (na.split_whitespace().collect(), nb.split_whitespace().collect());
+    wa.len() < 2 || wb.len() < 2 || similar(wa[0], wb[0]) >= 0.75
+}
+
 pub const SKILLS: &[&str] = &[
     "Combat", // what the status bar shows during a fight
     "Attack", "Strength", "Defence", "Hitpoints", "Ranged", "Magic", "Prayer", "Slayer", "Farming", "Ranching",
