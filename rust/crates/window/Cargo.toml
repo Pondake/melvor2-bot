@@ -1,6 +1,6 @@
 [package]
 name = "melvor-window"
-description = "Find the Melvor Idle 2 window and capture it with PrintWindow (works while covered)."
+description = "The Melvor Idle 2 window: capture with PrintWindow, posted input, the real mouse, user idle time."
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
@@ -11,6 +11,17 @@ image.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Storage_Xps",
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",

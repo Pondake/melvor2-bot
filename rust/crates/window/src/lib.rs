@@ -3,8 +3,15 @@
 //! Capture uses `PrintWindow` with `PW_CLIENTONLY | PW_RENDERFULLCONTENT`, so the game may be
 //! covered by other windows. It must not be minimized: a minimized window has no client area.
 //!
-//! This crate is read-only on purpose for now. Input (posted clicks, wheel, `WM_CHAR`, the real
-//! mouse) comes in a later step of the port; see `rust/ARCHITECTURE.md`.
+//! Input is posted window messages (`input`), so the real mouse never moves; `RealMouse` is the
+//! exception for menus that ignore posted input. `desktop` says whether the user is away and
+//! `guard` keeps a second bot off the game.
+
+pub mod desktop;
+pub mod guard;
+pub mod input;
+
+pub use input::{Action, InputTarget, Key, RealMouse};
 
 use anyhow::{Context, Result};
 use image::RgbImage;
@@ -180,12 +187,18 @@ unsafe fn print_window(hwnd: HWND, w: i32, h: i32) -> Result<Vec<u8>> {
 /// A saved frame (PNG) that stands in for the window: for tests and for comparing with the Python bot.
 pub struct ImageSource {
     pub image: RgbImage,
+    /// Input sent to the picture, in order (see `InputTarget for ImageSource`).
+    pub actions: Vec<Action>,
 }
 
 impl ImageSource {
     pub fn open(path: &std::path::Path) -> Result<Self> {
         let image = image::open(path).with_context(|| format!("open {}", path.display()))?.to_rgb8();
-        Ok(Self { image })
+        Ok(Self { image, actions: Vec::new() })
+    }
+
+    pub fn from_image(image: RgbImage) -> Self {
+        Self { image, actions: Vec::new() }
     }
 }
 
@@ -238,5 +251,40 @@ impl<S: FrameSource> ScaledWindow<S> {
     /// A point in scaled-frame coordinates as a point in the raw window.
     pub fn to_raw(&self, x: f64, y: f64) -> (i32, i32) {
         (py_round(x / self.factor) as i32, py_round(y / self.factor) as i32)
+    }
+}
+
+/// Input in scaled-frame coordinates, mapped back to the raw window.
+impl<S: FrameSource + InputTarget> ScaledWindow<S> {
+    pub fn click(&mut self, x: f64, y: f64, settle: std::time::Duration) -> Result<()> {
+        let (rx, ry) = self.to_raw(x, y);
+        self.raw.click(rx, ry, settle)
+    }
+
+    pub fn move_to(&mut self, x: f64, y: f64) -> Result<()> {
+        let (rx, ry) = self.to_raw(x, y);
+        self.raw.move_to(rx, ry)
+    }
+
+    pub fn scroll(&mut self, x: f64, y: f64, notches: i32) -> Result<()> {
+        let (rx, ry) = self.to_raw(x, y);
+        self.raw.scroll(rx, ry, notches)
+    }
+
+    pub fn hold(&mut self, x: f64, y: f64, seconds: f64) -> Result<()> {
+        let (rx, ry) = self.to_raw(x, y);
+        self.raw.hold(rx, ry, seconds)
+    }
+
+    pub fn type_text(&mut self, text: &str) -> Result<()> {
+        self.raw.type_text(text)
+    }
+
+    pub fn key(&mut self, key: Key) -> Result<()> {
+        self.raw.key(key)
+    }
+
+    pub fn user_idle_seconds(&mut self) -> Option<f64> {
+        self.raw.user_idle_seconds()
     }
 }

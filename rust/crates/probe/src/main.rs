@@ -142,6 +142,15 @@ fn main() -> Result<()> {
             );
         }
     }
+    if a.frame.is_none() {
+        use melvor_window::{desktop, guard};
+        println!(
+            "desktop: other bot {}, user idle {:.0}s, screen locked {}",
+            guard::other_bot().unwrap_or_else(|| "none".into()),
+            desktop::user_idle_seconds(),
+            desktop::screen_locked(),
+        );
+    }
     match &a.frame {
         Some(path) => run(ImageSource::open(path)?, &a),
         None => run(GameWindow::default(), &a),
