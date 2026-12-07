@@ -1,5 +1,5 @@
-//! The window (`App` in `bot/gui.py`): left the state, the controls and the status card; right the journal
-//! and the technical log. The bot runs on a thread of its own and publishes a `Snapshot` after every tick;
+//! The window (`App` in `bot/gui.py`): left the state, the controls and the status card; right the journal,
+//! the settings (`settings_view`) and the technical log. The bot runs on a thread of its own and publishes a `Snapshot` after every tick;
 //! the window only reads that and sets the `Controls` flags.
 
 use std::path::PathBuf;
@@ -19,6 +19,7 @@ use melvor_game::Game;
 use melvor_window::{GameWindow, guard};
 use tracing::{error, info};
 
+use crate::settings_view::{Action, SettingsView};
 use crate::theme::{self, Theme};
 use crate::{Args, LogBuf};
 
@@ -60,6 +61,7 @@ const FILTERS: [(&str, &[&str]); 5] = [
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
     Journal,
+    Settings,
     Log,
 }
 
@@ -80,6 +82,9 @@ pub struct App {
     /// `--screenshot`: frames drawn so far, and whether the picture was asked for.
     shot_frames: u32,
     shot_asked: bool,
+    settings: SettingsView,
+    /// A saved config for the running bot (`Bot::update_config`).
+    inbox: Arc<Mutex<Option<melvor_store::Config>>>,
 }
 
 impl App {
@@ -98,6 +103,17 @@ impl App {
         let saved: Option<RustState> = melvor_store::load(&args.state).ok();
         let ctl = Arc::new(Controls::default());
         hotkeys(ctl.clone());
+        // Target suggestions come from what either bot has seen.
+        let python_state = args.state.with_file_name("state.json");
+        let mut settings = SettingsView::new(args.config.clone(), vec![python_state, args.state.clone()]);
+        let tab = match args.tab.as_deref() {
+            Some("settings") => Tab::Settings,
+            Some("log") => Tab::Log,
+            _ => Tab::Journal,
+        };
+        if let Some(page) = &args.page {
+            settings.select(page);
+        }
         let mut app = App {
             t,
             dry_run: args.dry_run,
@@ -108,10 +124,12 @@ impl App {
             worker: None,
             problem: Default::default(),
             saved_events: saved.map(|s| s.events).unwrap_or_default(),
-            tab: Tab::Journal,
+            tab,
             filter: 0,
             shot_frames: 0,
             shot_asked: false,
+            settings,
+            inbox: Default::default(),
         };
         if app.args.start && app.args.screenshot.is_none() {
             app.start();
@@ -135,7 +153,7 @@ impl App {
         self.ctl.stop.store(false, Ordering::SeqCst);
         self.ctl.paused.store(false, Ordering::SeqCst);
         self.ctl.skip.store(false, Ordering::SeqCst);
-        let (ctl, view, problem) = (self.ctl.clone(), self.view.clone(), self.problem.clone());
+        let (ctl, view, problem, inbox) = (self.ctl.clone(), self.view.clone(), self.problem.clone(), self.inbox.clone());
         let (config, state, dry) = (self.args.config.clone(), self.args.state.clone(), self.dry_run);
         self.worker = Some(std::thread::spawn(move || {
             let run = || -> anyhow::Result<()> {
@@ -149,6 +167,7 @@ impl App {
                 g.logs_dir = Some(melvor_store::data_dir().join("logs"));
                 let mut bot = Bot::new(g, cfg, ctl, Some(state));
                 bot.view = view;
+                bot.inbox = inbox;
                 info!("Rust bot started from the window{}", if dry { " (dry run)" } else { "" });
                 bot.publish();
                 bot.run(0);
@@ -305,7 +324,7 @@ impl App {
 
     fn tabs(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            for (tab, name) in [(Tab::Journal, "Journal"), (Tab::Log, "Technical log")] {
+            for (tab, name) in [(Tab::Journal, "Journal"), (Tab::Settings, "Settings"), (Tab::Log, "Technical log")] {
                 let on = self.tab == tab;
                 let text = RichText::new(name).font(semibold(15.0)).color(if on { self.t.text } else { self.t.muted });
                 let r = ui.add(egui::Button::new(text).frame(false).min_size(Vec2::new(0.0, 36.0)));
@@ -397,6 +416,22 @@ impl App {
         });
     }
 
+    /// After Save: a running bot takes the config over, a new colour theme applies at once.
+    fn saved(&mut self, ctx: &egui::Context, cfg: serde_json::Value) {
+        let name = cfg.get("gui").and_then(|g| g.get("theme")).and_then(|v| v.as_str()).unwrap_or("game");
+        let t = theme::by_name(name);
+        if t.dark != self.t.dark || t.bg != self.t.bg {
+            self.t = t;
+            theme::apply(ctx, &t);
+        }
+        if self.running() {
+            match serde_json::from_value::<melvor_store::Config>(cfg) {
+                Ok(c) => *self.inbox.lock().unwrap() = Some(c),
+                Err(e) => error!("saved config not passed to the bot: {e}"),
+            }
+        }
+    }
+
     /// `--screenshot`: once the window has settled, save its picture and close.
     fn screenshot(&mut self, ui: &mut Ui) {
         let Some(path) = self.args.screenshot.clone() else { return };
@@ -436,6 +471,12 @@ impl eframe::App for App {
                     self.tabs(ui);
                     match self.tab {
                         Tab::Journal => self.journal(ui, &snap),
+                        Tab::Settings => {
+                            let running = self.running();
+                            if let Some(Action::Saved(cfg)) = self.settings.ui(ui, &self.t, &snap, running) {
+                                self.saved(ui.ctx(), cfg);
+                            }
+                        }
                         Tab::Log => self.log_tab(ui),
                     }
                 });
@@ -488,7 +529,7 @@ fn column(ui: &mut Ui, width: f32, label: egui::Label) {
     });
 }
 
-fn semibold(size: f32) -> FontId {
+pub(crate) fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
 }
 

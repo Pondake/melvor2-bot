@@ -1117,6 +1117,7 @@ dependencies = [
  "melvor-game",
  "melvor-store",
  "melvor-window",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]

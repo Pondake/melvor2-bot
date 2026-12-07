@@ -1,6 +1,6 @@
 [package]
 name = "melvor-gui"
-description = "The control window of the Rust bot (egui): controls, what the bot is doing, the journal and the technical log."
+description = "The control window of the Rust bot (egui): controls, what the bot is doing, the journal, the settings and the technical log."
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
@@ -20,3 +20,4 @@ melvor-bot = { path = "../bot" }
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 image.workspace = true
+serde_json.workspace = true

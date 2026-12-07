@@ -135,6 +135,19 @@ pub struct Snapshot {
     /// Why the last step was skipped, if it was.
     pub skip_reason: String,
     pub dry_run: bool,
+    /// Per step of the bot's rotation (same order as `steps`): what the bot knows about it.
+    pub notes: Vec<Option<StepNote>>,
+}
+
+/// What the bot knows about a rotation step, for the window (`Bot::step_note`, Python `step_note`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StepNote {
+    /// "995 / 3,250", "goal reached: 3,300 / 3,250", "level 5 reached", or the reason of the last skip.
+    pub text: String,
+    /// Skipped for good until something changes (goal or level reached, helper no longer needed).
+    pub done: bool,
+    /// When the step was last skipped, for a skip note.
+    pub skipped_at: Option<f64>,
 }
 
 /// Where the rotation is, for the state file: a restart carries on from here.
@@ -312,6 +325,11 @@ pub fn minutes_range(step: &Step) -> (f64, f64) {
     }
 }
 
+/// "Mining best": a step's skill and target, as the window and the skip notes name it.
+pub fn step_key(step: &Step) -> String {
+    format!("{} {}", step.skill, step.target.as_deref().unwrap_or("")).trim().to_string()
+}
+
 /// The item an "until" step counts: `item`, else its target. A tree card gives logs ("Teak Tree" counts "Teak Log").
 pub fn until_item(step: &Step) -> String {
     let item = step.rest.get("item").and_then(Value::as_str).or(step.target.as_deref()).unwrap_or("").trim().to_string();
@@ -370,6 +388,10 @@ pub struct Bot<S: FrameSource + InputTarget> {
     ranged: ranged::RangedRun,
     /// What the window shows, refreshed after every tick.
     pub view: Arc<Mutex<Snapshot>>,
+    /// A new config from the window, taken over at the next loop pass (`update_config`).
+    pub inbox: Arc<Mutex<Option<Config>>>,
+    /// Step key ("Mining best") -> (reason, when) of its last skip, for the window's notes.
+    last_skips: BTreeMap<String, (String, f64)>,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -423,6 +445,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             armour: Default::default(),
             ranged: Default::default(),
             view: Default::default(),
+            inbox: Default::default(),
+            last_skips: BTreeMap::new(),
         }
     }
 
@@ -778,6 +802,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if !self.skip_reason.is_empty() && rotation > 1 {
             // Not a failure: this activity has nothing to do right now. Move on at once.
             let reason = self.skip_reason.clone();
+            self.last_skips.insert(step_key(self.current()), (reason.clone(), now()));
             if !["switched off", "no longer needed", "reached"].iter().any(|w| reason.contains(w)) {
                 let text = format!("{} ({reason})", self.current().skill);
                 self.event("skip", &text);
@@ -982,6 +1007,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             RunState::Yielding => "Yielding",
             RunState::Waiting => "Waiting",
         };
+        let steps = self.cfg.rotation.clone();
+        let notes = steps.iter().map(|s| self.step_note(s)).collect();
         let st = self.status.as_ref();
         let snap = Snapshot {
             state: state.into(),
@@ -1004,10 +1031,68 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             gp_rate: self.rs.gp_rate.clone(),
             skip_reason: self.skip_reason.clone(),
             dry_run: self.g.dry_run,
+            notes,
         };
         if let Ok(mut v) = self.view.lock() {
             *v = snap;
         }
+    }
+
+    /// What the window shows about a step. Reads only what the bot already knows: no game input.
+    pub fn step_note(&mut self, step: &Step) -> Option<StepNote> {
+        let note = |text: String, done: bool| Some(StepNote { text, done, skipped_at: None });
+        if let Some(goal) = step.rest.get("until").and_then(Value::as_i64).filter(|g| *g > 0) {
+            let item = until_item(step);
+            if !item.is_empty()
+                && let Some(have) = self.bank_count(&item)
+            {
+                let (have_s, goal_s) = (shop::thousands(have), shop::thousands(goal));
+                return if have >= goal {
+                    note(format!("goal reached: {have_s} / {goal_s}"), true)
+                } else {
+                    note(format!("{have_s} / {goal_s}"), false)
+                };
+            }
+        }
+        if let Some(goal) = goal_level(step)
+            && self.levels.get(&step.skill).is_some_and(|l| *l >= goal)
+        {
+            return note(format!("level {goal} reached"), true);
+        }
+        if let Some(cond) = step.rest.get("only_while_below").and_then(Value::as_array)
+            && let (Some(other), Some(goal)) = (cond.first().and_then(Value::as_str), cond.get(1).and_then(Value::as_u64))
+            && self.levels.get(other).is_some_and(|l| *l as u64 >= goal)
+        {
+            return note(format!("{other} level {goal} reached: no longer needed"), true);
+        }
+        if let Some(cond) = step.rest.get("only_while_stock_below").and_then(Value::as_array)
+            && let (Some(item), Some(goal)) = (cond.first().and_then(Value::as_str), cond.get(1).and_then(Value::as_i64))
+            && let Some(have) = self.bank_count(item)
+            && have >= goal
+        {
+            return note(format!("{} {item}: enough for now", shop::thousands(have)), false);
+        }
+        let (reason, when) = self.last_skips.get(&step_key(step))?;
+        let quiet = ["goal", "level", "no longer needed"].iter().any(|w| reason.contains(w));
+        (now() - when < 3.0 * 3600.0 && !quiet).then(|| StepNote { text: reason.clone(), done: false, skipped_at: Some(*when) })
+    }
+
+    /// A new config from the window while running (Python `update_config`).
+    pub fn update_config(&mut self, cfg: Config) {
+        if cfg.rotation.is_empty() {
+            warn!("config without a rotation ignored");
+            return;
+        }
+        let changed = serde_json::to_value(&cfg.rotation).ok() != serde_json::to_value(&self.cfg.rotation).ok();
+        self.cfg = cfg;
+        if self.idx >= self.cfg.rotation.len() {
+            self.idx = 0;
+        }
+        if changed && self.picked_start {
+            self.begin_activity(); // new durations take effect now
+        }
+        self.smithy.last_check = 0.0; // re-check smelting with the new rules
+        info!("config updated");
     }
 
     /// The loop. `max_ticks` 0 = until stopped.
@@ -1017,6 +1102,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.watch_front();
         let mut done = 0;
         while !self.ctl.stop.load(Ordering::SeqCst) && (max_ticks == 0 || done < max_ticks) {
+            if let Some(cfg) = self.inbox.lock().ok().and_then(|mut i| i.take()) {
+                self.update_config(cfg);
+            }
             if self.ctl.paused.load(Ordering::SeqCst) {
                 self.state = RunState::Paused;
                 self.publish();

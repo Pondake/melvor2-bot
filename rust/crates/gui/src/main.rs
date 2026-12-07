@@ -1,6 +1,7 @@
 //! The Rust bot's control window, like `python -m bot.gui` (`bot/gui.py`).
 //!
 //!   melvor-rust-gui [--start] [--dry-run] [--config <json>] [--state <json>] [--screenshot <png>]
+//!                   [--tab journal|settings|log] [--page <settings page>]
 //!
 //! `--screenshot` draws the window once, saves it as a PNG and exits (to check the layout without anyone
 //! looking). The bot itself starts only with Start (or `--start`), and refuses while another bot runs.
@@ -10,6 +11,8 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod settings;
+mod settings_view;
 mod theme;
 
 use std::collections::VecDeque;
@@ -51,6 +54,9 @@ pub struct Args {
     pub config: PathBuf,
     pub state: PathBuf,
     pub screenshot: Option<PathBuf>,
+    /// The tab to open on, and the settings page ("Rotation", "General", ...).
+    pub tab: Option<String>,
+    pub page: Option<String>,
 }
 
 fn args() -> Result<Args> {
@@ -62,6 +68,8 @@ fn args() -> Result<Args> {
         // Its own state file while the port runs next to the Python bot: the Python state stays untouched.
         state: dir.join("logs").join("rust_state.json"),
         screenshot: None,
+        tab: None,
+        page: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -72,6 +80,8 @@ fn args() -> Result<Args> {
             "--config" => a.config = path()?,
             "--state" => a.state = path()?,
             "--screenshot" => a.screenshot = Some(path()?),
+            "--tab" => a.tab = Some(it.next().ok_or_else(|| anyhow!("--tab needs a name"))?),
+            "--page" => a.page = Some(it.next().ok_or_else(|| anyhow!("--page needs a name"))?),
             other => bail!("unknown argument {other:?}"),
         }
     }

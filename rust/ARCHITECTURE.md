@@ -99,8 +99,15 @@ The game crate never knows about the rotation; the bot crate never touches pixel
   summary, rows by day) and the technical log (`tracing` into a ring buffer). The bot runs on its own
   thread with the shared `Controls`; Start refuses while another bot runs (`guard::other_bot`). Its state
   file is `logs/rust_state.json`, so the Python state stays untouched. `--screenshot <png>` draws one frame
-  and exits (layout checks). Still to come: settings tabs and the rotation editor, fold and dock, shop,
-  farm and ranch tables, the dark title bar.
+  and exits (layout checks; `--tab settings --page <title>` opens a settings page).
+- Settings (`settings.rs` the form as data, `settings_view.rs` the drawing): every field is a spec with its
+  path in `config.json`; Save reads the file as it is on disk and merges the form into it, so keys without
+  a field and the siblings of every field stay. The config is shared with the Python bot. A running Rust bot
+  takes a saved config over through `Bot.inbox` (`update_config`). The rotation editor has drag handles
+  (arrow keys on a focused handle), for/until, target boxes that suggest what either bot's state file has
+  seen, templates, and per row the bot's `StepNote` (progress, skip reason, done with a line through).
+  Autostart is left out (the Python shortcut starts `MelvorBot.exe`).
+- Still to come: fold and dock, shop, farm and ranch tables, the dark title bar.
 - `eframe` / `egui`: immediate mode redraws only what changed and has none of Tk's widget create and
   destroy cost (the "window speed" pitfall). Custom painting replaces the PIL-drawn checkboxes and arrows.
   The `THEMES` tokens ("game", "light") become an egui `Visuals` per theme; the dark title bar through
