@@ -8,13 +8,12 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use anyhow::{Result, bail};
-use melvor_bot::{Bot, Controls};
+use melvor_bot::{Bot, Controls, hotkeys};
 use melvor_game::Game;
 use melvor_window::{GameWindow, guard, set_dpi_aware};
-use tracing::{info, warn};
+use tracing::info;
 
 struct Args {
     dry_run: bool,
@@ -42,31 +41,6 @@ fn args() -> Result<Args> {
         }
     }
     Ok(a)
-}
-
-/// Ctrl+Alt+P pause/resume, Ctrl+Alt+Q stop, on a thread of their own (hotkeys belong to a thread).
-fn hotkeys(ctl: Arc<Controls>) {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey};
-    use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
-    std::thread::spawn(move || unsafe {
-        let mods = MOD_ALT | MOD_CONTROL | MOD_NOREPEAT;
-        if RegisterHotKey(None, 1, mods, 'P' as u32).is_err() || RegisterHotKey(None, 2, mods, 'Q' as u32).is_err() {
-            warn!("could not register Ctrl+Alt+P / Ctrl+Alt+Q (in use?)");
-        }
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            if msg.message == WM_HOTKEY {
-                match msg.wParam.0 {
-                    1 => ctl.toggle_pause(),
-                    2 => {
-                        info!("stop requested (Ctrl+Alt+Q)");
-                        ctl.stop.store(true, Ordering::SeqCst);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    });
 }
 
 fn main() -> Result<()> {

@@ -1,0 +1,22 @@
+[package]
+name = "melvor-gui"
+description = "The control window of the Rust bot (egui): controls, what the bot is doing, the journal and the technical log."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "melvor-rust-gui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+melvor-window.workspace = true
+melvor-game.workspace = true
+melvor-store.workspace = true
+melvor-bot = { path = "../bot" }
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+image.workspace = true

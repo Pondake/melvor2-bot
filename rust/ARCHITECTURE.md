@@ -88,11 +88,19 @@ The game crate never knows about the rotation; the bot crate never touches pixel
 - `Controls` (pause, stop, skip, choose crops) as atomics plus a condvar for the waits; hotkeys with
   `RegisterHotKey` on a small message-loop thread.
 - The user guard (`UserActive`) becomes an error variant that unwinds the tick with `?`.
-- The GUI gets a snapshot (`Arc<Mutex<Snapshot>>` or a channel) after every tick; it never calls into the game.
+- The GUI gets a snapshot (`Bot.view`, an `Arc<Mutex<Snapshot>>`, filled by `Bot::publish` after every
+  loop pass, while paused and at stop); it never calls into the game.
 - Logging: `tracing` with a file writer in the same line format as `logs/bot.log`.
 
-### gui (later)
+### gui
 
+- First slice (`crates/gui`, bin `melvor-rust-gui`): the left column (state, Start / Pause / Stop, dry run,
+  the status card with "Next activity", facts in groups) and a notebook with the journal (filter, 24 h
+  summary, rows by day) and the technical log (`tracing` into a ring buffer). The bot runs on its own
+  thread with the shared `Controls`; Start refuses while another bot runs (`guard::other_bot`). Its state
+  file is `logs/rust_state.json`, so the Python state stays untouched. `--screenshot <png>` draws one frame
+  and exits (layout checks). Still to come: settings tabs and the rotation editor, fold and dock, shop,
+  farm and ranch tables, the dark title bar.
 - `eframe` / `egui`: immediate mode redraws only what changed and has none of Tk's widget create and
   destroy cost (the "window speed" pitfall). Custom painting replaces the PIL-drawn checkboxes and arrows.
   The `THEMES` tokens ("game", "light") become an egui `Visuals` per theme; the dark title bar through
@@ -189,7 +197,7 @@ The installed Python bot plays around the clock. Until the switch-over:
 | `regex` | the bot's text parsing is regex-heavy; linear time, no catastrophic backtracking |
 | `serde`, `serde_json` (`preserve_order`) | config and state files, key order kept, unknown keys kept |
 | `anyhow` | error context up to the loop; typed errors (`WindowError`) where the bot reacts per kind |
-| later: `eframe`/`egui` | GUI, see above |
+| `eframe`/`egui` (glow) | GUI, see above |
 | later: `tracing` | logs |
 | later: `ureq` + `sha2` | self-update without an async runtime |
 | later: `winresource` | icon and manifest in the exe |

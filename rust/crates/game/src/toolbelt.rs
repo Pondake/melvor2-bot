@@ -174,8 +174,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     .iter()
                     .find(|s| s.state == SlotState::Taken && potion && similar(&potion_base(&s.item), &potion_base(title)) >= 0.9)
                     .cloned();
-                if equip && entry.stack >= 1 && free.is_some() && !wearing {
-                    let free = free.unwrap();
+                if equip && entry.stack >= 1 && !wearing && let Some(free) = free {
                     g.click(&free.line, &format!("equip {title} in {skill} Utility {}", free.n), 0.8, true)?;
                     entry.equipped = !g.dry_run;
                 } else if equip && entry.stack >= 1 && let Some(refill) = refill {

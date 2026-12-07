@@ -1,0 +1,605 @@
+//! The window (`App` in `bot/gui.py`): left the state, the controls and the status card; right the journal
+//! and the technical log. The bot runs on a thread of its own and publishes a `Snapshot` after every tick;
+//! the window only reads that and sets the `Controls` flags.
+
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use chrono::{Local, TimeZone};
+use eframe::egui::{
+    self, Align, Color32, ComboBox, CornerRadius, FontData, FontFamily, FontId, Frame, Layout, Margin, RichText,
+    ScrollArea, Sense, Stroke, Ui, Vec2,
+};
+use eframe::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+use melvor_bot::{Bot, Controls, Event, RustState, Snapshot, hotkeys, now};
+use melvor_game::Game;
+use melvor_window::{GameWindow, guard};
+use tracing::{error, info};
+
+use crate::theme::{self, Theme};
+use crate::{Args, LogBuf};
+
+const LEFT_W: f32 = 440.0; // the column with the controls and the status card
+const OUTER_PAD: i8 = 16;
+const COL_GAP: f32 = 16.0;
+
+/// Journal: event kind -> label.
+fn kind_label(kind: &str) -> &str {
+    match kind {
+        "activity" => "Activity",
+        "sold" => "Sold",
+        "bought" => "Bought",
+        "loot" => "Received",
+        "farm" => "Farming",
+        "open" => "Opened",
+        "level" => "Level",
+        "smelt" => "Smelting",
+        "gear" => "Gear",
+        "skip" => "Skipped",
+        "warn" => "Warning",
+        "slayer" => "Slayer",
+        "gold" => "Gold",
+        "game" => "Game",
+        "learn" => "Learned",
+        other => other,
+    }
+}
+
+/// Journal filter: label and the kinds it shows (empty = all).
+const FILTERS: [(&str, &[&str]); 5] = [
+    ("All", &[]),
+    ("Sold, bought and gold", &["sold", "bought", "gold"]),
+    ("Received and opened", &["loot", "open", "farm", "learn"]),
+    ("Activity and levels", &["activity", "level", "smelt", "gear", "slayer", "game"]),
+    ("Skipped and warnings", &["skip", "warn"]),
+];
+
+#[derive(PartialEq, Clone, Copy)]
+enum Tab {
+    Journal,
+    Log,
+}
+
+pub struct App {
+    t: Theme,
+    args: Args,
+    log: LogBuf,
+    ctl: Arc<Controls>,
+    view: Arc<Mutex<Snapshot>>,
+    worker: Option<JoinHandle<()>>,
+    /// Why the last Start did not lead to a running bot.
+    problem: Arc<Mutex<Option<String>>>,
+    dry_run: bool,
+    /// The journal of the state file, shown before the bot runs.
+    saved_events: Vec<Event>,
+    tab: Tab,
+    filter: usize,
+    /// `--screenshot`: frames drawn so far, and whether the picture was asked for.
+    shot_frames: u32,
+    shot_asked: bool,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, args: Args, log: LogBuf) -> Self {
+        let cfg: Option<melvor_store::Config> = melvor_store::load(&args.config).ok();
+        let name = cfg
+            .as_ref()
+            .and_then(|c| c.rest.get("gui"))
+            .and_then(|g| g.get("theme"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("game")
+            .to_string();
+        let t = theme::by_name(&name);
+        theme::apply(&cc.egui_ctx, &t);
+        load_fonts(&cc.egui_ctx);
+        let saved: Option<RustState> = melvor_store::load(&args.state).ok();
+        let ctl = Arc::new(Controls::default());
+        hotkeys(ctl.clone());
+        let mut app = App {
+            t,
+            dry_run: args.dry_run,
+            args,
+            log,
+            ctl,
+            view: Default::default(),
+            worker: None,
+            problem: Default::default(),
+            saved_events: saved.map(|s| s.events).unwrap_or_default(),
+            tab: Tab::Journal,
+            filter: 0,
+            shot_frames: 0,
+            shot_asked: false,
+        };
+        if app.args.start && app.args.screenshot.is_none() {
+            app.start();
+        }
+        app
+    }
+
+    fn running(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| !w.is_finished())
+    }
+
+    fn start(&mut self) {
+        if self.running() {
+            return;
+        }
+        *self.problem.lock().unwrap() = None;
+        if let Some(other) = guard::other_bot() {
+            *self.problem.lock().unwrap() = Some(format!("Another bot is running ({other}). Stop it first."));
+            return;
+        }
+        self.ctl.stop.store(false, Ordering::SeqCst);
+        self.ctl.paused.store(false, Ordering::SeqCst);
+        self.ctl.skip.store(false, Ordering::SeqCst);
+        let (ctl, view, problem) = (self.ctl.clone(), self.view.clone(), self.problem.clone());
+        let (config, state, dry) = (self.args.config.clone(), self.args.state.clone(), self.dry_run);
+        self.worker = Some(std::thread::spawn(move || {
+            let run = || -> anyhow::Result<()> {
+                let _one = guard::claim()?; // never two bots on the game
+                let cfg: melvor_store::Config = melvor_store::load(&config)?;
+                if cfg.rotation.is_empty() {
+                    anyhow::bail!("{} has no rotation", config.display());
+                }
+                let mut g = Game::new(GameWindow::default())?;
+                g.dry_run = dry;
+                g.logs_dir = Some(melvor_store::data_dir().join("logs"));
+                let mut bot = Bot::new(g, cfg, ctl, Some(state));
+                bot.view = view;
+                info!("Rust bot started from the window{}", if dry { " (dry run)" } else { "" });
+                bot.publish();
+                bot.run(0);
+                Ok(())
+            };
+            if let Err(e) = run() {
+                error!("bot not started: {e:#}");
+                *problem.lock().unwrap() = Some(format!("{e:#}"));
+            }
+        }));
+    }
+
+    fn stop(&mut self) {
+        self.ctl.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// State name and the one-line detail under it.
+    fn state_text(&self, snap: &Snapshot) -> (&'static str, String, Color32) {
+        let t = &self.t;
+        if !self.running() {
+            if let Some(p) = self.problem.lock().unwrap().clone() {
+                return ("Not started", p, t.red);
+            }
+            if snap.skill.as_deref() == Some("Thieving") {
+                let warn = "Warning: Thieving keeps running and the bot is not watching your HP. Start the bot or \
+                            stop Thieving in the game.";
+                return ("Stopped", warn.into(), t.amber);
+            }
+            let detail = if snap.state.is_empty() { "Press Start." } else { "Stopped. Press Start to continue." };
+            return ("Stopped", detail.into(), t.grey);
+        }
+        if self.ctl.stop.load(Ordering::SeqCst) {
+            return ("Stopping", "Finishing the current step.".into(), t.grey);
+        }
+        if self.ctl.paused.load(Ordering::SeqCst) {
+            return ("Paused", "Click what you want in the game. Resume with the button or Ctrl+Alt+P.".into(), t.amber);
+        }
+        match snap.state.as_str() {
+            "Yielding" => (
+                "You are playing",
+                "The bot stands back while you use the game and carries on once you leave it alone.".into(),
+                t.focus,
+            ),
+            "Waiting" => ("Waiting", "The game window cannot be read right now; the bot tries again.".into(), t.amber),
+            "" | "Starting" => ("Starting", "Reading the game.".into(), t.grey),
+            _ => {
+                let step = snap.steps.get(snap.idx).map_or(String::new(), |(skill, target, _)| {
+                    let target = if target.is_empty() { String::new() } else { format!(" ({target})") };
+                    format!("Rotation step {}: {skill}{target}", snap.idx + 1)
+                });
+                let dry = if snap.dry_run { " (dry run)" } else { "" };
+                ("Running", format!("{step}{dry}"), t.green_hover)
+            }
+        }
+    }
+
+    fn header(&mut self, ui: &mut Ui, snap: &Snapshot) {
+        let (title, detail, light) = self.state_text(snap);
+        ui.horizontal_top(|ui| {
+            // The state's colour lives in this light; the card below stays quiet.
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(22.0, 30.0), Sense::hover());
+            ui.painter().circle_filled(rect.center_top() + Vec2::new(0.0, 15.0), 9.0, light);
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(title).font(semibold(20.0)));
+                ui.label(RichText::new(detail).color(self.t.muted));
+            });
+        });
+        ui.add_space(14.0);
+        let running = self.running();
+        let paused = self.ctl.paused.load(Ordering::SeqCst);
+        ui.columns(3, |cols| {
+            let size = Vec2::new(cols[0].available_width(), 40.0);
+            let start = egui::Button::new(RichText::new("Start").font(semibold(15.0)).color(self.t.on_green))
+                .fill(self.t.green)
+                .stroke(Stroke::new(1.0, self.t.green_hover));
+            if cols[0].add_enabled_ui(!running, |ui| ui.add_sized(size, start)).inner.clicked() {
+                self.start();
+            }
+            let pause = egui::Button::new(RichText::new(if paused { "Resume" } else { "Pause" }).font(semibold(15.0)));
+            if cols[1].add_enabled_ui(running, |ui| ui.add_sized(size, pause)).inner.clicked() {
+                self.ctl.toggle_pause();
+            }
+            let stop = egui::Button::new(RichText::new("Stop").font(semibold(15.0)).color(self.t.red))
+                .stroke(Stroke::new(1.0, self.t.red));
+            if cols[2].add_enabled_ui(running, |ui| ui.add_sized(size, stop)).inner.clicked() {
+                self.stop();
+            }
+        });
+        ui.add_space(6.0);
+        ui.add_enabled(!running, egui::Checkbox::new(&mut self.dry_run, "Dry run: look and navigate, start no actions"));
+        ui.label(RichText::new("Hotkeys: Ctrl+Alt+P pause, Ctrl+Alt+Q stop").color(self.t.muted));
+        ui.add_space(10.0);
+    }
+
+    fn card<R>(&self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+        Frame::new()
+            .fill(self.t.surface)
+            .stroke(Stroke::new(1.0, self.t.border))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(18, 14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add(ui)
+            })
+            .inner
+    }
+
+    fn status_card(&mut self, ui: &mut Ui, snap: &Snapshot) {
+        let running = self.running();
+        let t = self.t;
+        let skip = self.card(ui, |ui| {
+            let mut skip = false;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Now doing").color(t.muted));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    skip = ui.add_enabled(running && snap.steps.len() > 1, egui::Button::new("Next activity")).clicked();
+                });
+            });
+            let now_doing = match (&snap.skill, &snap.detail) {
+                (Some(skill), Some(detail)) => format!("{skill}: {detail}"),
+                (Some(skill), None) => skill.clone(),
+                _ if running => "Looking at the game".into(),
+                _ => "Not started yet".into(),
+            };
+            ui.label(RichText::new(now_doing).font(semibold(20.0)));
+            ui.add_space(8.0);
+            let elapsed = now() - snap.started_at;
+            let share = if snap.duration > 0.0 && snap.started_at > 0.0 { (elapsed / snap.duration).clamp(0.0, 1.0) } else { 0.0 };
+            bar(ui, share as f32, &t);
+            if running && !snap.steps.is_empty() {
+                let next = next_enabled(&snap.steps, snap.idx).map_or("-".to_string(), |(s, tg)| {
+                    if tg.is_empty() { s } else { format!("{s} ({tg})") }
+                });
+                let when = if snap.duration > 0.0 {
+                    format!(" in {}", fmt_secs((snap.started_at + snap.duration - now()).max(0.0)))
+                } else {
+                    " once this step's goal is reached".into()
+                };
+                ui.add_space(8.0);
+                ui.label(format!("Next: {next}{when}"));
+            }
+            let events = if running { &snap.events } else { &self.saved_events };
+            if let Some(last) = events.last() {
+                ui.label(RichText::new(format!("{}  {}", clock(last.t), last.text)).color(t.muted));
+            }
+            facts(ui, snap, running, &t);
+            skip
+        });
+        if skip {
+            self.ctl.skip.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn tabs(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            for (tab, name) in [(Tab::Journal, "Journal"), (Tab::Log, "Technical log")] {
+                let on = self.tab == tab;
+                let text = RichText::new(name).font(semibold(15.0)).color(if on { self.t.text } else { self.t.muted });
+                let r = ui.add(egui::Button::new(text).frame(false).min_size(Vec2::new(0.0, 36.0)));
+                if on || r.hovered() {
+                    let line = if on { self.t.tab_line } else { self.t.border };
+                    let y = r.rect.bottom();
+                    ui.painter().hline(r.rect.x_range(), y, Stroke::new(if on { 3.0 } else { 1.0 }, line));
+                }
+                if r.clicked() {
+                    self.tab = tab;
+                }
+                ui.add_space(14.0);
+            }
+        });
+        ui.add_space(8.0);
+    }
+
+    fn journal(&mut self, ui: &mut Ui, snap: &Snapshot) {
+        let events = if self.running() || !snap.events.is_empty() { snap.events.clone() } else { self.saved_events.clone() };
+        let t = self.t;
+        let row = Vec2::new(ui.available_width(), 32.0);
+        ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+            ui.label(RichText::new("Show").color(t.muted));
+            ComboBox::from_id_salt("journal-filter")
+                .selected_text(FILTERS[self.filter].0)
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    for (i, (name, _)) in FILTERS.iter().enumerate() {
+                        ui.selectable_value(&mut self.filter, i, *name);
+                    }
+                });
+        });
+        let sum = summary(&events);
+        if !sum.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new(sum).color(t.muted));
+        }
+        ui.add_space(8.0);
+        let kinds = FILTERS[self.filter].1;
+        self.card(ui, |ui| {
+            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let mut shown_day = String::new();
+                let today = Local::now().format("%d-%m").to_string();
+                let yesterday = (Local::now() - chrono::Duration::days(1)).format("%d-%m").to_string();
+                for e in events.iter().rev().filter(|e| kinds.is_empty() || kinds.contains(&e.kind.as_str())) {
+                    let Some(when) = Local.timestamp_opt(e.t as i64, 0).single() else { continue };
+                    let day = when.format("%d-%m").to_string();
+                    if day != shown_day {
+                        let name = if day == today { "Today".into() } else if day == yesterday { "Yesterday".into() } else { day.clone() };
+                        ui.add_space(if shown_day.is_empty() { 0.0 } else { 8.0 });
+                        ui.label(RichText::new(name).font(semibold(14.0)).color(t.muted));
+                        shown_day = day;
+                    }
+                    let colour = match e.kind.as_str() {
+                        "sold" | "bought" | "loot" | "level" | "gold" => Some(t.good_text),
+                        "warn" => Some(t.warn_text),
+                        "skip" => Some(t.muted),
+                        _ => None,
+                    };
+                    ui.horizontal_top(|ui| {
+                        let time = RichText::new(when.format("%H:%M").to_string()).color(t.muted);
+                        column(ui, 46.0, egui::Label::new(time));
+                        let kind = RichText::new(kind_label(&e.kind)).color(colour.unwrap_or(t.text));
+                        column(ui, 82.0, egui::Label::new(kind));
+                        let text = RichText::new(&e.text).color(if e.kind == "skip" { t.muted } else { t.text });
+                        ui.add(egui::Label::new(text).wrap());
+                    });
+                }
+                if events.is_empty() {
+                    ui.label(RichText::new("Nothing yet. Once the bot runs, what it does, sells, buys and receives shows up here.").color(t.muted));
+                }
+            });
+        });
+    }
+
+    fn log_tab(&mut self, ui: &mut Ui) {
+        let lines: Vec<String> = self.log.0.lock().map(|q| q.iter().cloned().collect()).unwrap_or_default();
+        let t = self.t;
+        self.card(ui, |ui| {
+            ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                for line in &lines {
+                    let colour = if line.contains(" WARN ") || line.contains(" ERROR ") { t.warn_text } else { t.text };
+                    ui.add(egui::Label::new(RichText::new(line).font(FontId::monospace(12.5)).color(colour)).wrap());
+                }
+                if lines.is_empty() {
+                    ui.label(RichText::new("The bot's technical log appears here once it runs.").color(t.muted));
+                }
+            });
+        });
+    }
+
+    /// `--screenshot`: once the window has settled, save its picture and close.
+    fn screenshot(&mut self, ui: &mut Ui) {
+        let Some(path) = self.args.screenshot.clone() else { return };
+        self.shot_frames += 1;
+        ui.ctx().request_repaint();
+        if self.shot_frames == 5 && !self.shot_asked {
+            self.shot_asked = true;
+            let ctx = ui.ctx().clone();
+            ui.ctx().request_screenshot(move |img| {
+                let [w, h] = img.resolution();
+                let raw: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
+                if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, raw) {
+                    let _ = buf.save(&path);
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            });
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        ui.ctx().request_repaint_after(Duration::from_millis(500)); // the countdown and new journal lines
+        let snap = self.view.lock().map(|v| v.clone()).unwrap_or_default();
+        let fill = self.t.bg;
+        Frame::new().fill(fill).inner_margin(Margin::same(OUTER_PAD)).show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(LEFT_W);
+                    self.header(ui, &snap);
+                    self.status_card(ui, &snap);
+                });
+                ui.add_space(COL_GAP);
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    self.tabs(ui);
+                    match self.tab {
+                        Tab::Journal => self.journal(ui, &snap),
+                        Tab::Log => self.log_tab(ui),
+                    }
+                });
+            });
+        });
+        self.screenshot(ui);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.stop();
+        if let Some(w) = self.worker.take() {
+            let _ = w.join(); // the bot leaves a fight before it stops
+        }
+    }
+}
+
+/// Segoe UI (as the Python window), regular and semibold, when Windows has it.
+fn load_fonts(ctx: &egui::Context) {
+    let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
+    for (file, family) in [("segoeui.ttf", FontFamily::Proportional), ("seguisb.ttf", FontFamily::Name("semibold".into()))] {
+        if let Ok(bytes) = std::fs::read(dir.join(file)) {
+            ctx.add_font(FontInsert {
+                name: file.into(),
+                data: FontData::from_owned(bytes),
+                families: vec![InsertFontFamily { family, priority: FontPriority::Highest }],
+            });
+        }
+    }
+    ctx.all_styles_mut(|s| {
+        for (style, size) in [
+            (egui::TextStyle::Body, 15.0),
+            (egui::TextStyle::Button, 15.0),
+            (egui::TextStyle::Small, 13.0),
+            (egui::TextStyle::Heading, 20.0),
+        ] {
+            if let Some(f) = s.text_styles.get_mut(&style) {
+                f.size = size;
+            }
+        }
+        s.spacing.button_padding = Vec2::new(12.0, 6.0);
+        s.spacing.item_spacing = Vec2::new(8.0, 6.0);
+    });
+}
+
+/// A fixed-width, left-aligned cell in a journal row.
+fn column(ui: &mut Ui, width: f32, label: egui::Label) {
+    ui.allocate_ui_with_layout(Vec2::new(width, 18.0), Layout::left_to_right(Align::Min), |ui| {
+        ui.set_width(width);
+        ui.add(label);
+    });
+}
+
+fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("semibold".into()))
+}
+
+/// The turn's progress: a track with the bar in it.
+fn bar(ui: &mut Ui, share: f32, t: &Theme) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(4), t.track);
+    if share > 0.0 {
+        let mut done = rect;
+        done.set_width(rect.width() * share);
+        p.rect_filled(done, CornerRadius::same(4), t.bar);
+    }
+}
+
+/// The status card's facts in small groups; a row without a value is left out, and so is an empty group.
+fn facts(ui: &mut Ui, snap: &Snapshot, running: bool, t: &Theme) {
+    let rotation = snap.steps.get(snap.idx).filter(|_| running).map(|(skill, target, _)| {
+        let target = if target.is_empty() { String::new() } else { format!(" {target}") };
+        format!("step {} of {}: {skill}{target}", snap.idx + 1, snap.steps.len())
+    });
+    let skipped = (!snap.skip_reason.is_empty()).then(|| snap.skip_reason.clone());
+    let gold = snap.gold.map(|g| format!("{} GP", thousands(g)));
+    let bank = snap.bank.map(|(used, max)| format!("{used} / {max} slots"));
+    let gp_hour = snap.gp_hour.map(|g| format!("{} GP/hr (the game's figure)", thousands(g)));
+    let key = snap.steps.get(snap.idx).map(|(s, tg, _)| format!("{s} {tg}").trim().to_string()).unwrap_or_default();
+    let rate = snap.gp_rate.get(&key).map(|r| format!("{r:.0} GP/min on average"));
+    type Rows<'a> = Vec<(&'a str, Option<String>)>;
+    let groups: [(&str, Rows); 3] = [
+        ("Activity", vec![("Rotation", rotation), ("Last skip", skipped)]),
+        ("Stock", vec![("Gold", gold), ("Bank", bank)]),
+        ("Earnings", vec![("Now", gp_hour), ("This activity", rate)]),
+    ];
+    for (title, rows) in groups {
+        let rows: Vec<(&str, String)> = rows.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))).collect();
+        if rows.is_empty() {
+            continue;
+        }
+        ui.add_space(10.0);
+        ui.label(RichText::new(title).font(semibold(14.0)));
+        egui::Grid::new(title).num_columns(2).min_col_width(104.0).spacing([12.0, 2.0]).show(ui, |ui| {
+            for (k, v) in rows {
+                ui.label(RichText::new(k).color(t.muted));
+                ui.add(egui::Label::new(v).wrap());
+                ui.end_row();
+            }
+        });
+    }
+}
+
+/// The next enabled step after `idx`, as (skill, target).
+fn next_enabled(steps: &[(String, String, bool)], idx: usize) -> Option<(String, String)> {
+    (1..=steps.len()).map(|i| &steps[(idx + i) % steps.len()]).find(|s| s.2).map(|s| (s.0.clone(), s.1.clone()))
+}
+
+/// "Last 24 hours: ..." over the journal.
+fn summary(events: &[Event]) -> String {
+    if events.is_empty() {
+        return String::new();
+    }
+    let day = now() - 86400.0;
+    let recent: Vec<&Event> = events.iter().filter(|e| e.t >= day).collect();
+    let count = |k: &str| recent.iter().filter(|e| e.kind == k).count();
+    format!(
+        "Last 24 hours: {} sales, {} purchases, {} levels gained, {} lines",
+        count("sold"),
+        count("bought"),
+        count("level"),
+        recent.len()
+    )
+}
+
+fn clock(t: f64) -> String {
+    Local.timestamp_opt(t as i64, 0).single().map_or(String::new(), |w| w.format("%H:%M").to_string())
+}
+
+fn fmt_secs(sec: f64) -> String {
+    let s = sec.round() as i64;
+    if s >= 3600 {
+        format!("{} h {} min", s / 3600, (s % 3600) / 60)
+    } else if s >= 60 {
+        format!("{} min", (s + 30) / 60)
+    } else {
+        format!("{s} s")
+    }
+}
+
+fn thousands(n: i64) -> String {
+    let digits = n.abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n < 0 { format!("-{out}") } else { out }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_helpers() {
+        assert_eq!(thousands(1234567), "1,234,567");
+        assert_eq!(thousands(-950), "-950");
+        assert_eq!(fmt_secs(90.0), "2 min");
+        assert_eq!(fmt_secs(3720.0), "1 h 2 min");
+        let steps = vec![("A".into(), "".into(), true), ("B".into(), "x".into(), false), ("C".into(), "".into(), true)];
+        assert_eq!(next_enabled(&steps, 0), Some(("C".into(), "".into())));
+        assert_eq!(next_enabled(&steps, 2), Some(("A".into(), "".into())));
+    }
+}

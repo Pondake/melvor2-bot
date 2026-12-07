@@ -62,7 +62,8 @@ into bars by rule. No game files are modified.
 
 - `rust/`: a Rust port in progress (Cargo workspace, design in `rust/ARCHITECTURE.md`). Not shipped and
   not used by the bot. So far only read-only: `cargo run --release -p melvor-probe` reads the live status
-  bar (`--frame <png>` reads a saved frame, `--save <png>` keeps the frame it read). Never publish a Rust
+  bar (`--frame <png>` reads a saved frame, `--save <png>` keeps the frame it read). `cargo run --release -p
+  melvor-gui` opens its control window (`melvor-rust-gui`; never start it next to a running bot). Never publish a Rust
   build under a `v*` tag or as `MelvorBot.exe`: the self-updater would install it.
 
 ## Pitfalls

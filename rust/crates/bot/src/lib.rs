@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -82,6 +82,59 @@ impl Controls {
         }
         self.stop.load(Ordering::SeqCst)
     }
+}
+
+/// Ctrl+Alt+P pause/resume, Ctrl+Alt+Q stop, on a thread of their own (hotkeys belong to a thread).
+pub fn hotkeys(ctl: Arc<Controls>) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey};
+    use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+    std::thread::spawn(move || unsafe {
+        let mods = MOD_ALT | MOD_CONTROL | MOD_NOREPEAT;
+        if RegisterHotKey(None, 1, mods, 'P' as u32).is_err() || RegisterHotKey(None, 2, mods, 'Q' as u32).is_err() {
+            warn!("could not register Ctrl+Alt+P / Ctrl+Alt+Q (in use?)");
+        }
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.message == WM_HOTKEY {
+                match msg.wParam.0 {
+                    1 => ctl.toggle_pause(),
+                    2 => {
+                        info!("stop requested (Ctrl+Alt+Q)");
+                        ctl.stop.store(true, Ordering::SeqCst);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+}
+
+/// What the window shows, published by the bot after every tick (the window never calls into the game).
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    /// "Starting", "Running", "Paused", "Yielding" (the user plays), "Waiting", "Stopped".
+    pub state: String,
+    /// The rotation: (skill, target, enabled).
+    pub steps: Vec<(String, String, bool)>,
+    pub idx: usize,
+    /// When the current turn began and how long it runs (seconds; 0 = until its goal or for good).
+    pub started_at: f64,
+    pub duration: f64,
+    /// The status bar: skill and what it works on.
+    pub skill: Option<String>,
+    pub detail: Option<String>,
+    pub bank: Option<(u64, u64)>,
+    pub gp_hour: Option<i64>,
+    /// Gold from the save.
+    pub gold: Option<i64>,
+    pub levels: BTreeMap<String, u32>,
+    /// The newest journal lines, oldest first.
+    pub events: Vec<Event>,
+    /// Activity -> GP per minute.
+    pub gp_rate: BTreeMap<String, f64>,
+    /// Why the last step was skipped, if it was.
+    pub skip_reason: String,
+    pub dry_run: bool,
 }
 
 /// Where the rotation is, for the state file: a restart carries on from here.
@@ -315,6 +368,8 @@ pub struct Bot<S: FrameSource + InputTarget> {
     combat: combat::CombatRun,
     armour: armour::ArmourRun,
     ranged: ranged::RangedRun,
+    /// What the window shows, refreshed after every tick.
+    pub view: Arc<Mutex<Snapshot>>,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -367,6 +422,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             combat: Default::default(),
             armour: Default::default(),
             ranged: Default::default(),
+            view: Default::default(),
         }
     }
 
@@ -916,6 +972,44 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         Ok(())
     }
 
+    /// Refresh what the window shows.
+    pub fn publish(&mut self) {
+        let state = match self.state {
+            _ if self.ctl.stop.load(Ordering::SeqCst) => "Stopped",
+            RunState::Starting => "Starting",
+            RunState::Running => "Running",
+            RunState::Paused => "Paused",
+            RunState::Yielding => "Yielding",
+            RunState::Waiting => "Waiting",
+        };
+        let st = self.status.as_ref();
+        let snap = Snapshot {
+            state: state.into(),
+            steps: self
+                .cfg
+                .rotation
+                .iter()
+                .map(|s| (s.skill.clone(), s.target.clone().unwrap_or_default(), s.is_enabled()))
+                .collect(),
+            idx: self.idx,
+            started_at: self.started_at,
+            duration: self.duration,
+            skill: st.and_then(|s| s.skill.clone()),
+            detail: st.map(|s| s.detail.clone()).filter(|d| !d.is_empty()),
+            bank: st.and_then(|s| s.bank_used.zip(s.bank_max)),
+            gp_hour: st.and_then(|s| s.gp_hour),
+            gold: self.save.as_ref().map(|s| s.header.gp),
+            levels: self.levels.clone(),
+            events: self.rs.events.iter().rev().take(300).rev().cloned().collect(),
+            gp_rate: self.rs.gp_rate.clone(),
+            skip_reason: self.skip_reason.clone(),
+            dry_run: self.g.dry_run,
+        };
+        if let Ok(mut v) = self.view.lock() {
+            *v = snap;
+        }
+    }
+
     /// The loop. `max_ticks` 0 = until stopped.
     pub fn run(&mut self, max_ticks: u64) {
         self.g.guard = Some(self.make_guard());
@@ -925,6 +1019,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         while !self.ctl.stop.load(Ordering::SeqCst) && (max_ticks == 0 || done < max_ticks) {
             if self.ctl.paused.load(Ordering::SeqCst) {
                 self.state = RunState::Paused;
+                self.publish();
                 self.ctl.wait(0.5);
                 continue;
             }
@@ -973,6 +1068,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     }
                 },
             };
+            self.publish();
             if self.ctl.wait(pause) {
                 break;
             }
@@ -981,6 +1077,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             warn!("bot stopped while {skill} runs: nobody watches the HP or eats now");
         }
         info!("bot stopped");
+        self.publish();
     }
 }
 

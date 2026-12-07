@@ -52,10 +52,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let Some(mut q) = self.g.read_quest(false)? else { return Ok(()) };
         let old = self.rs.quest.clone().unwrap_or_default();
         let same_step = old.quest == q.quest && old.step == q.step;
-        if q.need.is_some() && !(same_step && old.item.is_some()) {
-            if let Some(again) = self.g.read_quest(true)? {
-                q = again;
-            }
+        if q.need.is_some()
+            && !(same_step && old.item.is_some())
+            && let Some(again) = self.g.read_quest(true)?
+        {
+            q = again;
         }
         if q.claimed || q.started {
             let what = if q.claimed { "complete: rewards claimed" } else { "started" };
