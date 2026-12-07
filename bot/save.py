@@ -290,6 +290,21 @@ class Save:
             self._keyed = keyed
         return self._keyed.get(name_key(name.rsplit(":", 1)[-1] if name.startswith(NS) else name))
 
+    def ever_had(self, item_id: str) -> bool:
+        """Whether the item was ever found: a bank stack (placeholders too), a Toolbelt slot, or the bank's
+        statistics. A worn Toolbelt item leaves no placeholder (the Balaclava had no stack at all)."""
+        full = item_id if item_id.startswith(NS) else NS + item_id
+        if any(s.item == full for s in self.bank()):
+            return True
+        raw = full.encode("utf-8")
+        needle = bytes([len(raw)]) + raw  # a BinaryWriter string: its length first (one byte below 128)
+        for ent, comps in self.components.items():
+            for key, r in comps.items():
+                if key == "Toolbelt" or (ent == NS + "Bank" and key == "Statistics"):
+                    if needle in bytes(r.data[r.pos:r.end]):
+                        return True
+        return False
+
     def selected_food(self, activity: str) -> str | None:
         """The food item id selected for "Combat", "Thieving" or "Agility" (eaten straight from the bank)."""
         r = self.component(activity, "Food")

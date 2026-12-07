@@ -17,8 +17,8 @@ import time
 
 from .game import GRIDS, SKILLS, Game, Status, Vitals, norm, parse_amount, same_item, similar
 from .window import GameWindow, GameWindowError
-from . import desktop, steam
-from .save import SaveWatch
+from . import desktop, gamedata, steam
+from .save import SaveWatch, display_name
 from .paths import RESOURCES, ROOT, use_root
 
 CONFIG_PATH = ROOT / "config.json"
@@ -247,6 +247,9 @@ class Bot:
         self.game_build: str | None = None    # Steam build id of the installed game, last seen
         # The game's own save file: exact food counts, levels and bank counts where OCR misread them.
         self.saves = SaveWatch()
+        self._game_data: dict | None = None  # facts from the game's own exe (gamedata.py), read in a thread
+        self._game_data_loading = False
+        self.game_data()
         self.food_changed_at: dict[str, float] = {}  # activity -> when the bot last equipped food for it
         self.save_cmp: dict[str, list[int]] = {}     # what -> [agreed with OCR, differed]
         self.save_cmp_logged = time.time()
@@ -1941,7 +1944,7 @@ class Bot:
         want = str(self.current.get("target", "") or "").strip()
         m = re.fullmatch(r"min\s*(\d+)\s*%?", want, re.I)
         min_success = float(m.group(1)) if m else tcfg.get("min_success", 50)
-        if want.lower() == "safest" or (want and not m and want.lower() not in ("auto", "best")):
+        if want.lower() == "safest" or (want and not m and want.lower() not in ("auto", "best", "uniques")):
             self.best_thieving_location(min_success)  # keeps the survey fresh
             spots = self.thief_survey.get("spots", {})
             if want.lower() == "safest":
@@ -1966,6 +1969,19 @@ class Bot:
                     self.target_name = name
                     if self.announced != f"Thieving: {name}":
                         self.event("activity", f"Thieving the {name} for herb seeds (the herb plots are empty)")
+                    return True
+        if want.lower() == "uniques":
+            # The user wants every NPC's unique, not 28 of one (Craftsman's Monocle): the safe target with a
+            # Toolbelt unique not found yet and the most xp per second; none left -> the usual best xp.
+            pick = self.unique_target(min_success, v.hp_max)
+            if pick and self.g.go_thieving_location(pick[0]):
+                name = self.g.start_thieving_npc(pick[1], min_success)
+                if name:
+                    self.target_name = name
+                    if getattr(self, "unique_noted", "") != name:
+                        self.unique_noted = name
+                        self.event("activity", f"Thieving: {name} in {pick[0]} for {', '.join(pick[2])} "
+                                               "(not found yet)")
                     return True
         others = self.best_thieving_location(min_success)
         stall = self.stall_turn()
@@ -2046,6 +2062,61 @@ class Bot:
                 if s is not None and s >= min_success:
                     by_loc[loc] = max(by_loc.get(loc, 0.0), self.thief_rate(s, x, secs, stun))
         return [loc for loc, _ in sorted(by_loc.items(), key=lambda kv: -kv[1]) if not best or loc != best[1]]
+
+    def game_data(self) -> dict:
+        """Facts from the game's exe (thieving targets, their uniques and max hits). The first read of a new
+        game build takes ~15 s, so it runs in a thread; until it is done this gives {}."""
+        if self._game_data is None and not self._game_data_loading:
+            self._game_data_loading = True
+
+            def run():
+                try:
+                    self._game_data = gamedata.load()
+                except Exception:  # noqa: BLE001 - without it "uniques" falls back to best xp
+                    log.exception("gamedata: failed")
+                    self._game_data = {}
+            threading.Thread(target=run, name="gamedata", daemon=True).start()
+        return self._game_data or {}
+
+    def unique_target(self, min_success: float, hp_max: int | None = None) -> tuple[str, str, list[str]] | None:
+        """For the Thieving target "uniques": (location, name, [missing uniques]) of the surveyed target with at
+        least `min_success` whose Toolbelt unique (Fisherman's Raincoat) the save has never seen, the most xp
+        per second first. A target whose max hit reaches 0.9x the auto-eat line is left out."""
+        self.best_thieving_location(min_success)  # keeps the survey fresh
+        data = self.game_data().get("thieving", {})
+        save = self.saves.get(max_age=24 * 3600)
+        if not data or save is None:
+            log.info("thieving: uniques unknown (%s) - best xp", "no game data" if not data else "no save")
+            return None
+        line = (getattr(self, "auto_line", None)
+                or (hp_max or getattr(self, "hp_max_seen", None) or 0) * 0.25)
+        stun = self.cfg.get("thieving", {}).get("stun_seconds", 3.0)
+        best, risky = None, []
+        for loc, npcs in self.thief_survey.get("spots", {}).items():
+            for n, s, x, secs in npcs:
+                if s is None or s < min_success:
+                    continue
+                key = max(data, key=lambda k: similar(k, n))
+                if similar(key, n) < 0.9:
+                    continue
+                info = data[key]
+                missing = [u for u in info.get("uniques", []) if not save.ever_had(u)]
+                if not missing:
+                    continue
+                hit = max(info.get("damage") or 0, self.max_hits.get(n, 0))
+                if line and hit >= line * 0.9:
+                    risky.append(f"{n} ({hit})")
+                    continue
+                rate = self.thief_rate(s, x or info.get("xp"), secs or (info.get("interval") or 3000) / 1000, stun)
+                if not best or rate > best[0]:
+                    best = (rate, loc, n, [display_name(u) for u in missing])
+        summary = (f"{best[2]} in {best[1]} for {', '.join(best[3])}" if best else "none left within reach")
+        if risky:
+            summary += f"; max hit too high: {', '.join(risky)}"
+        if summary != getattr(self, "unique_summary", ""):
+            self.unique_summary = summary
+            log.info("thieving uniques: %s", summary)
+        return (best[1], best[2], best[3]) if best else None
 
     def stall_turn(self) -> tuple[str, str] | None:
         """The stall to steal from now, or None for the best NPC. Stalls give less xp per second but have loot
