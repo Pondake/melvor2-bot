@@ -1730,6 +1730,14 @@ class Bot:
             # between two looks: a Crafting Stall (max hit 109, auto-eat 98) left HP at 101-117 of 400 six
             # times in ten minutes. Keep a hit and a half in hand.
             limit = max(limit, round(max_hit * 1.6))
+            # A stall turn on a stall not seen before learns its max hit only here: Capital Seed Stall (135,
+            # auto-eat 103) ran on for four more minutes, HP down to 103 of 400. Leave the stall turn now.
+            phase = getattr(self, "thief_phase", None)
+            if phase and phase[0] == "stall" and key and same_item(key, phase[2] or key):
+                log.warning("thieving: %s hits up to %d, over the auto-eat line %d - ending the stall turn", key, max_hit, auto)
+                self.thief_phase = ["npc", time.time(), ""]
+                self.save_state()
+                self.verify = True  # the next tick picks the best NPC; stall_turn now leaves this stall out
         if (auto, max_hit) != getattr(self, "last_markers", None):
             self.last_markers = (auto, max_hit)
             log.info("HP bar: auto-eat at %s, max hit %s -> the bot eats below %d", auto, max_hit, limit)
