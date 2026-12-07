@@ -347,6 +347,11 @@ impl<S: FrameSource + InputTarget> ScaledWindow<S> {
         self.raw.restore()
     }
 
+    pub fn close(&mut self) {
+        self.kept = None;
+        self.raw.close()
+    }
+
     /// A real-mouse stretch that takes scaled-frame coordinates.
     pub fn real_mouse(&mut self) -> Result<RealMouse> {
         self.kept = None;

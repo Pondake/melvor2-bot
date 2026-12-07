@@ -91,6 +91,12 @@ The game crate never knows about the rotation; the bot crate never touches pixel
 - The GUI gets a snapshot (`Bot.view`, an `Arc<Mutex<Snapshot>>`, filled by `Bot::publish` after every
   loop pass, while paused and at stop); it never calls into the game.
 - Logging: `tracing` with a file writer in the same line format as `logs/bot.log`.
+- Game start (`bot/src/steam.rs`): no window and no `Melvor2.exe` opens `steam://rungameid/3218350` at most
+  every `game_launch.retry_minutes`; a window unreadable for `restart_hung_minutes` gets `WM_CLOSE`, then
+  `taskkill`; a window that appears is watched (`start_screen`) until the game or Character Selection shows.
+- Rotation guards as in Python: `every_hours` (`RustState.step_runs`), the bank guard (`SAFE_WHEN_FULL`,
+  `known_card` for card skills, Cooking only food in stock) and the Woodcutting / Mining watchdog
+  (`card_mismatch`, `mismatch_minutes`).
 
 ### gui
 

@@ -78,6 +78,8 @@ pub trait InputTarget {
     fn restore(&mut self) -> Result<()> {
         Ok(())
     }
+    /// Ask the game to quit (WM_CLOSE), as its close button does.
+    fn close(&mut self) {}
 }
 
 fn lparam_xy(x: i32, y: i32) -> LPARAM {
@@ -231,6 +233,10 @@ impl InputTarget for GameWindow {
 
     fn restore(&mut self) -> Result<()> {
         GameWindow::restore(self)
+    }
+
+    fn close(&mut self) {
+        GameWindow::close(self)
     }
 }
 

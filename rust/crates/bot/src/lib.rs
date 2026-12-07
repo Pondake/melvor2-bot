@@ -38,6 +38,7 @@ mod ranged;
 mod recipes;
 mod shop;
 mod smithing;
+mod steam;
 mod thieving;
 
 pub use activities::{HuntSurvey, hunt_order};
@@ -259,6 +260,9 @@ pub struct RustState {
     /// Item -> when its price could not be read (no Sell block, not found): not queued again for a day.
     #[serde(default)]
     pub price_failed: BTreeMap<String, f64>,
+    /// Low-priority step ("Woodcutting best Bush", `every_hours`) -> when it last started.
+    #[serde(default)]
+    pub step_runs: BTreeMap<String, f64>,
     /// Farming tab -> gold price of its next plot for sale.
     #[serde(default)]
     pub plot_prices: BTreeMap<String, i64>,
@@ -323,6 +327,32 @@ pub fn minutes_range(step: &Step) -> (f64, f64) {
         }
         _ => (0.0, 0.0),
     }
+}
+
+/// With a (nearly) full bank a new kind of item is lost. These only add to stacks that exist already (Mining
+/// and Woodcutting on a card done before, Firemaking, Cooking a food already in stock) or rarely give items
+/// at all (Astrology).
+pub const SAFE_WHEN_FULL: &[&str] = &["Mining", "Woodcutting", "Firemaking", "Cooking", "Astrology"];
+
+/// The card to use while the bank is full: the last one done before that fits the target ("best Tree" keeps
+/// to trees, a name keeps to that card). None when no card was done before: its items would have no place.
+pub fn known_card(known: &[String], target: &str) -> Option<String> {
+    let words: Vec<&str> = target.split_whitespace().collect();
+    let first = words.first().map(|w| w.to_lowercase()).unwrap_or_default();
+    let kind = if words.len() > 1 && first == "best" { words[1].to_lowercase() } else { String::new() };
+    let choosing = ["best", "least", "random"].contains(&first.as_str());
+    known
+        .iter()
+        // 0.9, not 0.8: "Oak Tree" and "Teak Tree" score 0.82.
+        .rfind(|n| (kind.is_empty() || n.to_lowercase().contains(&kind)) && (choosing || similar(n, target) >= 0.9))
+        .cloned()
+}
+
+/// The watchdog: the status bar shows another card than the step started ("Oak Tree" while it wants "Teak
+/// Tree"). An icon scrap after the name ("Copper Ore Ill") is no mismatch.
+pub fn card_mismatch(want: &str, detail: &str) -> bool {
+    let squash = |s: &str| s.to_lowercase().replace(' ', "");
+    !want.is_empty() && !detail.is_empty() && similar(detail, want) < 0.9 && !squash(detail).contains(&squash(want))
 }
 
 /// "Mining best": a step's skill and target, as the window and the skip notes name it.
@@ -392,6 +422,10 @@ pub struct Bot<S: FrameSource + InputTarget> {
     pub inbox: Arc<Mutex<Option<Config>>>,
     /// Step key ("Mining best") -> (reason, when) of its last skip, for the window's notes.
     last_skips: BTreeMap<String, (String, f64)>,
+    /// Starting and restarting the game.
+    launch: steam::GameLaunch,
+    /// Since when the status bar shows another card than the step started (the watchdog).
+    mismatch_since: Option<f64>,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -447,6 +481,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             view: Default::default(),
             inbox: Default::default(),
             last_skips: BTreeMap::new(),
+            launch: Default::default(),
+            mismatch_since: None,
         }
     }
 
@@ -718,6 +754,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.skip_reason = "switched off".into();
             return Ok(false);
         }
+        let guard = self.bank_full();
+        if guard && !SAFE_WHEN_FULL.contains(&skill) {
+            self.skip_reason = format!("bank full: {skill} could bring new kinds of items");
+            return Ok(false);
+        }
         if let Some(cond) = step.rest.get("only_while_below").and_then(Value::as_array)
             && let (Some(other), Some(goal)) = (cond.first().and_then(Value::as_str), cond.get(1).and_then(Value::as_u64))
             && let Some(level) = self.levels.get(other)
@@ -726,6 +767,17 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.skip_reason = format!("{other} is level {level}, no longer needed");
             self.last_reselect = now();
             return Ok(false);
+        }
+        // A low-priority step starts at most once per `every_hours`. Only when the turn begins: a level-up
+        // re-check in the middle of the turn found its own start "too recent" and cut the turn short.
+        if let Some(every) = step.rest.get("every_hours").and_then(Value::as_f64).filter(|e| *e > 0.0) {
+            let last = self.rs.step_runs.get(&step_key(&step)).copied().unwrap_or(0.0);
+            if now() - last < every * 3600.0 && last < self.started_at - 5.0 {
+                let left = (every * 3600.0 - (now() - last)) / 3600.0;
+                self.skip_reason = format!("low priority: again in {left:.1} h");
+                self.last_reselect = now();
+                return Ok(false);
+            }
         }
         if let Some((have, goal)) = self.until_reached(&step) {
             self.skip_reason = format!("{have} {} in the bank, goal {goal} reached", until_item(&step));
@@ -746,6 +798,19 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 saving // a Shop goal's material, or Normal Logs for the ranch
             } else if skill == "Mining" && target.split_whitespace().next() == Some("smeltable") {
                 self.smeltable_ore()?.unwrap_or_else(|| "best Ore Vein".into())
+            } else {
+                target
+            };
+            let target = if guard && skill != "Astrology" {
+                // No upgrades now: only a card done before, so its items already have a place.
+                let known = self.rs.known_targets.get(skill).cloned().unwrap_or_default();
+                match known_card(&known, &target) {
+                    Some(card) => card,
+                    None => {
+                        self.skip_reason = format!("bank full: no {skill} card done before");
+                        return Ok(false);
+                    }
+                }
             } else {
                 target
             };
@@ -788,6 +853,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.skip_reason.clear();
         if self.start_current()? {
             (self.failures, self.skips) = (0, 0);
+            let key = step_key(self.current());
+            if self.current().rest.get("every_hours").is_some() {
+                self.rs.step_runs.insert(key.clone(), now());
+                self.save_state();
+            }
+            self.last_skips.remove(&key);
             let doing = match self.target_name.as_str() {
                 "" => self.current().skill.clone(),
                 t => format!("{}: {t}", self.current().skill),
@@ -974,6 +1045,21 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         {
             self.level = Some(m);
         }
+        // Watchdog: the card the step started must be what the game does. On 2026-12-03 the step said Teak Tree
+        // while the game cut Oak Tree for 10 hours and every check reported "already running".
+        let detail = st.detail.clone();
+        if (skill == "Woodcutting" || skill == "Mining") && card_mismatch(&self.target_name, &detail) {
+            let since = *self.mismatch_since.get_or_insert(t);
+            if t - since >= self.num("mismatch_minutes", 15.0) * 60.0 {
+                let want = self.target_name.clone();
+                warn!("watchdog: the step runs {want} but the game does {detail} - starting it again");
+                self.event("warn", &format!("{skill}: the step wants {want}, the game does {detail}; started it again"));
+                self.mismatch_since = Some(t);
+                self.verify = true; // forces the target check below
+            }
+        } else {
+            self.mismatch_since = None;
+        }
         let reselect = self.num("reselect_minutes", 10.0) * 60.0;
         // Fishing has no periodic check: its survey is slow and it moves only for a new best spot.
         if self.verify || leveled || (skill != "Fishing" && t - self.last_reselect >= reselect) {
@@ -1120,8 +1206,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     info!("you left the game alone - carrying on");
                 }
                 self.state = RunState::Running;
+                self.wait_for_start_screen()?;
                 self.tick()
             })();
+            if result.is_ok() {
+                self.launch.capture_failed_since = 0.0;
+            }
             let pause = match result {
                 // During a fight look again almost at once: HP can drop a third between two slow looks.
                 Ok(()) if self.fighting() => melvor_game::nav::uniform(0.2, 0.5),
@@ -1148,6 +1238,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     Some(we) => {
                         warn!("{we} - retry in 10 s");
                         self.state = RunState::Waiting;
+                        match we.kind {
+                            WindowErrorKind::NotFound => self.ensure_game(),
+                            WindowErrorKind::CaptureFailed => self.restart_hung_game(),
+                            WindowErrorKind::Minimized => {}
+                        }
                         10.0
                     }
                     None => {
@@ -1189,5 +1284,24 @@ mod tests {
         assert_eq!(until_item(&step(r#"{"skill":"Woodcutting","target":"Teak Tree","until":5000}"#)), "Teak Log");
         assert_eq!(until_item(&step(r#"{"skill":"Mining","target":"Iron Ore","until":3250}"#)), "Iron Ore");
         assert_eq!(until_item(&step(r#"{"skill":"Smithing","target":"x","item":"Iron Bar"}"#)), "Iron Bar");
+    }
+
+    #[test]
+    fn bank_full_keeps_to_known_cards() {
+        let known: Vec<String> = ["Normal Tree", "Oak Tree", "Flax Bush"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(known_card(&known, "best Tree").as_deref(), Some("Oak Tree"));
+        assert_eq!(known_card(&known, "best").as_deref(), Some("Flax Bush"));
+        assert_eq!(known_card(&known, "Oak Tree").as_deref(), Some("Oak Tree"));
+        assert_eq!(known_card(&known, "Teak Tree"), None); // a card never done: its logs would have no place
+        assert_eq!(known_card(&[], "best"), None);
+    }
+
+    #[test]
+    fn watchdog_sees_another_card() {
+        assert!(card_mismatch("Teak Tree", "Oak Tree"));
+        assert!(!card_mismatch("Teak Tree", "Teak Tree"));
+        assert!(!card_mismatch("Copper Ore", "Copper Ore Ill"));
+        assert!(!card_mismatch("", "Oak Tree"));
+        assert!(!card_mismatch("Oak Tree", ""));
     }
 }

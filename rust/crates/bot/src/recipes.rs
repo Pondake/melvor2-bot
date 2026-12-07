@@ -2,8 +2,7 @@
 //! `start_firemaking`, `tend_fire` and `start_recipe_skill` (Fletching, Runecrafting, Crafting,
 //! Herblore, Smithing).
 //!
-//! Not ported yet: the recipe index (a named target reads every category, not only its own), vial
-//! supplies for Herblore, waiting fish for Cooking, the bank guard, and the Sacrificial Anvil (always off).
+//! Not ported yet: vial supplies for Herblore and the Sacrificial Anvil (always off).
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -93,7 +92,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if !recipes.is_empty() {
             self.save_state();
         }
-        let ready: Vec<&Recipe> = recipes.iter().filter(|r| r.raw >= min_raw).collect();
+        let full = self.bank_full();
+        // With a full bank only food already in stock: a food never made is a new item, and would be lost.
+        let ready: Vec<&Recipe> =
+            recipes.iter().filter(|r| r.raw >= min_raw && (!full || r.stock.unwrap_or(0) > 0)).collect();
         if ready.is_empty() {
             self.skip_reason = "nothing to cook".into();
             return Ok(false);
