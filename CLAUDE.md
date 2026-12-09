@@ -879,6 +879,10 @@ into bars by rule. No game files are modified.
 - Bank tab spacing (`_bank_tabs`) ignores gaps under px(50) and returns at most 16 tabs: two readings of one tab a
   few px apart became the step, ~300 "Tab ?" guesses followed, and one food lookup clicked them for 12 minutes
   while Thieving ran unwatched (game window 1364 px wide).
+- Bank tabs wrap into a second row (Tab 9 under Tab 1): the item grid starts under the lowest row
+  (`_bank_row_y`, from `bank_tab_bottom`). With the old "first tab row + 116" every cell click landed above
+  the item, the panel kept the item clicked before, and Salmon Sushi and Mithril gear were "not found".
+  A search that finds nothing saves `logs/bank_not_found.png`.
 - Bank tabs are placed by position, never by number: the user reordered them ("Tab 1, Tab 3, Tab 2")
   and the number-based spacing put "Tab 1" in the sidebar, so a cell click opened Combat.
 - Recipe categories are found with `read_union`: a single read missed "Arrows" at UI scale 0.81, so
