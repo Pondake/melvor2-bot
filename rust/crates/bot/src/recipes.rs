@@ -2,7 +2,7 @@
 //! `start_firemaking`, `tend_fire` and `start_recipe_skill` (Fletching, Runecrafting, Crafting,
 //! Herblore, Smithing).
 //!
-//! Not ported yet: vial supplies for Herblore and the Sacrificial Anvil (always off).
+//! Not ported yet: vial supplies for Herblore.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -229,8 +229,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let t = now();
             order.retain(|r| t - self.rs.failed_recipes.get(&format!("{skill}|{}", r.name)).copied().unwrap_or(0.0) > 7200.0);
         }
-        // The Sacrificial Anvil destroys what is made; not ported yet, so it stays off.
-        self.g.recipes.anvil_want = false;
+        // A Smithing step for pure xp may use the Sacrificial Anvil ("anvil": true): outputs are destroyed for
+        // their sale value, with a chance of 1.1x xp or 1.1x value. Never on a step whose items are needed.
+        self.g.recipes.anvil_want = skill == "Smithing" && anvil_allowed(step, &self.cfg.rotation);
         for r in order {
             if !self.g.create_recipe(skill, &r)? || self.g.dry_run {
                 continue;
@@ -261,11 +262,44 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 }
 
+/// May this Smithing step run with the Sacrificial Anvil on? Only when it asks for it, has no until goal and
+/// does not burn bars another step stockpiles ("Smithing: Mithril Bar", an until step on them). A bar
+/// target is made from ore, so only gear checks the bars: Python checked bar targets too, and the step's own
+/// "Iron Bar" then reserved its bars and the anvil never came on.
+pub(crate) fn anvil_allowed(step: &Step, rotation: &[Step]) -> bool {
+    if !step.rest.get("anvil").and_then(Value::as_bool).unwrap_or(false) || step.rest.contains_key("until") {
+        return false;
+    }
+    let target = step.target.as_deref().unwrap_or("").trim();
+    if target.ends_with(" Bar") {
+        return true;
+    }
+    match target.split_whitespace().next() {
+        Some(tier) => !crate::armour::bar_reserved(rotation, tier),
+        None => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use melvor_ocr::Line;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn anvil_only_for_pure_xp_steps() {
+        let step = |v: serde_json::Value| serde_json::from_value::<Step>(v).unwrap();
+        let bars = step(serde_json::json!({"skill": "Smithing", "target": "Iron Bar", "anvil": true}));
+        let plate = step(serde_json::json!({"skill": "Smithing", "target": "Mithril Platebody", "anvil": true}));
+        let stock = step(serde_json::json!({"skill": "Smithing", "target": "Mithril Bar", "until": 500}));
+        // A bar step burns what it smelts from ore, even though its own target names the bar.
+        assert!(anvil_allowed(&bars, std::slice::from_ref(&bars)));
+        assert!(anvil_allowed(&plate, std::slice::from_ref(&plate)));
+        // Never with a goal, without the tick, or on bars another step stockpiles.
+        assert!(!anvil_allowed(&stock, std::slice::from_ref(&stock)));
+        assert!(!anvil_allowed(&step(serde_json::json!({"skill": "Smithing", "target": "Iron Bar"})), &[]));
+        assert!(!anvil_allowed(&plate, &[plate.clone(), stock.clone()]));
+    }
 
     fn r(name: &str, category: &str, raw: i64, need: i64, xp: i64) -> Recipe {
         let mut r = Recipe::new(name, category, Line { text: name.into(), x: 0, y: 0, w: 1, h: 1 }, raw);
