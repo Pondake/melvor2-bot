@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from . import ocr
+from . import ocr, paths
 from .ocr import Line
 from .window import GameWindow, ScaledWindow
 
@@ -3618,7 +3618,7 @@ class Game:
                 time.sleep(1.5)
         log.warning("bank: page did not open")
         try:  # keep what the screen looked like, to find out what was in the way
-            Image.fromarray(self.img).save(pathlib.Path(__file__).resolve().parent.parent / "logs" / "bank_not_open.png")
+            Image.fromarray(self.img).save(paths.ROOT / "logs" / "bank_not_open.png")
         except OSError:
             pass
         return False
@@ -3720,6 +3720,10 @@ class Game:
         if panel is None:
             # Mackerel x371 on the Cooking page was "not found" in three results: log what they were.
             log.info("bank: %s not found (results: %s)", name, "; ".join(dict.fromkeys(self.bank_seen)) or "none")
+            try:  # keep the screen: Salmon Sushi in Tab 1 kept reading as the Salmon of Tab 5
+                Image.fromarray(self.img).save(paths.ROOT / "logs" / "bank_not_found.png")
+            except OSError:
+                pass
             self.bank_missing = name  # the search found nothing (not a bank that failed to open)
         return panel
 
@@ -3757,7 +3761,9 @@ class Game:
                     break
                 cell = Line(f"bank item {i + 1}", cx - self.px(12), row_y - self.px(12), self.px(24), self.px(24))
                 self.click(cell, "select bank item", settle=0.6)
-                for _ in range(2):
+                for look in range(2):
+                    if look:  # the click did not take (the panel still showed the item before): click again
+                        self.click(cell, "select bank item (again)", settle=0.9)
                     panel = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)
                     # The title line also holds the price ("Sardine [coin] 22") and can start with the
                     # icon read as letters ("o Trout 66"): compare the bare name.
@@ -3765,9 +3771,9 @@ class Game:
                     seen = " / ".join(t for t in titles if t)[:60] or "?"
                     # The panel can still show the item clicked before (Salmon Sushi in Tab 1 read as the
                     # Shrapnel Repellent Gloves of Tab 5): look again once.
-                    if not self.bank_seen or seen != self.bank_seen[-1] or any(same_gear(t, name, 0.9) for t in titles):
+                    before, self.panel_seen = getattr(self, "panel_seen", ""), seen
+                    if seen != before or any(same_gear(t, name, 0.9) for t in titles):
                         break
-                    time.sleep(0.8)
                 if any(same_gear(t, name, 0.9) for t in titles):
                     return panel
                 self.bank_seen.append(seen)
