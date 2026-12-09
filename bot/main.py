@@ -17,7 +17,8 @@ import time
 
 from .game import GRIDS, SKILLS, Game, Status, Vitals, norm, parse_amount, same_item, similar
 from .window import GameWindow, GameWindowError
-from . import desktop, steam
+from . import desktop, gamedata, steam
+from .save import SaveWatch, display_name
 from .paths import RESOURCES, ROOT, use_root
 
 CONFIG_PATH = ROOT / "config.json"
@@ -129,6 +130,23 @@ class Hotkeys(threading.Thread):
                     self.ctl.stop.set()
 
 
+QUEST_FIGHT = re.compile(r"Slay\s+([\dOo]+)\s*/\s*([\dOo]+)\s+(.+?)\s+using\s+(\w+)\s+Combat", re.I)
+
+
+def quest_task(text: str) -> str:
+    """A quest step's text as a short task for the user: "Slay 0 / 1 Tainted Treant in Combat" ->
+    "slay 1 Tainted Treant"; any other step keeps its own words (cut to 90 characters)."""
+    text = " ".join((text or "").split())
+    m = re.match(r"Slay\s+(?:([\dOo]+)\s*/\s*)?([\dOo]+)\s+(.+?)(?:\s+(?:in|with|using)\s+.*)?$", text, re.I)
+    if m:
+        num = lambda s: int(re.sub(r"[Oo]", "0", s))
+        left = num(m.group(2)) - (num(m.group(1)) if m.group(1) else 0)
+        return f"slay {max(left, 1)} {m.group(3).strip()}"
+    if not text:
+        return "open Quests in the game: this step needs you"
+    return text[:1].lower() + text[1:90] + ("…" if len(text) > 90 else "")
+
+
 class Bot:
     def __init__(self, game: Game, cfg: dict, controls: Controls):
         self.g = game
@@ -150,6 +168,7 @@ class Bot:
         self.thief_xp: dict = {}  # NPC or stall -> [xp per success, seconds per attempt], kept across surveys
         self.thief_phase: list = []  # ["npc" | "stall", since, stall name]: stalls get a share of the time
         self.stall_runs: dict[str, float] = {}  # stall -> when it was last stolen from
+        self.max_hits: dict[str, int] = {}  # Thieving target / monster -> max hit seen on the HP bar
         self.thief_best: tuple[str, str] | None = None  # (location, NPC or stall) the last survey ranking chose
         self.auto_eat_short: dict = {}  # last opponent whose max hit was above the auto-eat line
         self.too_hard: dict[str, dict] = {}  # monster -> {"t", "why"}: left because it ate the food too fast
@@ -226,6 +245,16 @@ class Bot:
         self.fire_logs: dict[str, int] = {}   # burnable logs in the bank, by recipe
         self.fire_next: int | None = None     # Firemaking level of the next log recipe
         self.game_build: str | None = None    # Steam build id of the installed game, last seen
+        # The game's own save file: exact food counts, levels and bank counts where OCR misread them.
+        self.saves = SaveWatch()
+        self._game_data: dict | None = None  # facts from the game's own exe (gamedata.py), read in a thread
+        self._game_data_loading = False
+        self.game_data()
+        self.food_changed_at: dict[str, float] = {}  # activity -> when the bot last equipped food for it
+        self.save_cmp: dict[str, list[int]] = {}     # what -> [agreed with OCR, differed]
+        self.save_cmp_logged = time.time()
+        self.save_cmp_last: dict[str, tuple] = {}     # what -> (OCR value, when) last logged
+        self.stock_synced_at = 0.0
         self.load_state()
         self.last_reselect = 0.0
         self.last_smelt_check = 0.0
@@ -282,11 +311,13 @@ class Bot:
         self.thief_xp = {k: v for k, v in data.get("thief_xp", {}).items() if (v[0] or 0) <= self.THIEF_XP_MAX}
         self.thief_phase = data.get("thief_phase", [])
         self.stall_runs = data.get("stall_runs", {})
+        self.max_hits = data.get("max_hits", {})
         self.auto_eat_short = data.get("auto_eat_short", {})
         self.too_hard = data.get("too_hard", {})
         self.drop_misread_too_hard()
         self.item_catalog = data.get("item_catalog", {})
         self.quest = data.get("quest", {})                 # {quest, step, item, have, need}: last read
+        self.user_action = data.get("user_action")         # a quest step left to the user, for the window
         self.recipe_index = data.get("recipe_index", {})   # {"t", "items": {name: [skill, category]}}
         self.gear_req = data.get("gear_req", {})           # {"Mithril Helmet": 20}: level to wear, from the recipe
         self.gear_req_skill = data.get("gear_req_skill", {})  # {"Hard Leather Body": "Ranged"}: the skill of that level
@@ -326,7 +357,7 @@ class Bot:
         v = self.vitals
         data = {"food": self.food, "food_read_at": self.food_read_at, "fish_table": self.fish_table,
                 "fish_read_at": self.fish_read_at, "cooking_level": self.cooking_level,
-                "cooking_next": self.cooking_next, "fire_logs": self.fire_logs, "fire_next": self.fire_next, "known_targets": self.known_targets, "shop": self.shop, "ranch": self.ranch, "ranch_lands": getattr(self, "ranch_lands", []), "cards": self.cards, "gear": self.gear, "events": self.events[-400:], "slayer": self.slayer, "gold_seen": self.gold_seen, "plot_prices": self.plot_prices, "cycle": self.cycle_state(), "recipe_raw": self.recipe_raw, "thief_survey": getattr(self, "thief_survey", {}), "thief_xp": getattr(self, "thief_xp", {}), "thief_phase": getattr(self, "thief_phase", []), "stall_runs": getattr(self, "stall_runs", {}), "auto_eat_short": getattr(self, "auto_eat_short", {}), "too_hard": getattr(self, "too_hard", {}), "item_catalog": getattr(self, "item_catalog", {}), "quest": getattr(self, "quest", {}), "recipe_index": getattr(self, "recipe_index", {}), "gear_req": getattr(self, "gear_req", {}), "gear_req_skill": getattr(self, "gear_req_skill", {}), "goals_done": getattr(self, "goals_done", {}), "weapon": getattr(self, "weapon", {}), "hunt_survey": getattr(self, "hunt_survey", {}), "jars_on": getattr(self, "jars_on", {}), "jars_locked": getattr(self, "jars_locked", {}), "stance_map": getattr(self, "stance_map", {}), "recipes_made": getattr(self, "recipes_made", {}), "gp_rate": getattr(self, "gp_rate", {}), "game_build": getattr(self, "game_build", None), "bar_extent": dict(self.g.bar_extent),
+                "cooking_next": self.cooking_next, "fire_logs": self.fire_logs, "fire_next": self.fire_next, "known_targets": self.known_targets, "shop": self.shop, "ranch": self.ranch, "ranch_lands": getattr(self, "ranch_lands", []), "cards": self.cards, "gear": self.gear, "events": self.events[-400:], "slayer": self.slayer, "gold_seen": self.gold_seen, "plot_prices": self.plot_prices, "cycle": self.cycle_state(), "recipe_raw": self.recipe_raw, "thief_survey": getattr(self, "thief_survey", {}), "thief_xp": getattr(self, "thief_xp", {}), "thief_phase": getattr(self, "thief_phase", []), "stall_runs": getattr(self, "stall_runs", {}), "max_hits": getattr(self, "max_hits", {}), "auto_eat_short": getattr(self, "auto_eat_short", {}), "too_hard": getattr(self, "too_hard", {}), "item_catalog": getattr(self, "item_catalog", {}), "quest": getattr(self, "quest", {}), "user_action": getattr(self, "user_action", None), "recipe_index": getattr(self, "recipe_index", {}), "gear_req": getattr(self, "gear_req", {}), "gear_req_skill": getattr(self, "gear_req_skill", {}), "goals_done": getattr(self, "goals_done", {}), "weapon": getattr(self, "weapon", {}), "hunt_survey": getattr(self, "hunt_survey", {}), "jars_on": getattr(self, "jars_on", {}), "jars_locked": getattr(self, "jars_locked", {}), "stance_map": getattr(self, "stance_map", {}), "recipes_made": getattr(self, "recipes_made", {}), "gp_rate": getattr(self, "gp_rate", {}), "game_build": getattr(self, "game_build", None), "bar_extent": dict(self.g.bar_extent),
                 "learn_queue": getattr(self, "learn_queue", []), "step_runs": getattr(self, "step_runs", {}), "armour_checked": getattr(self, "armour_checked", None), "inventory": self.inventory, "shop_read_at": self.shop_read_at, "catalog": self.catalog, "levels": self.levels,
                 "vitals": [v.hp, v.hp_max, v.food_heal, v.food_count] if v else None}
         try:
@@ -407,8 +438,148 @@ class Bot:
         return any(act.get("enabled", True) and act.get("until") and same_item(self.until_item(act), item)
                    for act in self.rotation)
 
+    # --- the game's save file -----------------------------------------------------------
+    def game_save(self):
+        """The game's own save when it is fresh (at most ~15 s old, known version), else None: then OCR."""
+        if not self.cfg.get("save_file", {}).get("use", True):
+            return None
+        return self.saves.get()
+
+    def equip_food(self, name: str, activity: str) -> bool:
+        """Equip food in the bank. The save shows the new food only from its next write (~10 s)."""
+        try:
+            return self.g.equip_food(name, activity)
+        finally:
+            self.food_changed_at[activity] = time.time()
+
+    def await_save(self, after: float, timeout: float = 14.0) -> bool:
+        """Wait for a save written after `after` (the game writes one about every 10 s)."""
+        if self.game_save() is None:
+            return False
+        end = time.time() + timeout
+        while time.time() < end and not self.ctl.stop.is_set():
+            s = self.saves.get()
+            if s is None:
+                return False
+            if s.written > after:
+                return True
+            self.ctl.stop.wait(1.0)
+        return False
+
+    def save_food(self, activity: str) -> tuple[str | None, int] | None:
+        """(food, pieces left) in an activity's slot from the save; (None, 0) for an empty slot. None when
+        the save is not usable or was written before the bot last equipped food there."""
+        s = self.game_save()
+        if s is None or s.written <= self.food_changed_at.get(activity, 0.0) + 0.5:
+            return None
+        try:
+            return s.food(activity)
+        except Exception as e:  # noqa: BLE001 - a layout surprise means: OCR
+            log.debug("save: food for %s unreadable: %s", activity, e)
+            return None
+
+    def save_hp(self) -> int | None:
+        s = self.game_save()
+        try:
+            return s.hp() if s else None
+        except Exception as e:  # noqa: BLE001
+            log.debug("save: HP unreadable: %s", e)
+            return None
+
+    def compare_save(self, what: str, from_save, from_ocr, tolerance: int = 0) -> None:
+        """Log where the save and OCR disagree, and every 10 min how often they agreed."""
+        same = from_ocr is not None and abs(from_save - from_ocr) <= tolerance
+        self.save_cmp.setdefault(what, [0, 0])[0 if same else 1] += 1
+        if not same:
+            # The same disagreement every look (the Thieving header read "81158" for 1158) once a minute.
+            last = self.save_cmp_last.get(what)
+            if not last or last[0] != from_ocr or time.time() - last[1] >= 60:
+                self.save_cmp_last[what] = (from_ocr, time.time())
+                log.info("save: %s %s from the save, OCR read %s", what, from_save, from_ocr)
+        if time.time() - self.save_cmp_logged >= 600 and self.save_cmp:
+            log.info("save vs OCR (10 min): %s", ", ".join(f"{k} {a} same / {d} differed"
+                                                          for k, (a, d) in sorted(self.save_cmp.items())))
+            self.save_cmp, self.save_cmp_logged = {}, time.time()
+
+    def merge_vitals(self, v: Vitals | None, activity: str) -> Vitals | None:
+        """The screen's vitals with the food count from the save: an empty slot once read as "80" (the
+        character died) and a full one as 0 (Thieving was skipped with 1,293 Glowfin in the bank). The
+        save lags a few pieces behind while eating, which does not matter. HP stays the screen's."""
+        if v is not None and v.hp_max:
+            self.hp_max_seen = v.hp_max  # the save has no max HP: the screen's last reading
+        food = self.save_food(activity)
+        if v is None or food is None:
+            return v
+        name, count = food
+        # Eating between two saves (about 10 s) takes a few pieces: that is no disagreement.
+        self.compare_save(f"{activity} food ({name or 'empty'})", count, v.food_count, tolerance=6)
+        return Vitals(v.hp, v.hp_max, v.food_heal, count)
+
+    def thief_vitals(self) -> Vitals:
+        return self.merge_vitals(self.g.read_vitals(), "Thieving")
+
+    def thief_vitals_here(self) -> Vitals | None:
+        return self.merge_vitals(self.g.read_vitals_here(), "Thieving")
+
+    def fight_vitals(self) -> Vitals:
+        return self.merge_vitals(self.g.combat_vitals(), "Combat")
+
+    def save_levels(self) -> dict[str, int] | None:
+        s = self.game_save()
+        try:
+            return {k: v for k, v in s.skill_levels().items() if k in SKILLS} if s else None
+        except Exception as e:  # noqa: BLE001
+            log.debug("save: levels unreadable: %s", e)
+            return None
+
+    def skill_level(self, skill: str) -> int | None:
+        """A skill's level: exact from the save, else the sidebar (OCR)."""
+        levels = self.save_levels()
+        if levels and skill in levels:
+            return levels[skill]
+        return self.g.skill_level(skill)
+
+    def sync_from_save(self) -> None:
+        """Once a minute: levels and the stock list's counts from the save."""
+        now = time.time()
+        if now - self.stock_synced_at < 60:
+            return
+        s = self.game_save()
+        if s is None:
+            return
+        self.stock_synced_at = now
+        levels = self.save_levels()
+        if levels:
+            for skill, level in levels.items():
+                old = self.levels.get(skill)
+                if old is not None and (level < old or level > old + 2):
+                    log.info("save: %s level %d (the screen gave %d)", skill, level, old)
+            self.note_levels(levels, exact=True)
+        try:
+            changed = []
+            for key, slot in self.inventory.items():
+                n = s.bank_count(key)
+                if n is None:
+                    continue
+                if slot.get("count") is not None and abs(slot["count"] - n) > max(5, n // 20):
+                    changed.append(f"{key} {slot['count']} -> {n}")
+                slot["count"], slot["t"] = n, now
+            if changed:
+                log.info("save: stock list corrected: %s", ", ".join(changed[:15]))
+        except Exception as e:  # noqa: BLE001
+            log.debug("save: bank unreadable: %s", e)
+
     def known_count(self, name: str) -> int | None:
-        """Pieces of `name` in the bank as last seen: the stock list, else the Firemaking page."""
+        """Pieces of `name` in the bank: exact from the save, else as last seen (the stock list, else the
+        Firemaking page)."""
+        s = self.game_save()
+        if s is not None:
+            try:
+                n = s.bank_count(name)
+            except Exception:  # noqa: BLE001
+                n = None
+            if n is not None:
+                return n
         known = self.stock(name, 12 * 3600)
         if known:
             return known["count"]
@@ -482,6 +653,7 @@ class Bot:
         if q.get("claimed") or q.get("started"):
             self.event("game", f"Quest {q['quest']} " + ("complete: rewards claimed" if q.get("claimed") else "started"))
             self.quest = {"quest": q["quest"], "step": q["step"]}
+            self.set_user_action(None)
             self.save_state()
             self.quest_checked = 0.0  # the next step (or quest) on the next round
             return
@@ -493,24 +665,46 @@ class Bot:
             need = f": {q['have']}/{q['need']} {q['item'] or 'items'}" if q["need"] else ""
             self.event("game", f"Quest {q['quest']}, step {q['step']}{need}" + (f" ({q['text']})" if q["text"] else ""))
         self.quest = {k: q[k] for k in ("quest", "step", "item", "have", "need")}
+        if not same_step:
+            self.set_user_action(None)  # a new step: whatever the old one asked of the user is over
         self.save_state()
-        fight = re.search(r"Slay\s+([\dOo]+)\s*/\s*([\dOo]+)\s+(.+?)\s+using\s+(\w+)\s+Combat", q["text"] or "", re.I)
-        if fight and self.current["skill"] not in ("Thieving", "Combat"):
-            self.quest_fight(q["quest"], fight.group(3).strip(), fight.group(4).capitalize())
+        label = f"Quest {q['quest']} {q['step']}"
+        fight = QUEST_FIGHT.search(q["text"] or "")
+        if fight:  # a fight with a named style: the bot's part (later, when Thieving or Combat runs now)
+            self.set_user_action(None)
+            if self.current["skill"] not in ("Thieving", "Combat"):
+                self.quest_fight(q["quest"], fight.group(3).strip(), fight.group(4).capitalize())
             return
         if not q["need"]:
-            return  # a step without items (talk, reach a level): the user's part
+            # A step without items (talk, reach a level) or a fight without a style ("in Combat"): the user's part.
+            self.set_user_action(f"{label}: {quest_task(q['text'])}")
+            return
         if q.get("enough", q["have"] >= q["need"]):  # the colour of "have" decides
             if self.g.give_quest_items(q):
                 self.event("game", f"Quest {q['quest']}: gave {q['need']} {q['item'] or 'items'}")
+                self.set_user_action(None)
                 self.quest_checked = 0.0  # look at the next step on the next round
             return
+        short = q["need"] - q["have"]
         if not q["item"]:
             log.info("quests: %s needs %d more of an item whose name is not known yet (the real mouse reads it)",
-                     q["quest"], q["need"] - q["have"])
+                     q["quest"], short)
+            self.set_user_action(f"{label}: give {short} more of an item the bot cannot name yet")
             return
-        made = self.make_item(q["item"], q["need"] - q["have"])
+        made = self.make_item(q["item"], short)
         log.info("quests: %s %s for %s", "made" if made else "could not make", q["item"], q["quest"])
+        self.set_user_action(None if made else f"{label}: get {short} more {q['item']} (the bot cannot make it)")
+
+    def set_user_action(self, text: str | None) -> None:
+        """A quest step the bot leaves to the user, shown in the window until the step changes or the bot
+        handles it. Noted in the journal once: a re-read with a slightly different OCR text is the same."""
+        old = getattr(self, "user_action", None)
+        if text == old:
+            return
+        self.user_action = text
+        if text and not (old and similar(old, text) >= 0.9):
+            self.event("warn", f"Action for you: {text}")
+        self.save_state()
 
     def quest_fight(self, quest: str, monster: str, style: str) -> None:
         """A step like "Slay 0 / 3 Archery Target using Ranged Combat Style": switch to that loadout,
@@ -720,16 +914,26 @@ class Bot:
         self.gold_seen = gold
         self.event("gold", f"{gold:,} GP{change}", gp=gold)
 
-    def note_levels(self, levels: dict[str, int]) -> None:
+    def note_levels(self, levels: dict[str, int], exact: bool = False) -> None:
         """Remember skill levels; a level gained is a line in the journal.
 
         Levels only go up, one or two at a time. A lower read or a big jump is a misread unless
-        the same value comes back a second time."""
+        the same value comes back a second time. `exact` levels (from the save) are always taken."""
+        exact_levels = None if exact else self.save_levels()
         for skill, level in levels.items():
             if skill not in SKILLS:
                 continue
+            if exact_levels and skill in exact_levels:
+                # The save knows the level: a screen read never overrides it. The sidebar once read the
+                # Runecrafting row (51) as Crafting (39), twice, and the journal said "Crafting level 51".
+                continue
             old = self.levels.get(skill)
-            if old is None:
+            if exact and old is not None and level != old:
+                self.levels[skill] = level
+                self.level_pending.pop(skill, None)
+                if old < level <= old + 2:
+                    self.event("level", f"{skill} level {level}" + (f" (was {old})" if level > old + 1 else ""))
+            elif old is None:
                 self.levels[skill] = level
             elif old < level <= old + 2 or (level > old and self.level_pending.get(skill) == level):
                 self.levels[skill] = level
@@ -770,7 +974,7 @@ class Bot:
             return False
         cond = act.get("only_while_below")  # ["Fletching", 5]: a helper step for another skill's goal
         if cond:
-            level = self.g.skill_level(cond[0])
+            level = self.skill_level(cond[0])
             if level is not None and level >= int(cond[1]):
                 self.skip_reason = f"{cond[0]} is level {level}, no longer needed"
                 self.last_reselect = time.time()
@@ -820,10 +1024,12 @@ class Bot:
                 self.target_name = name or ""
                 if not ok:
                     self.skip_reason = f"no Agility course with {agcfg.get('min_success', 80)}% success or more"
-                elif (getattr(self.g, "agility_success", 100) or 100) < 100:
-                    # A failed run hurts (Climb 3: 1-42 HP): the game's auto-eat needs food in the Agility slot.
+                elif ((getattr(self.g, "agility_success", 100) or 100) < 100
+                      and ((self.save_food("Agility") or (None, 0))[1] < agcfg.get("min_food", 20))):
+                    # A failed run hurts (Climb 3: 1-42 HP): the game's auto-eat needs food in the Agility slot
+                    # (the save says when it already has enough).
                     for heals, food in self.food_choices(agcfg.get("min_food", 20))[:3]:
-                        if self.g.equip_food(food, "Agility") or self.g.food_already_equipped:
+                        if self.equip_food(food, "Agility") or self.g.food_already_equipped:
                             break
                     self.g.open_skill("Agility")
         elif skill in RECIPE_SKILLS:
@@ -932,6 +1138,7 @@ class Bot:
         """Start the clock for the current activity with a fresh (random) duration."""
         lo, hi = minutes_range(self.current)
         self.duration = 0.0
+        self.user_pick = ""  # a target the user chose by hand holds for one turn only
         self.until_progress = (None, time.time())  # (last count, when it last went up)
         if self.current.get("until"):
             hi = 0  # runs until the bank holds the goal; the tick checks the count
@@ -1093,7 +1300,7 @@ class Bot:
         if recipes:
             self.food = {k: v for k, v in self.food.items() if re.fullmatch(r"[A-Z][a-z']+(?: [A-Za-z']+)*", k) and len(k.split()[0]) > 2}
             self.food_read_at = time.time()
-            self.cooking_level = self.g.skill_level("Cooking") or self.cooking_level
+            self.cooking_level = self.skill_level("Cooking") or self.cooking_level
             ahead = [n for n in self.g.cooking_locked if self.cooking_level is None or n > self.cooking_level]
             self.cooking_next = min(ahead) if ahead else None
             self.save_state()
@@ -1232,7 +1439,7 @@ class Bot:
         """Make something on a recipe page, mostly to train the skill up to a goal level."""
         skill, goal = act["skill"], self.goal_level(act)
         if goal:
-            level = self.g.skill_level(skill)
+            level = self.skill_level(skill)
             if level is not None and level >= goal:
                 self.skip_reason = f"{skill} is level {level}, goal {goal} reached"
                 return False
@@ -1370,7 +1577,7 @@ class Bot:
         fighting = bool(st and st.skill == "Combat")
         if not self.g.open_combat():
             return False
-        v = self.vitals = self.g.combat_vitals()
+        v = self.vitals = self.fight_vitals()
         if v.food_heal:
             self.equipped_heals.add(v.food_heal)
         if (v.food_count or 0) < need:
@@ -1378,11 +1585,12 @@ class Bot:
             # another skill's slot moves on to the next food instead of skipping the fight.
             for heals, name in self.food_choices(need)[:6]:
                 log.info("combat: %d food equipped, need %d -> equip %s (+%d HP)", v.food_count or 0, need, name, heals)
-                self.g.equip_food(name, "Combat")
+                self.equip_food(name, "Combat")
                 self.note_food_missing()
+                self.await_save(self.food_changed_at["Combat"])
                 if not self.g.open_combat():
                     return False
-                v = self.vitals = self.g.combat_vitals()
+                v = self.vitals = self.fight_vitals()
                 if v.food_heal:
                     self.equipped_heals.add(v.food_heal)
                 if (v.food_count or 0) >= need:
@@ -1390,7 +1598,7 @@ class Bot:
         if (v.food_count or 0) < need:
             self.skip_reason = f"Combat needs {need} food, {v.food_count or 0} equipped"
             return False
-        v = self.eat_up(v, self.g.combat_eat, self.g.combat_vitals, "combat")
+        v = self.eat_up(v, self.g.combat_eat, self.fight_vitals, "combat")
         if v.food_count == 0:
             self.skip_reason = "no food left (eating did not heal)"
             return False
@@ -1495,8 +1703,28 @@ class Bot:
     def backup_eat_limit(self, v, eat_below_pct: float) -> float:
         """HP under which the bot eats itself, next to the game's own auto-eat."""
         auto, max_hit = self.g.hp_markers(v.hp, v.hp_max)
+        if auto:
+            self.auto_line = auto
+        # The max-hit marker is not always read: at a Crafting Stall it came back as None, the limit fell to the
+        # auto-eat line (97 of 400), and a hit of up to 109 killed the character (2026-12-06 09:42). A target's
+        # max hit does not change: keep the highest one seen for it.
+        # The status bar detail is not always the target's plain name: match it, and the target the bot
+        # started, against the names already known. With no key the limit fell back to 60% of max HP
+        # (2026-12-06: eating at 234/400 at the Craftsman, max hit 53).
+        names = [n for n in ((self.status.detail if self.status else "") or "", getattr(self, "target_name", ""))
+                 if n]
+        key = next((k for n in names for k in self.max_hits if same_item(n, k)), names[0] if names else "")
+        if key:
+            if max_hit:
+                if max_hit > self.max_hits.get(key, 0) and not (v.hp_max and max_hit >= v.hp_max * 0.6):
+                    self.max_hits[key] = max_hit
+            elif self.max_hits.get(key):
+                max_hit = self.max_hits[key]
         if auto is None and max_hit is None:
             hp_max = v.hp_max or getattr(self, "last_hp_max", None) or 0
+            if (None, None) != getattr(self, "last_markers", None):
+                self.last_markers = (None, None)
+                log.info("HP bar: no markers read for %r -> the bot eats below %d%%", key, eat_below_pct)
             return hp_max * eat_below_pct / 100  # no markers read: the old percentage
         limit = max(auto or 0, round((max_hit or 0) * 1.1))
         if auto and max_hit and max_hit >= auto:
@@ -1505,6 +1733,14 @@ class Bot:
             # between two looks: a Crafting Stall (max hit 109, auto-eat 98) left HP at 101-117 of 400 six
             # times in ten minutes. Keep a hit and a half in hand.
             limit = max(limit, round(max_hit * 1.6))
+            # A stall turn on a stall not seen before learns its max hit only here: Capital Seed Stall (135,
+            # auto-eat 103) ran on for four more minutes, HP down to 103 of 400. Leave the stall turn now.
+            phase = getattr(self, "thief_phase", None)
+            if phase and phase[0] == "stall" and key and same_item(key, phase[2] or key):
+                log.warning("thieving: %s hits up to %d, over the auto-eat line %d - ending the stall turn", key, max_hit, auto)
+                self.thief_phase = ["npc", time.time(), ""]
+                self.save_state()
+                self.verify = True  # the next tick picks the best NPC; stall_turn now leaves this stall out
         if (auto, max_hit) != getattr(self, "last_markers", None):
             self.last_markers = (auto, max_hit)
             log.info("HP bar: auto-eat at %s, max hit %s -> the bot eats below %d", auto, max_hit, limit)
@@ -1515,7 +1751,7 @@ class Bot:
         ccfg = self.cfg.get("combat", {})
         if not self.g.open_combat():
             return False
-        v = self.vitals = self.g.combat_vitals()
+        v = self.vitals = self.fight_vitals()
         if v.food_heal:
             self.equipped_heals.add(v.food_heal)
         if v.hp is None or not v.hp_max:
@@ -1535,7 +1771,7 @@ class Bot:
                 break
             eaten += 1
             self.eats += 1
-            v = self.vitals = self.g.combat_vitals()
+            v = self.vitals = self.fight_vitals()
             if v.food_heal:
                 self.equipped_heals.add(v.food_heal)
         self.last_hp = v.hp
@@ -1569,7 +1805,7 @@ class Bot:
             looks = [v.hp]
             for _ in range(2):
                 time.sleep(0.6)
-                again = self.g.combat_vitals()
+                again = self.fight_vitals()
                 if again.hp is not None:
                     looks.append(again.hp)
             if max(looks) > danger:
@@ -1654,14 +1890,14 @@ class Bot:
         need = tcfg.get("min_food", 20)
         if not self.g.open_skill("Thieving"):
             return False
-        v = self.vitals = self.g.read_vitals()
+        v = self.vitals = self.thief_vitals()
         if v.food_heal:
             self.equipped_heals.add(v.food_heal)
         for _ in range(2):  # a low count is read again before a trip to the bank
             if (v.food_count or 0) >= need:
                 break
             time.sleep(0.6)
-            again = self.g.read_vitals()
+            again = self.thief_vitals()
             if (again.food_count or 0) > (v.food_count or 0):
                 v = self.vitals = again
         return self._thieving_fed(v, need, tcfg)
@@ -1673,23 +1909,25 @@ class Bot:
             # bank had none ("Trout not found"). Try the next food then.
             for heals, name in self.food_choices(need)[:6]:
                 log.info("thieving: %d food equipped, need %d -> equip %s (+%d HP)", v.food_count or 0, need, name, heals)
-                self.g.equip_food(name, "Thieving")
+                self.equip_food(name, "Thieving")
                 self.note_food_missing()
+                self.await_save(self.food_changed_at["Thieving"])
                 if not self.g.open_skill("Thieving"):
                     return False
-                v = self.vitals = self.g.read_vitals()
+                v = self.vitals = self.thief_vitals()
                 if v.food_heal:
                     self.equipped_heals.add(v.food_heal)
                 if (v.food_count or 0) >= need or getattr(self.g, "food_already_equipped", False):
                     break
-        if (v.food_count or 0) < need and getattr(self.g, "food_already_equipped", False):
+        if ((v.food_count or 0) < need and getattr(self.g, "food_already_equipped", False)
+                and self.save_food("Thieving") is None):  # the save's count is exact: no override
             log.info("thieving: the header reads %s food but the bank says it is equipped - going on",
                      v.food_count)
             v = Vitals(v.hp, v.hp_max, v.food_heal, need)
         if (v.food_count or 0) < need:
             self.skip_reason = f"Thieving needs {need} food, {v.food_count or 0} equipped"
             return False
-        v = self.eat_up(v, self.g.eat, self.g.read_vitals, "thieving")
+        v = self.eat_up(v, self.g.eat, self.thief_vitals, "thieving")
         if v.food_count == 0:
             self.stop_thieving()
             if retry:
@@ -1706,7 +1944,7 @@ class Bot:
         want = str(self.current.get("target", "") or "").strip()
         m = re.fullmatch(r"min\s*(\d+)\s*%?", want, re.I)
         min_success = float(m.group(1)) if m else tcfg.get("min_success", 50)
-        if want.lower() == "safest" or (want and not m and want.lower() not in ("auto", "best")):
+        if want.lower() == "safest" or (want and not m and want.lower() not in ("auto", "best", "uniques")):
             self.best_thieving_location(min_success)  # keeps the survey fresh
             spots = self.thief_survey.get("spots", {})
             if want.lower() == "safest":
@@ -1731,6 +1969,19 @@ class Bot:
                     self.target_name = name
                     if self.announced != f"Thieving: {name}":
                         self.event("activity", f"Thieving the {name} for herb seeds (the herb plots are empty)")
+                    return True
+        if want.lower() == "uniques":
+            # The user wants every NPC's unique, not 28 of one (Craftsman's Monocle): the safe target with a
+            # Toolbelt unique not found yet and the most xp per second; none left -> the usual best xp.
+            pick = self.unique_target(min_success, v.hp_max)
+            if pick and self.g.go_thieving_location(pick[0]):
+                name = self.g.start_thieving_npc(pick[1], min_success)
+                if name:
+                    self.target_name = name
+                    if getattr(self, "unique_noted", "") != name:
+                        self.unique_noted = name
+                        self.event("activity", f"Thieving: {name} in {pick[0]} for {', '.join(pick[2])} "
+                                               "(not found yet)")
                     return True
         others = self.best_thieving_location(min_success)
         stall = self.stall_turn()
@@ -1812,6 +2063,61 @@ class Bot:
                     by_loc[loc] = max(by_loc.get(loc, 0.0), self.thief_rate(s, x, secs, stun))
         return [loc for loc, _ in sorted(by_loc.items(), key=lambda kv: -kv[1]) if not best or loc != best[1]]
 
+    def game_data(self) -> dict:
+        """Facts from the game's exe (thieving targets, their uniques and max hits). The first read of a new
+        game build takes ~15 s, so it runs in a thread; until it is done this gives {}."""
+        if self._game_data is None and not self._game_data_loading:
+            self._game_data_loading = True
+
+            def run():
+                try:
+                    self._game_data = gamedata.load()
+                except Exception:  # noqa: BLE001 - without it "uniques" falls back to best xp
+                    log.exception("gamedata: failed")
+                    self._game_data = {}
+            threading.Thread(target=run, name="gamedata", daemon=True).start()
+        return self._game_data or {}
+
+    def unique_target(self, min_success: float, hp_max: int | None = None) -> tuple[str, str, list[str]] | None:
+        """For the Thieving target "uniques": (location, name, [missing uniques]) of the surveyed target with at
+        least `min_success` whose Toolbelt unique (Fisherman's Raincoat) the save has never seen, the most xp
+        per second first. A target whose max hit reaches 0.9x the auto-eat line is left out."""
+        self.best_thieving_location(min_success)  # keeps the survey fresh
+        data = self.game_data().get("thieving", {})
+        save = self.saves.get(max_age=24 * 3600)
+        if not data or save is None:
+            log.info("thieving: uniques unknown (%s) - best xp", "no game data" if not data else "no save")
+            return None
+        line = (getattr(self, "auto_line", None)
+                or (hp_max or getattr(self, "hp_max_seen", None) or 0) * 0.25)
+        stun = self.cfg.get("thieving", {}).get("stun_seconds", 3.0)
+        best, risky = None, []
+        for loc, npcs in self.thief_survey.get("spots", {}).items():
+            for n, s, x, secs in npcs:
+                if s is None or s < min_success:
+                    continue
+                key = max(data, key=lambda k: similar(k, n))
+                if similar(key, n) < 0.9:
+                    continue
+                info = data[key]
+                missing = [u for u in info.get("uniques", []) if not save.ever_had(u)]
+                if not missing:
+                    continue
+                hit = max(info.get("damage") or 0, self.max_hits.get(n, 0))
+                if line and hit >= line * 0.9:
+                    risky.append(f"{n} ({hit})")
+                    continue
+                rate = self.thief_rate(s, x or info.get("xp"), secs or (info.get("interval") or 3000) / 1000, stun)
+                if not best or rate > best[0]:
+                    best = (rate, loc, n, [display_name(u) for u in missing])
+        summary = (f"{best[2]} in {best[1]} for {', '.join(best[3])}" if best else "none left within reach")
+        if risky:
+            summary += f"; max hit too high: {', '.join(risky)}"
+        if summary != getattr(self, "unique_summary", ""):
+            self.unique_summary = summary
+            log.info("thieving uniques: %s", summary)
+        return (best[1], best[2], best[3]) if best else None
+
     def stall_turn(self) -> tuple[str, str] | None:
         """The stall to steal from now, or None for the best NPC. Stalls give less xp per second but have loot
         of their own, so they get `thieving.stall_share` (0.3) of the Thieving time: turns of `stall_minutes`
@@ -1821,6 +2127,15 @@ class Bot:
         floor = tcfg.get("stall_min_success", 40)
         stalls = [(loc, n) for loc, npcs in self.thief_survey.get("spots", {}).items()
                   for n, ch, *_ in npcs if re.search(r"(?i)\bstall\b", n) and ch is not None and ch >= floor]
+        # A stall whose max hit reaches the auto-eat line can kill between two looks: the Crafting Stall (max hit
+        # 108-114, auto-eat 98-103 of 400) killed the character once and left HP at 110 on a later turn.
+        line = getattr(self, "auto_line", None) or (getattr(self, "hp_max_seen", None) or 0) * 0.25
+        risky = {n for _, n in stalls if line and self.max_hits.get(n, 0) >= line * 0.9}
+        if risky:
+            stalls = [p for p in stalls if p[1] not in risky]
+            if risky - getattr(self, "risky_noted", set()):
+                self.risky_noted = getattr(self, "risky_noted", set()) | risky
+                log.info("thieving: stalls left out, their max hit reaches the auto-eat line: %s", ", ".join(sorted(risky)))
         if share <= 0 or not stalls:
             return None
         now = time.time()
@@ -1927,17 +2242,25 @@ class Bot:
         tcfg = self.cfg.get("thieving", {})
         if not self.g.open_skill("Thieving"):
             return False
-        v = self.vitals = self.g.read_vitals()
+        v = self.vitals = self.thief_vitals()
         for _ in range(2):  # one unreadable look is common; read again before giving up
             if v.hp is not None and v.hp_max:
                 break
             time.sleep(0.5)
-            v = self.vitals = self.g.read_vitals()
+            v = self.vitals = self.thief_vitals()
         if v.food_heal:
             self.equipped_heals.add(v.food_heal)
         if v.hp is None or not v.hp_max:
             self.hp_unread += 1
             low_before = self.last_hp_frac is not None and self.last_hp_frac < tcfg.get("eat_below", 60) / 100
+            # The save knows HP (up to ~10 s old). A low value there means eat now; a high one is no
+            # all-clear (it can be stale), so the blind-eat rule below still applies.
+            hp, hp_max = self.save_hp(), v.hp_max or getattr(self, "hp_max_seen", None)
+            if hp is not None and hp_max:
+                log.info("thieving: HP unreadable on screen, the save says %d/%d", hp, hp_max)
+                if hp < hp_max * tcfg.get("eat_below", 60) / 100:
+                    self.g.eat()
+                    return False
             if self.hp_unread >= 3 or low_before:
                 # HP 22/180 once stayed unread for minutes while Thieving went on: eat blind rather
                 # than let the character die. Food is cheap.
@@ -1956,7 +2279,7 @@ class Bot:
                 break
             eaten += 1
             self.eats += 1
-            v = self.vitals = self.g.read_vitals()
+            v = self.vitals = self.thief_vitals()
             if v.food_heal:
                 self.equipped_heals.add(v.food_heal)
             if v.hp is not None:
@@ -2001,7 +2324,7 @@ class Bot:
             return
         self.last_emergency = time.time()
         try:
-            v = self.g.read_vitals_here()
+            v = self.thief_vitals_here()
         except Exception:
             return
         if v and v.hp is not None and v.hp_max and v.hp < v.hp_max * self.cfg.get("thieving", {}).get("eat_below", 60) / 100:
@@ -2792,7 +3115,7 @@ class Bot:
             self.shop.append({"category": "Ranching", "name": "Ranching land", "skill": None, "level": None,
                               "costs": [(self.gold or 0, self.land_price)], "plot": "Ranching land"})
         for skill in {e["skill"] for e in self.shop if e.get("skill")}:
-            level = self.g.skill_level(skill)
+            level = self.skill_level(skill)
             if level is not None:
                 self.levels[skill] = level
         # Every card shows the same gold, but single reads lose a digit ("3.44K" -> "44K"). Take the
@@ -3218,6 +3541,7 @@ class Bot:
                 log.info("game window was left 'always on top' - cleared")
         except Exception as e:  # noqa: BLE001 - a window flag is never worth a tick
             log.debug("clear_topmost: %s", e)
+        self.sync_from_save()
         popup = self.g.dismiss_popup()
         if popup and popup.startswith("YOU DIED"):
             log.warning("the character died - pressed Respawn")
@@ -3430,13 +3754,16 @@ class Bot:
                 if ready_in is not None:
                     # Come back when the first plot is done (its timer), not on the next hourly round:
                     # potatoes stood ready while the badge was ignored after a visit seconds too early.
-                    self.farm_ready_at = now + ready_in + 15
+                    # The timers read whole minutes: 15 s of margin came back a minute early, twice in a row.
+                    self.farm_ready_at = now + ready_in + 45
                     log.info("farming: next plot ready in %d min", ready_in // 60 + 1)
+                # The badge stays lit without work (Allotments keeps its dot): after any visit, ignore it until
+                # the next timer, at most 30 min. Muting only after an idle visit gave four visits in four minutes.
+                self.badge_muted_until = min(now + 30 * 60, getattr(self, "farm_ready_at", now + 1800))
                 if not done:
-                    # The badge looked lit every minute once without work: ignore it until the next timer.
-                    self.badge_muted_until = min(now + 10 * 60, getattr(self, "farm_ready_at", now + 600))
                     log.info("farming: nothing to do - the sidebar badge is ignored until the next plot is ready")
-            self.note_levels(self.g.skill_levels())
+            levels = self.save_levels()
+            self.note_levels(levels or self.g.skill_levels(), exact=bool(levels))
             ocfg = self.cfg.get("open_items", {})
             if (ocfg.get("names") and self.current["skill"] != "Thieving" and not self.bank_full()
                     and now - self.last_open_items >= ocfg.get("every_minutes", 60) * 60):
@@ -3587,6 +3914,26 @@ class Bot:
         # Watchdog: the card the step started must be what the game does. On 2026-12-03 the step said Teak
         # Tree while the game cut Oak Tree for 10 hours and every check reported "already running".
         want = getattr(self, "target_name", "")
+        # The user picked another target by hand (2026-12-06: Fisherman instead of Craftsman, whose unique
+        # drop was already found). The next target check would undo it: keep it for the rest of this turn.
+        pick = getattr(self, "user_pick", "")
+        def doing(name: str) -> bool:  # status detail can carry icon scraps ("Copper Ore Ill")
+            return same_item(st.detail, name) or name.lower().replace(" ", "") in st.detail.lower().replace(" ", "")
+        other = (skill in ("Thieving", "Woodcutting", "Mining") and want and st.skill == skill and st.detail
+                 and not doing(want) and now - getattr(self, "yielded_at", 0.0) < 600 and not pick)
+        # Seen on two looks 20 s apart: right after the bot starts a card the status bar can still show the old one.
+        seen = getattr(self, "pick_seen", ("", 0.0))
+        if not other:
+            self.pick_seen = ("", 0.0)
+        elif seen[0] != st.detail:
+            self.pick_seen = (st.detail, now)
+        elif now - seen[1] >= 20:
+            self.user_pick = pick = st.detail
+            log.info("you picked %s instead of %s - kept for this turn", st.detail, want)
+            self.event("info", f"{skill}: you picked {st.detail}; the bot keeps it until the next activity")
+        if pick and st.skill == skill and st.detail and doing(pick):
+            self.verify, self.mismatch_since, self.last_reselect = False, None, now
+            return
         if (skill in ("Woodcutting", "Mining") and want and st.skill == skill and st.detail
                 and similar(st.detail, want) < 0.9
                 and want.lower().replace(" ", "") not in st.detail.lower().replace(" ", "")):  # "Copper Ore Ill"
@@ -3691,6 +4038,7 @@ class Bot:
                     if self.state != "yielding":
                         log.info("you are using the game - standing back")
                     self.state = "yielding"
+                    self.yielded_at = time.time()
                     self.emergency_eat()
                     self.ctl.stop.wait(0.3)
                     continue

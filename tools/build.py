@@ -33,6 +33,7 @@ def main() -> None:
             "--name", "MelvorBot", "--icon", str(icon),
             "--collect-all", "winrt",  # the WinRT projections are namespace packages PyInstaller misses
             "--hidden-import", "bot._build",
+            "--hidden-import", "brotli",  # the save reader (bot/save.py) imports it inside a function
             "--add-data", f"{ROOT / 'config.default.json'};.",
             "--distpath", str(dist), "--workpath", str(build / "work"), "--specpath", str(build),
             str(ROOT / "melvor_bot.py"),

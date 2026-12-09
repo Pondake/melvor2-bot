@@ -204,9 +204,16 @@ into bars by rule. No game files are modified.
   reached, helper no longer needed) gets a green "done" note and a thin line through number, skill and target
   (a placed 2 px frame; the controls stay usable).
 - Targets for the self-choosing skills (rotation row, `TARGET_HELP` in the window): Fishing "auto" / "food" (always
-  the best-healing fish) / "xp" (food ignored) / a spot name; Thieving "auto" / "safest" (highest chance) /
+  the best-healing fish) / "xp" (food ignored) / a spot name; Thieving "auto" / "uniques" (below) / "safest" (highest chance) /
   "min 70%" (own minimum for that step) / an NPC name (location from `thief_survey`, `npc_min_success` 30);
   Cooking "auto" / a recipe name. "auto" is never saved. Firemaking and Combat stay "auto" (`FIXED_AUTO`).
+- Thieving target "uniques" (`Bot.unique_target`): the target with at least `min_success` and a max hit under 0.9x
+  the auto-eat line whose Toolbelt unique the save has never seen (`Save.ever_had`: bank stacks, Toolbelt slots,
+  bank statistics; a worn Balaclava has no stack), most xp per second first; none left -> "auto". On "auto" the
+  bot collected 28 Craftsman's Monocles. Uniques, xp and max hits come from the game's own exe
+  (`bot/gamedata.py`, read-only, cached in `logs/gamedata.json` per exe size and mtime, ~15 s in a thread on a
+  new build). That data stays out of the repository.
+- A target the user picks by hand (Thieving, Woodcutting, Mining: the status bar shows another card than the step started, within 10 min of the user playing, seen twice 20 s apart) is kept until the next activity (`user_pick`): the periodic target check skips. The user took Fisherman over Craftsman, whose unique drop was already found.
 - Rotation steps can be switched off (`"enabled": false`, a checkbox per row in the GUI).
 - Firemaking leaves `firemaking.keep` logs of every kind: the game burns until the logs are gone,
   so the bot caps the activity time at (logs - keep) x seconds per log.
@@ -353,6 +360,10 @@ into bars by rule. No game files are modified.
   nine minutes. HP text "145/270" in the top bar is the bank count, not HP (cy above 80 px).
   When the max hit reaches the auto-eat line the backup limit is 1.6x the max hit: a Crafting Stall
   (max hit 109, auto-eat 98) left HP at 101-117 of 400 six times in ten minutes, one hit from death.
+- Stall turns skip a stall whose remembered max hit reaches 0.9x the auto-eat line (`auto_line`, else 25% of max HP): the Crafting Stall (max hit 108-114, auto-eat ~100 of 400) killed the character once and left HP at 110 later.
+- Max hit per target (`Bot.max_hits`, state file): the marker is not always read. At a Crafting Stall it came back
+  None, the backup limit fell to the auto-eat line (97 of 400) and a hit of up to 109 killed the character
+  (2026-12-06). The highest max hit seen per target (status detail) stays; reads at 60% of max HP or more are ignored.
 - Auto Eat upgrades (Shop > Combat Upgrades: Auto Eat 2 needs Hitpoints 40 and 500K GP) only
   matter when an opponent's max hit reaches the auto-eat line. `Bot.note_auto_eat_short` records
   that (journal warning, `auto_eat_short` in the state file); for a week after, `read_shop` also
@@ -817,6 +828,9 @@ into bars by rule. No game files are modified.
   `quests.fight_minutes` (4), runs, and restores the loadout. `start_fight` now always clicks its tab
   first: the popup reopens on the last tab, and after Quests "Corrupted Farmlands" was not in the list.
   With the Ranged loadout the melee stance logic is skipped.
+- Quest steps the bot cannot do go to `Bot.user_action` (state file), shown as "Action for you" in the status card
+  (`_sync_action`) and once in the journal: a fight without "using <Style> Combat" ("Slay 0 / 1 Tainted Treant in
+  Combat"), a step without items, an item it cannot name or make. Cleared on a new step or when the bot handles it.
 - A goal whose Shop card is not found three looks in a row counts as done (the user bought The Grain
   Mill by hand): saving stops and its materials may be sold again.
 - Goals (`goals` in config, e.g. "The Grain Mill": Farming, materials Oak Log, Stone, Molten Glass in
@@ -860,6 +874,19 @@ into bars by rule. No game files are modified.
   and the number-based spacing put "Tab 1" in the sidebar, so a cell click opened Combat.
 - Recipe categories are found with `read_union`: a single read missed "Arrows" at UI scale 0.81, so
   Fletching never saw an arrow recipe.
+- The game's save file (`bot/save.py`, read-only): a Brotli stream that is never closed (decode up to the end
+  of the input; a strict decoder fails there) holding .NET BinaryWriter data, save version 33 = 0.11.8; any
+  other version is refused. `SaveWatch` re-reads it at most every 2 s (~30 ms) and gives None when it is
+  missing, unreadable or its header timestamp is over 15 s old (the file's modified time lags ~20 s): then OCR.
+  It is opened with read, write and delete sharing (`read_shared`; Python's open() lacks delete sharing and
+  could block the game's replace). Used for: the food count per activity (`merge_vitals`: an empty slot read
+  as "80" killed the character, a full one read as 0 skipped Thieving), levels (`save_levels`, `skill_level`,
+  `sync_from_save` every minute, taken as exact), bank counts (`known_count`, the stock list), HP only when
+  the screen's is unreadable (it can be 10 s stale; max HP is not saved). Food equipped after the last write
+  is not in it yet: `equip_food` stamps `food_changed_at` and `await_save` waits for the next write.
+  Disagreements are logged ("save: ... OCR read ..."), with a summary every 10 min. Off: `save_file.use`
+  false. Tests: `python -m unittest tests.test_save` (reads a copy of the save). Format notes: branch
+  `feature/rust-port-efa6e2`, `rust/SAVE_FORMAT.md`.
 - Tested live: Mining, Woodcutting (Cut), Astrology (Select + Study), Fishing spot choice,
   Farming harvest, plant and water, Cooking (Create), Firemaking, Fletching, Runecrafting,
   equipping food from the bank, Thieving with the Eat click, Combat, opening Bird Nests, buying

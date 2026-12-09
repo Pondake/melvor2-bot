@@ -121,7 +121,8 @@ FIXED_AUTO = ("Firemaking", "Combat")  # of those, the ones without target optio
 TARGET_HELP = {
     "Fishing": "auto: most xp, food fish while good food runs low. food: always the fish that heals most. "
                "xp: most xp only. Or pick a spot by name.",
-    "Thieving": "auto: most xp at your minimum success chance. safest: the highest chance. "
+    "Thieving": "auto: most xp at your minimum success chance. uniques: the NPC whose unique item you do not "
+                "have yet (most xp first), then auto. safest: the highest chance. "
                 "min 70%: your own minimum for this step. Or pick an NPC by name (Herbalist).",
     "Cooking": "auto: the best-healing food there is fish for. Or pick a recipe by name (Lobster).",
 }
@@ -139,7 +140,7 @@ KEYWORDS = {  # target words per skill, offered above the names the bot has seen
     "Agility": ["best"],
     "Hunting": ["best"],
     "Fishing": ["auto", "food", "xp"],
-    "Thieving": ["auto", "safest", "min 70%", "min 90%"],
+    "Thieving": ["auto", "uniques", "safest", "min 70%", "min 90%"],
     "Cooking": ["auto"],
 }
 KNOWN_BARS = ["Copper Bar", "Bronze Bar", "Iron Bar", "Silver Bar", "Steel Bar", "Gold Bar"]
@@ -326,9 +327,10 @@ class App:
         self.saved_note_until = 0.0
         self.scrolls: list[ScrollFrame] = []
         try:  # the journal of earlier runs, shown until the bot is started
-            self.saved_events = json.loads(STATE_PATH.read_text(encoding="utf-8")).get("events", [])
+            saved = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+            self.saved_events, self.saved_action = saved.get("events", []), saved.get("user_action")
         except (OSError, ValueError):
-            self.saved_events = []
+            self.saved_events, self.saved_action = [], None
 
         self._style()
         self._build()
@@ -350,6 +352,7 @@ class App:
         s.configure("CardNote.TLabel", background=SURFACE, foreground=MUTED, font=FONT_SMALL)
         s.configure("Value.TLabel", background=SURFACE, font=FONT_BOLD)
         s.configure("Group.TLabel", background=SURFACE, foreground=TEXT, font=FONT_SECTION)
+        s.configure("ActionHead.TLabel", background=SURFACE, foreground=WARN_TEXT, font=FONT_SECTION)
         s.configure("Muted.TLabel", foreground=MUTED, font=FONT_SMALL)
         s.configure("Title.TLabel", font=FONT_TITLE)
         s.configure("Section.TLabel", font=FONT_SECTION)
@@ -814,9 +817,21 @@ class App:
         self.last_line = ttk.Label(top, text="", style="Key.TLabel", wraplength=wrap, justify="left")
         self.last_line.pack(anchor="w", pady=(2, 0))
 
+        # A quest step the bot leaves to the user ("slay 1 Tainted Treant"): an amber bar and its own
+        # heading, shown only while the bot has one (`Bot.user_action`, `_sync_action`).
+        self.action_box = ttk.Frame(box, style="Panel.TFrame")
+        tk.Frame(self.action_box, background=AMBER, width=3).pack(side="left", fill="y", padx=(0, 10))
+        inner = ttk.Frame(self.action_box, style="Panel.TFrame")
+        inner.pack(side="left", fill="x", expand=True)
+        ttk.Label(inner, text="Action for you", style="ActionHead.TLabel").pack(anchor="w")
+        self.action_label = ttk.Label(inner, text="", style="Value.TLabel", wraplength=wrap - 14, justify="left")
+        self.action_label.pack(anchor="w", pady=(2, 0))
+        self.action_shown = False
+
         # Facts in three small groups; a row without a value is left out, and so is an empty group.
         facts = ttk.Frame(box, style="Panel.TFrame")
         facts.pack(fill="x", pady=(6, 0))
+        self.facts_frame = facts
         self.info, self.fact_rows, self.fact_groups = {}, {}, []
         groups = [("Activity", [("activity", "Rotation"), ("health", "HP"), ("equipped", "Food equipped"),
                            ("slayer", "Slayer task"), ("smelt", "Smelting"), ("farm", "Farming")]),
@@ -871,6 +886,18 @@ class App:
         if best and similar(best.replace(" ", "").lower(), squeezed) >= 0.8:
             return best
         return detail
+
+    def _sync_action(self, text: str | None) -> None:
+        """Show or hide the "Action for you" block; widgets are only touched when something changed."""
+        text = (text or "").strip()
+        if text and str(self.action_label.cget("text")) != text:
+            self.action_label.configure(text=text)
+        if bool(text) != self.action_shown:
+            self.action_shown = bool(text)
+            if text:
+                self.action_box.pack(fill="x", pady=(12, 0), before=self.facts_frame)
+            else:
+                self.action_box.pack_forget()
 
     def _sync_facts(self) -> None:
         """Hide fact rows without a value, and a group header whose rows are all hidden."""
@@ -2201,6 +2228,7 @@ class App:
         gold = b.gold_seen if b and b.gold_seen is not None else (b.gold if b else None)
         self.info["gold"].configure(text=f"{gold:,} GP" if gold is not None else "—")
         self._sync_facts()
+        self._sync_action(getattr(b, "user_action", None) if b else self.saved_action)
 
         self._render_journal()
         self._render_recent()
