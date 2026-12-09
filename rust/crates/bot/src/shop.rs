@@ -1,5 +1,5 @@
 //! The Shop errand and selling, ported from `Bot.read_shop`, `learn_prices`, `shop_rank`,
-//! `upgrade_missing`, `check_goals`, `supply_glass`, `goal_target`, `sell_candidates`, `sell_for`,
+//! `upgrade_missing`, `check_goals`, `supply_glass`, `supply_vials`, `goal_target`, `sell_candidates`, `sell_for`,
 //! `sell_spare` and `sell_duplicates` in `bot/main.py`.
 //!
 //! Buying: bank slots first, then the cheapest upgrade in reach, never below `shop.keep_gold`; a purchase
@@ -926,6 +926,34 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         Ok(())
     }
 
+    /// Make Vials for Herblore: buy Bucket of Sand when short (100 for 500 GP, allowed by the user), smelt
+    /// Molten Glass (two per pack), craft Pack of Vials (20 Vials each, `herblore.vial_packs`). True when
+    /// packs were made.
+    pub(crate) fn supply_vials(&mut self) -> Result<bool> {
+        let packs = self.sub_num("herblore", "vial_packs", 10.0) as i64;
+        let glass = 2 * packs;
+        if self.stock_count("Bucket of Sand").is_none_or(|s| s < glass)
+            && let Some(card) = self.g.shop_item("Items & Materials", "Bucket of Sand")?
+            && card.enabled
+        {
+            let price = card.costs.iter().map(|c| c.1).max().unwrap_or(0);
+            let gold = self.shop.gold.or_else(|| self.save.as_ref().map(|s| s.header.gp)).unwrap_or(0);
+            if gold - price >= self.keep_gold() {
+                self.g.hold(&card.buy, "buy Bucket of Sand", 4.0, true)?;
+                if !self.g.dry_run {
+                    self.shop.gold = Some(gold - price);
+                    self.event("bought", &format!("Bucket of Sand x100 for {} GP (for vials)", thousands(price)));
+                }
+            }
+        }
+        self.g.make_count("Smithing", "Smelting", "Molten Glass", glass, 2.5)?;
+        let made = self.g.make_count("Crafting", "Materials & Gems", "Pack of Vials", packs, 3.0)?;
+        if made > 0 && !self.g.dry_run {
+            self.event("activity", &format!("Made {made} Pack of Vials for Herblore"));
+        }
+        Ok(made > 0)
+    }
+
     /// A card target for a Woodcutting or Mining step that brings in what a goal still needs, or Normal
     /// Logs for the ranch repairs. Not for steps with their own aim (`only`, `until`, a stock goal).
     pub(crate) fn goal_target(&mut self, step: &Step, target: &str) -> Option<String> {
@@ -937,14 +965,24 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         let pick = self.goal_card(skill, target)?;
         let why: Vec<&str> = self.shop.goal_needs.keys().map(String::as_str).collect();
-        info!("{skill}: {pick} for {}", if why.is_empty() { "the ranch repairs".into() } else { why.join(", ") });
+        let why = if self.g.farm.seedless_crops.contains(&pick) {
+            "seeds for its farm plot".to_string()
+        } else if why.is_empty() {
+            "the ranch repairs".to_string()
+        } else {
+            why.join(", ")
+        };
+        info!("{skill}: {pick} for {why}");
         Some(pick)
     }
 
     fn goal_card(&mut self, skill: &str, target: &str) -> Option<String> {
         if skill == "Woodcutting" && !target.contains("Bush") {
+            // A tree plot without seeds: its seeds drop while cutting that tree (Oak Tree Seeds from Oak Trees).
+            if let Some(tree) = self.g.farm.seedless_crops.iter().find(|c| c.ends_with(" Tree")) {
+                return Some(tree.clone());
+            }
             // Ranching maintenance ("Repair All Possible") takes Normal Logs: keep `ranching.normal_logs`.
-            // (Python also cuts a tree whose plot has no seeds; that follows the farm port.)
             let goal = self.sub_num("ranching", "normal_logs", 100.0) as i64;
             if self.stock_count("Normal Log").is_some_and(|n| n < goal) {
                 return Some("Normal Tree".into());

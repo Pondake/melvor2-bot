@@ -438,6 +438,8 @@ pub struct Bot<S: FrameSource + InputTarget> {
     pick_seen: (String, f64),
     /// When the bot last stood back for the user.
     yielded_at: f64,
+    /// When vials were last made for Herblore (at most hourly).
+    vials_tried: f64,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -498,6 +500,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             user_pick: String::new(),
             pick_seen: (String::new(), 0.0),
             yielded_at: 0.0,
+            vials_tried: 0.0,
         }
     }
 

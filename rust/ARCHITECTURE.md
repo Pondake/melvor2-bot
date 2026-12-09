@@ -107,6 +107,9 @@ The game crate never knows about the rotation; the bot crate never touches pixel
 - Sacrificial Anvil (`anvil_allowed`): only a Smithing step with "anvil": true, no until goal, and for gear no
   bars another step stockpiles; every other Smithing create (smelting, gear, quests) turns the tick off first.
   Unlike Python, a bar target ("Iron Bar") is allowed: its own name reserved the bars there, so the anvil never came on.
+- Herblore vials (`supply_vials`): with no potion ready, at most hourly, buy Bucket of Sand when short, smelt
+  Molten Glass and craft `herblore.vial_packs` Pack of Vials. Woodcutting goal targets also cut a tree whose farm
+  plot has no seeds (`seedless_crops`).
 - "Action for you" (`RustState.user_action`, `set_user_action`): quest steps the bot leaves to the user, shown
   as an amber block in the status card.
 

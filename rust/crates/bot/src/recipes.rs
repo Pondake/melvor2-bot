@@ -2,7 +2,7 @@
 //! `start_firemaking`, `tend_fire` and `start_recipe_skill` (Fletching, Runecrafting, Crafting,
 //! Herblore, Smithing).
 //!
-//! Not ported yet: vial supplies for Herblore.
+//! Herblore with nothing to make gets Vials first (`supply_vials`, at most hourly).
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -213,7 +213,18 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 .map(|(_, category)| vec![category]),
             other => other,
         };
-        let recipes = self.g.survey_recipes(skill, categories.as_deref())?;
+        let mut recipes = self.g.survey_recipes(skill, categories.as_deref())?;
+        if skill == "Herblore"
+            && !recipes.is_empty()
+            && !recipes.iter().any(|r| r.raw >= r.need)
+            && now() - self.vials_tried > 3600.0
+        {
+            // Every potion starts with a Vial. Make some: sand (Shop) -> Molten Glass -> Pack of Vials.
+            self.vials_tried = now();
+            if self.supply_vials()? {
+                recipes = self.g.survey_recipes(skill, categories.as_deref())?;
+            }
+        }
         let enough = self.sub_num("recipes", "min_makes", 100.0) as i64;
         let made = self.rs.recipes_made.get(skill).cloned().unwrap_or_default();
         let mut order = recipe_order(&recipes, &made, enough, &wanted);
