@@ -2185,9 +2185,11 @@ class Bot:
         return self._game_data or {}
 
     def unique_target(self, min_success: float, hp_max: int | None = None) -> tuple[str, str, list[str]] | None:
-        """For the Thieving target "uniques": (location, name, [missing uniques]) of the surveyed target with at
-        least `min_success` whose Toolbelt unique (Fisherman's Raincoat) the save has never seen, the most xp
-        per second first. A target whose max hit reaches 0.9x the auto-eat line is left out."""
+        """For the Thieving target "uniques": (location, name, [missing items]) of the surveyed target with at
+        least `min_success` with a rare drop the save has never seen, the most xp per second first. A target whose
+        max hit reaches 0.9x the auto-eat line is left out. Every rare drop counts, as in the game's collection
+        (the tick under the bank icon): with only Toolbelt items counted, none was left under the line and the bot
+        fell back to the Farmer, whose drops were all found, while the Wizard Scholar and Citizen had open ones."""
         self.best_thieving_location(min_success)  # keeps the survey fresh
         data = self.game_data().get("thieving", {})
         save = self.saves.get(max_age=24 * 3600)
@@ -2215,7 +2217,7 @@ class Bot:
                 if similar(key, n) < 0.9:
                     continue
                 info = data[key]
-                missing = [u for u in info.get("uniques", []) if not save.ever_had(u)]
+                missing = [u for u in info.get("rares", info.get("uniques", [])) if not save.ever_had(u)]
                 if not missing:
                     continue
                 dmg, seen = info.get("damage") or 0, self.max_hits.get(n, 0)

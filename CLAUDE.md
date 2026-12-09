@@ -203,7 +203,7 @@ into bars by rule. No game files are modified.
   Cooking "auto" / a recipe name. "auto" is never saved. Firemaking and Combat stay "auto" (`FIXED_AUTO`).
 - Thieving target "uniques" (`Bot.unique_target`): the target with at least `uniques_min_success` (40) and a max hit
   under 0.9x the auto-eat line (never past it: the Miner, max hit 174 at auto-eat 99 of 400, took HP from 253 to 154
-  between two looks; a Thieving tick takes 5-20 s) whose Toolbelt unique the save has never seen (`Save.ever_had`: bank stacks, Toolbelt slots,
+  between two looks; a Thieving tick takes 5-20 s) with a rare drop the save has never seen (every rare drop, as the game's collection tick counts them: with Toolbelt items only, nothing was left under the line and it fell back to the Farmer, all found, while the Citizen had Lemon open) (`Save.ever_had`: bank stacks, Toolbelt slots,
   bank statistics; a worn Balaclava has no stack), most xp per second first; none left -> "auto". On "auto" the
   bot collected 28 Craftsman's Monocles. Uniques, xp and max hits come from the game's own exe
   (`bot/gamedata.py`, read-only, cached in `logs/gamedata.json` per exe size and mtime, ~15 s in a thread on a

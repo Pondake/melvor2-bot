@@ -17,7 +17,7 @@ from .paths import ROOT
 log = logging.getLogger(__name__)
 
 CACHE = ROOT / "logs" / "gamedata.json"
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 
 
 def game_exe() -> pathlib.Path | None:
@@ -121,6 +121,8 @@ def _parse(exe: pathlib.Path) -> dict:
                 "xp": obj.get("BaseExperience"), "interval": obj.get("BaseInterval"),
                 "damage": obj.get("Damage"),
                 "uniques": [r for r in rares if r and is_toolbelt(r)],
+                # Every rare drop: the game's collection ticks them all (Lemon, Lost Siblings Wand Collectable).
+                "rares": [r for r in rares if r],
             }
         # Every recipe with ingredients (Cooking, Smithing, ...): product display name -> inputs and output.
         made: dict[str, dict] = {}
