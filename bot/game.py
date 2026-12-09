@@ -3761,7 +3761,7 @@ class Game:
                     panel = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)
                     # The title line also holds the price ("Sardine [coin] 22") and can start with the
                     # icon read as letters ("o Trout 66"): compare the bare name.
-                    titles = [self.item_title(ln.text) for ln in panel if ln.cy < self.px(200) and ln.h >= self.px(15)]
+                    titles = self._panel_titles(panel)
                     seen = " / ".join(t for t in titles if t)[:60] or "?"
                     # The panel can still show the item clicked before (Salmon Sushi in Tab 1 read as the
                     # Shrapnel Repellent Gloves of Tab 5): look again once.
@@ -3772,6 +3772,21 @@ class Game:
                     return panel
                 self.bank_seen.append(seen)
         return None
+
+    def _panel_titles(self, panel: list[Line]) -> list[str]:
+        """Candidate item names from the top of a bank panel. OCR can split a two-word title into two boxes
+        on one row, or the panel wraps it onto a second line: "Salmon Sushi" came back as "Salmon" and the
+        bank search never found it. Neighbouring title pieces are joined as extra candidates."""
+        top = sorted((ln for ln in panel if ln.cy < self.px(200) and ln.h >= self.px(15)), key=lambda ln: (ln.cy, ln.x))
+        titles = [self.item_title(ln.text) for ln in top]
+        for a, b in zip(top, top[1:]):
+            same_row = abs(a.cy - b.cy) < self.px(10) and b.x > a.x
+            wrapped = 0 < b.cy - a.cy < self.px(45) and abs(b.x - a.x) < self.px(60)
+            if same_row or wrapped:
+                joined = self.item_title(f"{self.item_title(a.text)} {b.text}")
+                if joined and joined not in titles:
+                    titles.append(joined)
+        return titles
 
     def equip_food(self, name: str, slot: str) -> bool:
         """Bank: equip the food `name` in the food slot of `slot` (e.g. "Thieving")."""
