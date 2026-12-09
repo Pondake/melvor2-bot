@@ -112,7 +112,11 @@
       "npc": "Herbalist",
       "min_success": 45
     },
-    "stun_seconds": 3.0
+    "stun_seconds": 3.0,
+    "food": "Salmon Sushi",
+    "food_goal": 300,
+    "uniques_min_success": 40,
+    "uniques_max_hit": 0.45
   },
   "rotation": [
     {

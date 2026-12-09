@@ -17,7 +17,7 @@ from .paths import ROOT
 log = logging.getLogger(__name__)
 
 CACHE = ROOT / "logs" / "gamedata.json"
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 
 def game_exe() -> pathlib.Path | None:
@@ -122,7 +122,21 @@ def _parse(exe: pathlib.Path) -> dict:
                 "damage": obj.get("Damage"),
                 "uniques": [r for r in rares if r and is_toolbelt(r)],
             }
-    return {"thieving": out}
+        # Every recipe with ingredients (Cooking, Smithing, ...): product display name -> inputs and output.
+        made: dict[str, dict] = {}
+        pat = b'"Ingredients": {'
+        i = m.find(pat)
+        while i >= 0:
+            obj = _enclosing(m, i)
+            if obj and isinstance(obj.get("Products"), list) and obj["Products"]:
+                prod = obj["Products"][0]
+                ings = (obj.get("Ingredients") or {}).get("Items") or []
+                name = _display(obj)
+                if isinstance(prod, dict) and ings and name not in made:
+                    made[name] = {"in": [[_bare(d.get("Item", "")), int(d.get("Quantity", 1))] for d in ings],
+                                  "out": int(prod.get("Quantity", 1) or 1), "product": _bare(prod.get("Item", ""))}
+            i = m.find(pat, i + 1)
+    return {"thieving": out, "recipes": made}
 
 
 def load() -> dict:

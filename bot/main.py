@@ -1311,9 +1311,45 @@ class Bot:
         limit = self.cfg.get("fishing", {}).get("backlog_limit", 200)
         return Game.waiting_fish(self.fish_table, set(self.food), limit) if self.fish_table and self.food else {}
 
+    def can_make(self, item: str, count, depth: int = 0) -> int:
+        """Pieces of `item` the bank's ingredients make, one level of sub-recipes deep (Sushi Base for Salmon
+        Sushi), from the game's recipe data. `count(name)` gives the pieces in the bank."""
+        recipes = self.game_data().get("recipes", {})
+        key = next((k for k in recipes if same_item(k, item)), None)
+        if not key:
+            return 0
+        r = recipes[key]
+        makes = None
+        for ing, qty in r["in"]:
+            name = display_name(ing)
+            have = (count(name) or 0) + (self.can_make(name, count, depth + 1) if depth < 1 else 0)
+            makes = have // qty if makes is None else min(makes, have // qty)
+        return (makes or 0) * r["out"]
+
+    def supply_thieving_food(self) -> None:
+        """Make the Thieving food (`thieving.food`, Salmon Sushi) up to `thieving.food_goal` from what the bank
+        holds: Sushi Base (Grain + Seaweed) first, then the sushi. At most every 30 minutes."""
+        tcfg = self.cfg.get("thieving", {})
+        pref, goal = tcfg.get("food", ""), int(tcfg.get("food_goal", 300))
+        save = self.game_save()
+        if not pref or save is None or time.time() - getattr(self, "food_supply_at", 0.0) < 1800:
+            return
+        self.food_supply_at = time.time()
+        have = save.bank_count(pref) or 0
+        if have >= goal:
+            return
+        amount = min(goal - have, self.can_make(pref, save.bank_count))
+        if amount < 20:
+            log.info("cooking: %d %s, goal %d - ingredients for only %d", have, pref, goal, amount)
+            return
+        self.task = f"making {pref} for Thieving"
+        log.info("cooking: %d %s, goal %d -> make %d", have, pref, goal, amount)
+        self.make_item(pref, amount, why="as Thieving food")
+
     def start_cooking(self) -> bool:
         """Cook the best-healing food there are ingredients for."""
         ccfg = self.cfg.get("cooking", {})
+        self.supply_thieving_food()
         ready = [r for r in self.read_food() if r.raw >= ccfg.get("min_raw", 10)]
         if self.bank_full():
             ready = [r for r in ready if (r.stock or 0) > 0]  # a food we have never made is a new item
@@ -1720,6 +1756,9 @@ class Bot:
                     self.max_hits[key] = max_hit
             elif self.max_hits.get(key):
                 max_hit = self.max_hits[key]
+        dmg = self.target_damage(key) if self.status and self.status.skill == "Thieving" else None
+        if dmg and (max_hit or 0) < dmg:
+            max_hit = dmg  # the game's own figure: the marker is not always read
         if auto is None and max_hit is None:
             hp_max = v.hp_max or getattr(self, "last_hp_max", None) or 0
             if (None, None) != getattr(self, "last_markers", None):
@@ -1845,15 +1884,22 @@ class Bot:
         log.info("good food low (%d pieces healing %d+): fishing prefers fish that heals more", stock, good)
         return {name: h for name, (_, h) in self.food.items() if h}
 
-    def food_choices(self, need: int) -> list[tuple[int, str]]:
+    def food_choices(self, need: int, prefer: str = "") -> list[tuple[int, str]]:
         """Foods to equip, best healing first: at least `need` cooked, and not missing from the bank
         in the last hour. The Cooking page counts food in the slots too, and a food that ran out
         once stayed in the list: Salmon and Pike were tried while Sardine (334) and Beef (629) waited."""
         if not self.food or time.time() - self.food_read_at > 600:
             self.read_food()
         now = time.time()
-        return sorted(((heals, name) for name, (stock, heals) in self.food.items()
-                       if (stock or 0) >= need and now - self.food_missing.get(name, 0) > 3600), reverse=True)
+        out = sorted(((heals, name) for name, (stock, heals) in self.food.items()
+                      if (stock or 0) >= need and now - self.food_missing.get(name, 0) > 3600), reverse=True)
+        if prefer and now - self.food_missing.get(prefer, 0) > 3600:
+            # A food with a bonus (Salmon Sushi: +20 Stealth in Thieving) goes first while there is enough of it.
+            have = self.known_count(prefer)
+            mine = [p for p in out if same_item(p[1], prefer)]
+            if mine or (have or 0) >= need:
+                out = (mine or [(0, prefer)]) + [p for p in out if not same_item(p[1], prefer)]
+        return out
 
     def note_food_missing(self) -> None:
         name = getattr(self.g, "bank_missing", None)
@@ -1904,10 +1950,26 @@ class Bot:
 
     def _thieving_fed(self, v, need: int, tcfg: dict, retry: bool = True) -> bool:
         """Equip food when short, eat up, then pick and start the target (the rest of start_thieving)."""
+        pref = tcfg.get("food", "")
+        save = self.game_save() if pref else None
+        if save is not None and time.time() - getattr(self, "pref_food_try", 0.0) > 3600:
+            on, _ = save.food("Thieving")
+            have = save.bank_count(pref) or 0
+            if on and not same_item(on, pref) and have >= need:
+                # Salmon Sushi gives +20 Stealth in Thieving: worth more than a few HP per bite.
+                self.pref_food_try = time.time()
+                log.info("thieving: %s equipped, %d %s in the bank -> equip that", on, have, pref)
+                if self.equip_food(pref, "Thieving"):
+                    self.event("gear", f"Thieving food: {pref} instead of {on} (its Thieving bonus)")
+                self.note_food_missing()
+                self.await_save(self.food_changed_at["Thieving"])
+                if not self.g.open_skill("Thieving"):
+                    return False
+                v = self.vitals = self.thief_vitals()
         if (v.food_count or 0) < need:
             # The Cooking page counts food in the slots too: all Trout sat in the Combat slot and the
             # bank had none ("Trout not found"). Try the next food then.
-            for heals, name in self.food_choices(need)[:6]:
+            for heals, name in self.food_choices(need, tcfg.get("food", ""))[:6]:
                 log.info("thieving: %d food equipped, need %d -> equip %s (+%d HP)", v.food_count or 0, need, name, heals)
                 self.equip_food(name, "Thieving")
                 self.note_food_missing()
@@ -1975,7 +2037,7 @@ class Bot:
             # Toolbelt unique not found yet and the most xp per second; none left -> the usual best xp.
             pick = self.unique_target(min_success, v.hp_max)
             if pick and self.g.go_thieving_location(pick[0]):
-                name = self.g.start_thieving_npc(pick[1], min_success)
+                name = self.g.start_thieving_npc(pick[1], pick[3])
                 if name:
                     self.target_name = name
                     if getattr(self, "unique_noted", "") != name:
@@ -2088,9 +2150,15 @@ class Bot:
         if not data or save is None:
             log.info("thieving: uniques unknown (%s) - best xp", "no game data" if not data else "no save")
             return None
-        line = (getattr(self, "auto_line", None)
-                or (hp_max or getattr(self, "hp_max_seen", None) or 0) * 0.25)
-        stun = self.cfg.get("thieving", {}).get("stun_seconds", 3.0)
+        tcfg = self.cfg.get("thieving", {})
+        hp_max = hp_max or getattr(self, "hp_max_seen", None) or 0
+        line = getattr(self, "auto_line", None) or hp_max * 0.25
+        # Over the auto-eat line is allowed here: the bot watches such a target closely and stops it before an
+        # errand (thief_risky). Only on "uniques": up to `uniques_max_hit` (45%) of max HP, so two hits in a row
+        # never empty a full bar; at 400 HP that is Bandit Fletcher (107) to Miner (174).
+        cap = tcfg.get("uniques_max_hit", 0.45) * hp_max if hp_max else line * 0.9
+        min_success = min(min_success, tcfg.get("uniques_min_success", 40))
+        stun = tcfg.get("stun_seconds", 3.0)
         best, risky = None, []
         for loc, npcs in self.thief_survey.get("spots", {}).items():
             for n, s, x, secs in npcs:
@@ -2103,8 +2171,9 @@ class Bot:
                 missing = [u for u in info.get("uniques", []) if not save.ever_had(u)]
                 if not missing:
                     continue
-                hit = max(info.get("damage") or 0, self.max_hits.get(n, 0))
-                if line and hit >= line * 0.9:
+                dmg, seen = info.get("damage") or 0, self.max_hits.get(n, 0)
+                hit = dmg if dmg and seen > dmg * 1.25 else max(dmg, seen)  # a read far above the game's is a misread
+                if cap and hit > cap:
                     risky.append(f"{n} ({hit})")
                     continue
                 rate = self.thief_rate(s, x or info.get("xp"), secs or (info.get("interval") or 3000) / 1000, stun)
@@ -2116,7 +2185,34 @@ class Bot:
         if summary != getattr(self, "unique_summary", ""):
             self.unique_summary = summary
             log.info("thieving uniques: %s", summary)
-        return (best[1], best[2], best[3]) if best else None
+        return (best[1], best[2], best[3], min_success) if best else None
+
+    def target_damage(self, name: str) -> int | None:
+        """A Thieving target's max hit from the game's data ("Damage"), or None."""
+        data = self.game_data().get("thieving", {})
+        if not name or not data:
+            return None
+        key = max(data, key=lambda k: similar(k, name))
+        return data[key].get("damage") if similar(key, name) >= 0.85 else None
+
+    def thief_risky(self) -> int | None:
+        """The running Thieving target's max hit when it reaches the auto-eat line (then the bot watches it
+        like a fight and stops it before an errand), else None."""
+        st = self.status
+        if not (st and st.skill == "Thieving" and self.current.get("skill") == "Thieving"):
+            return None
+        name = st.detail or getattr(self, "target_name", "")
+        hit = self.target_damage(name) or next((v for k, v in self.max_hits.items() if same_item(k, name)), 0)
+        line = getattr(self, "auto_line", None) or (getattr(self, "hp_max_seen", None) or 0) * 0.25
+        return hit if line and hit >= line * 0.9 else None
+
+    def leave_risky_thief(self, why: str) -> None:
+        hit = self.thief_risky()
+        if hit:
+            log.info("thieving: stopping %s (max hit %d) before %s - nobody would watch the HP",
+                     self.status.detail if self.status else "?", hit, why)
+            if self.g.open_skill("Thieving"):  # Stop is on the Thieving page
+                self.stop_thieving()
 
     def stall_turn(self) -> tuple[str, str] | None:
         """The stall to steal from now, or None for the best NPC. Stalls give less xp per second but have loot
@@ -3679,6 +3775,7 @@ class Bot:
         smelt_every = self.cfg.get("smelting", {}).get("check_minutes", 10) * 60
         if not fighting and self.current["skill"] != "Smithing" and now - self.last_smelt_check >= smelt_every:
             self.last_smelt_check = now
+            self.leave_risky_thief("checking the ores")
             self.task = "checking the ores for smelting"
             if self.check_smelting():
                 return
@@ -3730,6 +3827,7 @@ class Bot:
         errands_due = now - getattr(self, "last_errands", 0.0) >= self.cfg.get("errand_minutes", 10) * 60
         if not fighting and (farm_due or errands_due or getattr(self, "ranch_due", False)):
             self.last_errands = now
+            self.leave_risky_thief("the errands")
             if farm_due:
                 self.last_farm_check = now
                 self.task = "tending the farm"
@@ -4074,7 +4172,8 @@ class Bot:
                     self.problem, self.problem_code = f"{type(e).__name__}: {e}", ""
                     self.state = "error" if self.errors >= 3 else "running"
                     log.exception("tick failed (%d in a row)", self.errors)
-                in_fight = self.current["skill"] == "Combat" and self.status and self.status.skill == "Combat"
+                in_fight = (self.current["skill"] == "Combat" and self.status and self.status.skill == "Combat"
+                            or bool(self.thief_risky()))  # a target that can hit past the auto-eat line
                 # During a fight look again almost at once: HP can drop a third between two slow looks.
                 self.ctl.stop.wait(random.uniform(0.6, 1.2) if in_fight else
                                    self.cfg.get("tick_seconds", 5) * random.uniform(0.8, 1.3))

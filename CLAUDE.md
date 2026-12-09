@@ -201,12 +201,21 @@ into bars by rule. No game files are modified.
   the best-healing fish) / "xp" (food ignored) / a spot name; Thieving "auto" / "uniques" (below) / "safest" (highest chance) /
   "min 70%" (own minimum for that step) / an NPC name (location from `thief_survey`, `npc_min_success` 30);
   Cooking "auto" / a recipe name. "auto" is never saved. Firemaking and Combat stay "auto" (`FIXED_AUTO`).
-- Thieving target "uniques" (`Bot.unique_target`): the target with at least `min_success` and a max hit under 0.9x
-  the auto-eat line whose Toolbelt unique the save has never seen (`Save.ever_had`: bank stacks, Toolbelt slots,
+- Thieving target "uniques" (`Bot.unique_target`): the target with at least `uniques_min_success` (40) and a max hit
+  up to `uniques_max_hit` (45%) of max HP whose Toolbelt unique the save has never seen (`Save.ever_had`: bank stacks, Toolbelt slots,
   bank statistics; a worn Balaclava has no stack), most xp per second first; none left -> "auto". On "auto" the
   bot collected 28 Craftsman's Monocles. Uniques, xp and max hits come from the game's own exe
   (`bot/gamedata.py`, read-only, cached in `logs/gamedata.json` per exe size and mtime, ~15 s in a thread on a
   new build). That data stays out of the repository.
+- A Thieving target whose max hit reaches 0.9x the auto-eat line (`Bot.thief_risky`, max hit from the game's data via
+  `target_damage`) is watched like a fight (ticks of about a second) and stopped before the smelt check and the errands
+  (`leave_risky_thief`); the next tick starts it again. With the auto-eat-line filter alone "uniques" ran out after
+  Fisherman, Chef and Bandit and fell back to the Farmer. Backup eating also takes the game's max hit when the marker
+  is not read.
+- Thieving food (`thieving.food`, Salmon Sushi: +85 HP and +20 Stealth in Thieving): equipped instead of another food
+  when the bank has `min_food` of it (at most hourly), and first in `food_choices`. The Cooking step first makes it up
+  to `thieving.food_goal` (300) through `make_item` (Sushi Base from Grain + Seaweed, then 4 sushi per Raw Salmon);
+  `Bot.can_make` counts what the bank's ingredients allow from the recipes in the game's data (`gamedata` "recipes").
 - A target the user picks by hand (Thieving, Woodcutting, Mining: the status bar shows another card than the step started, within 10 min of the user playing, seen twice 20 s apart) is kept until the next activity (`user_pick`): the periodic target check skips. The user took Fisherman over Craftsman, whose unique drop was already found.
 - Rotation steps can be switched off (`"enabled": false`, a checkbox per row in the GUI).
 - Firemaking leaves `firemaking.keep` logs of every kind: the game burns until the logs are gone,
