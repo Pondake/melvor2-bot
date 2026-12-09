@@ -216,6 +216,12 @@ into bars by rule. No game files are modified.
   when the bank has `min_food` of it (at most hourly), and first in `food_choices`. The Cooking step first makes it up
   to `thieving.food_goal` (300) through `make_item` (Sushi Base from Grain + Seaweed, then 4 sushi per Raw Salmon);
   `Bot.can_make` counts what the bank's ingredients allow from the recipes in the game's data (`gamedata` "recipes").
+- Fishing for the Thieving food (`Bot.supply_short`, `supply_spots`): the bank should hold the raw inputs for
+  `fishing.supply_batches` (2) x `thieving.food_goal` sushi (150 Raw Salmon, 150 Seaweed; Sushi Base in the bank
+  counts). A spot that brings a short supply scores `supply_boost` (3) times more in `choose_spot`, without the random
+  variety pick. What a catch brings comes from the game's data (`gamedata` "fishing": fish shares and special items,
+  containers opened: Rapid Runs 0.54 Raw Salmon, Sea Edge 3 Seaweed via Seaweed Clump). The OCR fish table had Rapid
+  Runs as Herring and no Salmon or Seaweed at all.
 - A target the user picks by hand (Thieving, Woodcutting, Mining: the status bar shows another card than the step started, within 10 min of the user playing, seen twice 20 s apart) is kept until the next activity (`user_pick`): the periodic target check skips. The user took Fisherman over Craftsman, whose unique drop was already found.
 - Rotation steps can be switched off (`"enabled": false`, a checkbox per row in the GUI).
 - Firemaking leaves `firemaking.keep` logs of every kind: the game burns until the logs are gone,

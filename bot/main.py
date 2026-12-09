@@ -1274,7 +1274,8 @@ class Bot:
             elif want.lower() == "xp":
                 spot = self.g.choose_spot(spots, dict(fcfg, variety=0), self.bait_needed)
             else:
-                spot = self.g.choose_spot(spots, fcfg, self.bait_needed, fish, cookable, self.food_heals_if_low())
+                spot = self.g.choose_spot(spots, fcfg, self.bait_needed, fish, cookable, self.food_heals_if_low(),
+                                          self.supply_spots())
         if not spot:
             log.warning("Fishing: no spots read; fishing at the current spot")
             return self.g.start_fishing()
@@ -1872,6 +1873,49 @@ class Bot:
                     if self.g.jump_to_enemy():
                         self.target_name = task[0]
         return False
+
+    def supply_short(self) -> dict[str, int]:
+        """Raw supplies of the Thieving food that run short: item id (bare, "RawSalmon") -> pieces missing. The
+        bank should hold the inputs for `fishing.supply_batches` (2) times `thieving.food_goal` pieces, counting
+        what is already made in between (Sushi Base)."""
+        tcfg = self.cfg.get("thieving", {})
+        pref = tcfg.get("food", "")
+        save = self.game_save()
+        recipes = self.game_data().get("recipes", {})
+        if not pref or save is None or not recipes:
+            return {}
+        target = int(tcfg.get("food_goal", 300) * self.cfg.get("fishing", {}).get("supply_batches", 2))
+        need: dict[str, int] = {}
+
+        def walk(item: str, pieces: int, depth: int) -> None:
+            key = next((k for k in recipes if same_item(k, display_name(item))), None) if depth < 3 else None
+            if key is None:
+                need[item] = need.get(item, 0) + pieces
+                return
+            r = recipes[key]
+            if depth:  # made in between (Sushi Base): what is in the bank counts
+                pieces -= save.bank_count(display_name(item)) or 0
+            makes = -(-max(0, pieces) // r["out"])
+            for ing, qty in r["in"]:
+                walk(ing, makes * qty, depth + 1)
+
+        walk(pref, target, 0)
+        return {i: n - (save.bank_count(display_name(i)) or 0) for i, n in need.items()
+                if n > (save.bank_count(display_name(i)) or 0)}
+
+    def supply_spots(self) -> dict[str, float] | None:
+        """Spot -> short supplies one catch brings there (game data), for choose_spot; None when nothing is short."""
+        short = self.supply_short()
+        spots = self.game_data().get("fishing", {})
+        out = {name: sum(info["gives"].get(i, 0) for i in short) for name, info in spots.items()}
+        out = {k: v for k, v in out.items() if v > 0}
+        if short and out:
+            summary = ", ".join(f"{display_name(i)} {n}" for i, n in short.items())
+            if summary != getattr(self, "supply_noted", ""):
+                self.supply_noted = summary
+                log.info("fishing: short for %s: %s -> spots %s", self.cfg.get("thieving", {}).get("food"), summary,
+                         ", ".join(sorted(out)))
+        return out or None
 
     def food_heals_if_low(self) -> dict[str, int] | None:
         """Food -> HP while good food runs low (fewer than `food_goal` pieces healing `good_heal` or

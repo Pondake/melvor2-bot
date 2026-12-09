@@ -17,7 +17,7 @@ from .paths import ROOT
 log = logging.getLogger(__name__)
 
 CACHE = ROOT / "logs" / "gamedata.json"
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 
 def game_exe() -> pathlib.Path | None:
@@ -136,7 +136,38 @@ def _parse(exe: pathlib.Path) -> dict:
                     made[name] = {"in": [[_bare(d.get("Item", "")), int(d.get("Quantity", 1))] for d in ings],
                                   "out": int(prod.get("Quantity", 1) or 1), "product": _bare(prod.get("Item", ""))}
             i = m.find(pat, i + 1)
-    return {"thieving": out, "recipes": made}
+        # Containers that always give the same (Seaweed Clump: 100 Seaweed): item -> {item: pieces}.
+        opens: dict[str, dict[str, int]] = {}
+        pat = b'"MelvorBase:Openable": {'
+        i = m.find(pat)
+        while i >= 0:
+            obj = _enclosing(m, i)
+            drops = (((obj or {}).get("Capabilities") or {}).get("MelvorBase:Openable") or {}).get("AlwaysDrops") or []
+            if obj and drops:
+                opens[_bare(obj.get("Id", ""))] = {_bare(d.get("Item", "")): int(d.get("Quantity", 1)) for d in drops}
+            i = m.find(pat, i + 1)
+        # Fishing spots: what one catch brings on average, containers opened (Sea Edge: 3% Seaweed Clump = 3 Seaweed).
+        fishing: dict[str, dict] = {}
+        pat = b'"RandomProducts": ['
+        i = m.find(pat)
+        while i >= 0:
+            obj = _enclosing(m, i)
+            if obj and "Location" in obj and _display(obj) not in fishing:
+                fish = [p for p in obj.get("RandomProducts") or [] if isinstance(p, dict)]
+                total = sum(p.get("Weight", 1) for p in fish) or 1
+                chance = obj.get("FishChance", 1) or 1
+                gives: dict[str, float] = {}
+                for p in fish:
+                    item = _bare(p.get("Item", ""))
+                    gives[item] = gives.get(item, 0) + chance * p.get("Weight", 1) / total
+                for p in obj.get("SpecialProducts") or []:
+                    item, each = _bare(p.get("Item", "")), p.get("Chance", 0) * p.get("Quantity", 1)
+                    for got, n in (opens.get(item) or {item: 1}).items():
+                        gives[got] = gives.get(got, 0) + each * n
+                fishing[_display(obj)] = {"location": _bare(str(obj.get("Location", ""))),
+                                          "xp": obj.get("BaseExperience"), "gives": gives}
+            i = m.find(pat, i + 1)
+    return {"thieving": out, "recipes": made, "fishing": fishing}
 
 
 def load() -> dict:

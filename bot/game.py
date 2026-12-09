@@ -1054,7 +1054,8 @@ class Game:
     @staticmethod
     def choose_spot(spots: list[FishSpot], fcfg: dict, bait_needed: bool,
                     fish: dict[str, dict[str, int | None]] | None = None,
-                    cookable: set[str] | None = None, heals: dict[str, int] | None = None) -> FishSpot | None:
+                    cookable: set[str] | None = None, heals: dict[str, int] | None = None,
+                    wants: dict[str, float] | None = None) -> FishSpot | None:
         """Mostly the highest-xp spot; locations whose rares are all found count for less.
 
         With `fish` (per spot) and `cookable` (unlocked recipes) it also looks at Cooking: a fish
@@ -1063,6 +1064,8 @@ class Game:
         Cooking level that unlocks the rest. A mixed spot counts the pile in part: Windy Bay
         (Mackerel and Cod) won on its Mackerel while it mostly added to 537 Cod nobody could cook.
         With `heals` (food -> HP, given while good food runs low) spots whose fish heals more win.
+        `wants` (spot -> pieces per catch of supplies that run short, Raw Salmon and Seaweed for the
+        Thieving sushi) multiplies a spot that brings them by `supply_boost` (3).
         """
         if not spots:
             return None
@@ -1088,12 +1091,14 @@ class Game:
                 if heals and can:
                     best = max((h for n in can for f, h in heals.items() if similar(n, f) >= 0.85), default=0)
                     value *= 1 + best / fcfg.get("heal_scale", 150)
+            if wants and wants.get(s.name):
+                value *= fcfg.get("supply_boost", 3.0)
             return value
 
         ranked = sorted(spots, key=score, reverse=True)
         log.info("fishing scores: %s", ", ".join(f"{s.name} {score(s):.0f}" for s in ranked[:4]))
         # No variety while food is needed: a random pick sent the bot to Windy Bay (Cod) instead of Lobster.
-        if len(ranked) > 1 and not heals and random.random() < fcfg.get("variety", 0.25):
+        if len(ranked) > 1 and not heals and not wants and random.random() < fcfg.get("variety", 0.25):
             return random.choice(ranked[1:4])
         return ranked[0]
 
