@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use melvor_game::grid::grid;
-use melvor_game::{Game, Status, UserActive, similar};
+use melvor_game::{Game, Status, UserActive, same_item, similar};
 use melvor_store::{Config, Step};
 use melvor_window::{FrameSource, InputTarget, WindowError, WindowErrorKind};
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,7 @@ mod armour;
 mod combat;
 mod farm;
 mod fishing;
+pub mod gamedata;
 mod gear;
 mod learn;
 mod makes;
@@ -138,6 +139,8 @@ pub struct Snapshot {
     pub dry_run: bool,
     /// Per step of the bot's rotation (same order as `steps`): what the bot knows about it.
     pub notes: Vec<Option<StepNote>>,
+    /// A quest step the bot leaves to the user ("Action for you").
+    pub user_action: Option<String>,
 }
 
 /// What the bot knows about a rotation step, for the window (`Bot::step_note`, Python `step_note`).
@@ -278,6 +281,9 @@ pub struct RustState {
     /// The quest step seen last.
     #[serde(default)]
     pub quest: Option<quest::QuestMemory>,
+    /// A quest step left to the user ("Quest Tree Trimming 2: slay 1 Tainted Treant"), for the window.
+    #[serde(default)]
+    pub user_action: Option<String>,
     /// The Slayer task as last read: (monster, kills done, kills needed).
     #[serde(default)]
     pub slayer: Option<(String, i64, i64)>,
@@ -426,6 +432,12 @@ pub struct Bot<S: FrameSource + InputTarget> {
     launch: steam::GameLaunch,
     /// Since when the status bar shows another card than the step started (the watchdog).
     mismatch_since: Option<f64>,
+    /// A target the user picked by hand, kept until the next activity.
+    user_pick: String,
+    /// (status detail, first seen) of a target that is not the step's while the user played.
+    pick_seen: (String, f64),
+    /// When the bot last stood back for the user.
+    yielded_at: f64,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -483,6 +495,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             last_skips: BTreeMap::new(),
             launch: Default::default(),
             mismatch_since: None,
+            user_pick: String::new(),
+            pick_seen: (String::new(), 0.0),
+            yielded_at: 0.0,
         }
     }
 
@@ -652,6 +667,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.flush_turn(); // the last turn's loot and GP/min
         let (lo, mut hi) = minutes_range(self.current());
         self.duration = 0.0;
+        self.user_pick.clear(); // a target the user chose by hand holds for one turn only
         if self.current().rest.contains_key("until") {
             hi = 0.0; // runs until the bank holds the goal; the tick checks the count
         }
@@ -1048,6 +1064,30 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         // Watchdog: the card the step started must be what the game does. On 2026-12-03 the step said Teak Tree
         // while the game cut Oak Tree for 10 hours and every check reported "already running".
         let detail = st.detail.clone();
+        // The user picked another target by hand (2026-12-06: Fisherman instead of Craftsman, whose unique drop
+        // was already found). The next target check would undo it: keep it for the rest of this turn. Seen on two
+        // looks 20 s apart: right after the bot starts a card the status bar can still show the old one.
+        let doing = |name: &str| !name.is_empty() && (same_item(&detail, name, 0.85) || !card_mismatch(name, &detail));
+        let on_skill = st.skill.as_deref() == Some(skill.as_str()) && !detail.is_empty();
+        let other = ["Thieving", "Woodcutting", "Mining"].contains(&skill.as_str())
+            && !self.target_name.is_empty()
+            && on_skill
+            && !doing(&self.target_name)
+            && t - self.yielded_at < 600.0
+            && self.user_pick.is_empty();
+        if !other {
+            self.pick_seen = (String::new(), 0.0);
+        } else if self.pick_seen.0 != detail {
+            self.pick_seen = (detail.clone(), t);
+        } else if t - self.pick_seen.1 >= 20.0 {
+            self.user_pick = detail.clone();
+            info!("you picked {detail} instead of {} - kept for this turn", self.target_name);
+            self.event("info", &format!("{skill}: you picked {detail}; the bot keeps it until the next activity"));
+        }
+        if !self.user_pick.is_empty() && on_skill && doing(&self.user_pick.clone()) {
+            (self.verify, self.mismatch_since, self.last_reselect) = (false, None, t);
+            return Ok(());
+        }
         if (skill == "Woodcutting" || skill == "Mining") && card_mismatch(&self.target_name, &detail) {
             let since = *self.mismatch_since.get_or_insert(t);
             if t - since >= self.num("mismatch_minutes", 15.0) * 60.0 {
@@ -1118,6 +1158,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             skip_reason: self.skip_reason.clone(),
             dry_run: self.g.dry_run,
             notes,
+            user_action: self.rs.user_action.clone(),
         };
         if let Ok(mut v) = self.view.lock() {
             *v = snap;
@@ -1186,6 +1227,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.g.guard = Some(self.make_guard());
         self.g.real_ok = Some(self.make_real_ok());
         self.watch_front();
+        self.thief.game.get(); // starts reading the game's data (Thieving uniques) in a thread
         let mut done = 0;
         while !self.ctl.stop.load(Ordering::SeqCst) && (max_ticks == 0 || done < max_ticks) {
             if let Some(cfg) = self.inbox.lock().ok().and_then(|mut i| i.take()) {
@@ -1222,6 +1264,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                         info!("you are using the game - standing back");
                     }
                     self.state = RunState::Yielding;
+                    self.yielded_at = now();
                     self.emergency_eat();
                     self.emergency_eat_fight();
                     0.3

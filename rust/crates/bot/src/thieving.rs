@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use melvor_game::thieving::{ThiefTarget, Vitals, thief_rate};
-use melvor_game::{norm, similar};
+use melvor_game::{norm, same_item, similar};
 use melvor_store::Step;
 use melvor_window::{FrameSource, InputTarget};
 use regex::Regex;
@@ -85,6 +85,26 @@ pub struct ThiefRun {
     pub food_read_at: f64,
     pub eats: u64,
     pub vitals: Option<Vitals>,
+    /// The last auto-eat line read on the HP bar.
+    pub auto_line: Option<i64>,
+    /// Stalls already logged as left out for their max hit.
+    pub risky_noted: std::collections::BTreeSet<String>,
+    /// Facts from the game's exe (uniques, xp, max hits), loaded in a thread.
+    pub game: crate::gamedata::GameDataCell,
+    /// The last "uniques" summary logged, and the target last announced for its unique.
+    pub unique_summary: String,
+    pub unique_noted: String,
+}
+
+/// The `max_hits` key for the current target: the first name (status detail, then the started target) that
+/// matches a known key, else the first name given.
+pub fn max_hit_key(known: &BTreeMap<String, i64>, names: &[String]) -> String {
+    let names: Vec<&String> = names.iter().filter(|n| !n.is_empty()).collect();
+    names
+        .iter()
+        .find_map(|n| known.keys().find(|k| same_item(n, k, 0.85)).cloned())
+        .or_else(|| names.first().map(|n| n.to_string()))
+        .unwrap_or_default()
 }
 
 /// The best target per location and over all, at `min_success`: ((rate, location, name), other
@@ -238,17 +258,23 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let hp_max = v.hp_max.unwrap_or(0);
         let (auto, mut max_hit) = self.g.hp_markers(v.hp, hp_max)?;
         self.sync_bar_extent();
+        if auto.is_some_and(|a| a > 0) {
+            self.thief.auto_line = auto;
+        }
         // The max-hit marker is not always read: at a Crafting Stall it came back as None, the limit fell to
         // the auto-eat line (97 of 400), and a hit of up to 109 killed the character (2026-12-06 09:42). A
         // target's max hit does not change: keep the highest one seen for it (not one near max HP: a misread).
+        // The status bar detail is not always the target's plain name: match it, and the target the bot
+        // started, against the names already known. With no key the limit fell back to 60% of max HP
+        // (2026-12-06: eating at 234/400 at the Craftsman, max hit 53).
         let detail = self.status.as_ref().map(|s| s.detail.clone()).unwrap_or_default();
-        let key = if detail.is_empty() { self.target_name.clone() } else { detail };
+        let key = max_hit_key(&self.rs.max_hits, &[detail, self.target_name.clone()]);
         if !key.is_empty() {
             match max_hit {
                 Some(m) if m > 0 => {
                     let known = self.rs.max_hits.get(&key).copied().unwrap_or(0);
                     if m > known && (hp_max == 0 || (m as f64) < hp_max as f64 * 0.6) {
-                        self.rs.max_hits.insert(key, m);
+                        self.rs.max_hits.insert(key.clone(), m);
                         self.save_state();
                     }
                 }
@@ -260,6 +286,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
         }
         if auto.is_none() && max_hit.is_none() {
+            if self.thief.last_markers != Some((None, None)) {
+                self.thief.last_markers = Some((None, None));
+                info!("HP bar: no markers read for {key:?} -> the bot eats below {eat_below_pct:.0}%");
+            }
             return Ok(hp_max as f64 * eat_below_pct / 100.0); // no markers read: the old percentage
         }
         let mut limit = (auto.unwrap_or(0) as f64).max((max_hit.unwrap_or(0) as f64 * 1.1).round());
@@ -272,6 +302,18 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             // between two looks: a Crafting Stall (max hit 109, auto-eat 98) left HP at 101-117 of 400 six
             // times in ten minutes. Keep a hit and a half in hand.
             limit = limit.max((m as f64 * 1.6).round());
+            // A stall turn on a stall not seen before learns its max hit only here: Capital Seed Stall (135,
+            // auto-eat 103) ran on for four more minutes, HP down to 103 of 400. Leave the stall turn now.
+            if let Some((mode, _, stall)) = self.rs.thief_phase.clone()
+                && mode == "stall"
+                && !key.is_empty()
+                && same_item(&key, if stall.is_empty() { &key } else { &stall }, 0.85)
+            {
+                warn!("thieving: {key} hits up to {m}, over the auto-eat line {a} - ending the stall turn");
+                self.rs.thief_phase = Some(("npc".into(), now(), String::new()));
+                self.save_state();
+                self.verify = true; // the next tick picks the best NPC; stall_turn now leaves this stall out
+            }
         }
         if self.thief.last_markers != Some((auto, max_hit)) {
             self.thief.last_markers = Some((auto, max_hit));
@@ -353,7 +395,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let own_min = MIN_TARGET.captures(&want).and_then(|c| c[1].parse::<f64>().ok());
         let min_success = own_min.unwrap_or_else(|| self.thieving_num("min_success", 50.0));
         let lower = want.to_lowercase();
-        if lower == "safest" || (!want.is_empty() && own_min.is_none() && lower != "auto" && lower != "best") {
+        let named = !matches!(lower.as_str(), "auto" | "best" | "uniques");
+        if lower == "safest" || (!want.is_empty() && own_min.is_none() && named) {
             self.best_thieving_location(min_success)?; // keeps the survey fresh
             let spots = &self.rs.thief_survey.spots;
             let (loc, npc, floor) = if lower == "safest" {
@@ -380,6 +423,21 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.skip_reason = format!("Thieving: {want} not found (or under {floor}%)");
             }
             return Ok(name.is_some());
+        }
+        if lower == "uniques" {
+            // The user wants every NPC's unique, not 28 of one (Craftsman's Monocle): the safe target with a
+            // Toolbelt unique not found yet and the most xp per second; none left -> the usual best xp.
+            if let Some((loc, npc, missing)) = self.unique_target(min_success, v.hp_max)?
+                && self.g.go_thieving_location(&loc)?
+                && let Some(name) = self.g.start_thieving_npc(&npc, min_success)?
+            {
+                self.target_name = name.clone();
+                if self.thief.unique_noted != name {
+                    self.thief.unique_noted = name.clone();
+                    self.event("activity", &format!("Thieving: {name} in {loc} for {} (not found yet)", missing.join(", ")));
+                }
+                return Ok(true);
+            }
         }
         // TODO(farming): the herb-seed turn (Herbalist in Farmers Market while the Herbs tab has plots
         // without seeds) needs `seedless_tabs` from the farm port.
@@ -517,6 +575,70 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         Ok(others)
     }
 
+    /// For the Thieving target "uniques": (location, name, [missing uniques]) of the surveyed target with at
+    /// least `min_success` whose Toolbelt unique (Fisherman's Raincoat) the save has never seen, the most xp per
+    /// second first. A target whose max hit reaches 0.9x the auto-eat line is left out.
+    fn unique_target(&mut self, min_success: f64, hp_max: Option<i64>) -> Result<Option<(String, String, Vec<String>)>> {
+        self.best_thieving_location(min_success)?; // keeps the survey fresh
+        let data = self.thief.game.get().thieving;
+        self.read_save(600.0);
+        let Some(save) = self.save.as_ref().filter(|s| s.header.age_seconds() < 24.0 * 3600.0) else {
+            info!("thieving: uniques unknown (no save) - best xp");
+            return Ok(None);
+        };
+        if data.is_empty() {
+            info!("thieving: uniques unknown (no game data yet) - best xp");
+            return Ok(None);
+        }
+        let line = self
+            .thief
+            .auto_line
+            .map(|a| a as f64)
+            .unwrap_or_else(|| hp_max.or(self.g.combat.hp_max_seen).unwrap_or(0) as f64 * 0.25);
+        let stun = self.thieving_num("stun_seconds", 3.0);
+        let mut best: Option<(f64, String, String, Vec<String>)> = None;
+        let mut risky = Vec::new();
+        for (loc, npcs) in &self.rs.thief_survey.spots {
+            for (n, s, x, secs) in npcs {
+                let Some(s) = s.filter(|s| *s >= min_success) else { continue };
+                let Some((key, info)) = data.iter().max_by(|a, b| similar(a.0, n).total_cmp(&similar(b.0, n))) else {
+                    continue;
+                };
+                if similar(key, n) < 0.9 {
+                    continue;
+                }
+                let missing: Vec<&String> = info.uniques.iter().filter(|u| !save.ever_had(u)).collect();
+                if missing.is_empty() {
+                    continue;
+                }
+                let hit = (info.damage.unwrap_or(0.0) as i64).max(self.rs.max_hits.get(n).copied().unwrap_or(0));
+                if line > 0.0 && hit as f64 >= line * 0.9 {
+                    risky.push(format!("{n} ({hit})"));
+                    continue;
+                }
+                let xp = x.or(info.xp.map(|v| v as i64));
+                let seconds = secs.or(Some(info.interval.unwrap_or(3000.0) / 1000.0));
+                let rate = thief_rate(s, xp, seconds, stun);
+                if best.as_ref().is_none_or(|b| rate > b.0) {
+                    let names = missing.iter().map(|u| melvor_save::display_name(u)).collect();
+                    best = Some((rate, loc.clone(), n.clone(), names));
+                }
+            }
+        }
+        let mut summary = match &best {
+            Some((_, loc, n, names)) => format!("{n} in {loc} for {}", names.join(", ")),
+            None => "none left within reach".into(),
+        };
+        if !risky.is_empty() {
+            summary += &format!("; max hit too high: {}", risky.join(", "));
+        }
+        if summary != self.thief.unique_summary {
+            info!("thieving uniques: {summary}");
+            self.thief.unique_summary = summary;
+        }
+        Ok(best.map(|(_, loc, n, names)| (loc, n, names)))
+    }
+
     /// The stall to steal from now, or None for the best NPC. Stalls give less xp per second but have loot
     /// of their own, so they get `thieving.stall_share` (0.3) of the Thieving time: turns of `stall_minutes`
     /// (15), the stall visited longest ago first, any stall with at least `stall_min_success` (40%).
@@ -534,6 +656,24 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     .map(move |(n, ..)| (loc.clone(), n.clone()))
             })
             .collect();
+        // A stall whose max hit reaches the auto-eat line can kill between two looks: the Crafting Stall (max hit
+        // 108-114, auto-eat 98-103 of 400) killed the character once and left HP at 110 on a later turn.
+        let line = self
+            .thief
+            .auto_line
+            .map(|a| a as f64)
+            .unwrap_or_else(|| self.g.combat.hp_max_seen.unwrap_or(0) as f64 * 0.25);
+        let risky: std::collections::BTreeSet<String> = stalls
+            .iter()
+            .filter(|(_, n)| line > 0.0 && self.rs.max_hits.get(n).copied().unwrap_or(0) as f64 >= line * 0.9)
+            .map(|(_, n)| n.clone())
+            .collect();
+        let stalls: Vec<(String, String)> = stalls.into_iter().filter(|p| !risky.contains(&p.1)).collect();
+        if !risky.is_subset(&self.thief.risky_noted) {
+            self.thief.risky_noted.extend(risky.iter().cloned());
+            let names: Vec<&str> = risky.iter().map(String::as_str).collect();
+            info!("thieving: stalls left out, their max hit reaches the auto-eat line: {}", names.join(", "));
+        }
         if share <= 0.0 || stalls.is_empty() {
             return None;
         }

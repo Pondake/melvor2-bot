@@ -1,0 +1,322 @@
+//! Read-only facts from the game's own data, embedded as JSON in the local `Melvor2.exe` (Python
+//! `bot/gamedata.py`). Only what the bot needs is extracted, at runtime, from the user's own install; none of
+//! it is kept in the repository. The result is cached in `logs/gamedata.json` in the data folder, keyed on the
+//! exe's size and modified time; the cache file is shared with the Python bot (same format).
+
+use std::collections::BTreeMap;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tracing::{info, warn};
+
+const APP_ID: u32 = 3218350;
+const GAME_EXE: &str = "Melvor2.exe";
+const CACHE_VERSION: u64 = 1;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// A Thieving NPC or stall as the game defines it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ThiefData {
+    #[serde(default)]
+    pub id: String,
+    /// "NPC" or "Stall".
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub location: String,
+    #[serde(default)]
+    pub xp: Option<f64>,
+    /// Milliseconds per attempt.
+    #[serde(default)]
+    pub interval: Option<f64>,
+    /// The max hit on a failed attempt.
+    #[serde(default)]
+    pub damage: Option<f64>,
+    /// Item ids of its rare drops that are Toolbelt items (Fisherman's Raincoat, Chef's Hat).
+    #[serde(default)]
+    pub uniques: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GameData {
+    /// Display name -> data.
+    #[serde(default)]
+    pub thieving: BTreeMap<String, ThiefData>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Cache {
+    key: Vec<u64>,
+    data: GameData,
+}
+
+/// Loaded once per run, in a thread (a new game build takes ~15 s to read). None until it is done.
+#[derive(Debug, Clone, Default)]
+pub struct GameDataCell {
+    data: Arc<Mutex<Option<GameData>>>,
+    started: bool,
+}
+
+impl GameDataCell {
+    /// The facts, or an empty set while they load (the first call starts the load).
+    pub fn get(&mut self) -> GameData {
+        if !self.started {
+            self.started = true;
+            let cell = self.data.clone();
+            std::thread::Builder::new()
+                .name("gamedata".into())
+                .spawn(move || {
+                    let data = load().unwrap_or_default();
+                    if let Ok(mut c) = cell.lock() {
+                        *c = Some(data);
+                    }
+                })
+                .ok();
+        }
+        self.data.lock().ok().and_then(|d| d.clone()).unwrap_or_default()
+    }
+}
+
+fn steam_root() -> Option<PathBuf> {
+    let out = Command::new("reg")
+        .args(["query", r"HKCU\Software\Valve\Steam", "/v", "SteamPath"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let from_reg = text
+        .lines()
+        .find(|l| l.contains("SteamPath"))
+        .and_then(|l| l.split("REG_SZ").nth(1))
+        .map(|p| PathBuf::from(p.trim()));
+    from_reg.or_else(|| Some(PathBuf::from(r"C:\Program Files (x86)\Steam"))).filter(|p| p.exists())
+}
+
+/// Flat "key" "value" pairs of a Valve KeyValues file (the first of each key wins).
+fn vdf_pairs(text: &str) -> BTreeMap<String, String> {
+    let re = regex::Regex::new(r#""([^"]+)"\s+"([^"]*)""#).unwrap();
+    let mut out = BTreeMap::new();
+    for c in re.captures_iter(text) {
+        out.entry(c[1].to_string()).or_insert_with(|| c[2].to_string());
+    }
+    out
+}
+
+fn manifest_path() -> Option<PathBuf> {
+    let root = steam_root()?;
+    let mut libraries = vec![root.clone()];
+    if let Ok(vdf) = std::fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")) {
+        let re = regex::Regex::new(r#""path"\s+"([^"]+)""#).unwrap();
+        libraries.extend(re.captures_iter(&vdf).map(|c| PathBuf::from(c[1].replace(r"\\", r"\"))));
+    }
+    libraries.into_iter().map(|l| l.join("steamapps").join(format!("appmanifest_{APP_ID}.acf"))).find(|p| p.exists())
+}
+
+pub fn game_exe() -> Option<PathBuf> {
+    let manifest = manifest_path()?;
+    let kv = vdf_pairs(&std::fs::read_to_string(&manifest).ok()?);
+    let exe = manifest.parent()?.join("common").join(kv.get("installdir")?).join(GAME_EXE);
+    exe.is_file().then_some(exe)
+}
+
+/// The parsed facts, from the cache when the exe has not changed; None when the exe is not found.
+pub fn load() -> Option<GameData> {
+    let exe = game_exe()?;
+    let meta = std::fs::metadata(&exe).ok()?;
+    let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let key = vec![CACHE_VERSION, meta.len(), mtime];
+    let cache = melvor_store::data_dir().join("logs").join("gamedata.json");
+    if let Ok(text) = std::fs::read_to_string(&cache)
+        && let Ok(c) = serde_json::from_str::<Cache>(&text)
+        && c.key == key
+    {
+        return Some(c.data);
+    }
+    let data = match read_exe(&exe) {
+        Ok(d) => d,
+        Err(e) => {
+            warn!("gamedata: could not read {}: {e:#}", exe.display());
+            return None;
+        }
+    };
+    if let Some(dir) = cache.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string(&Cache { key, data: data.clone() }) {
+        let _ = std::fs::write(&cache, text);
+    }
+    info!("gamedata: {} thieving targets read from the game", data.thieving.len());
+    Some(data)
+}
+
+fn read_exe(exe: &Path) -> anyhow::Result<GameData> {
+    let bytes = std::fs::read(exe)?;
+    Ok(parse(&bytes))
+}
+
+fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if from >= hay.len() {
+        return None;
+    }
+    memchr::memmem::find(&hay[from..], needle).map(|i| i + from)
+}
+
+fn rfind(hay: &[u8], needle: &[u8], before: usize) -> Option<usize> {
+    memchr::memmem::rfind(&hay[..before.min(hay.len())], needle)
+}
+
+/// The JSON object that starts at `start` (a "{"), brace-matched; None when it does not parse.
+fn object_at(m: &[u8], start: usize) -> Option<Value> {
+    let (mut depth, mut in_str, mut esc) = (0i32, false, false);
+    let end = m.len().min(start + 400_000);
+    for i in start..end {
+        let c = m[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+        } else if c == b'"' {
+            in_str = true;
+        } else if c == b'{' {
+            depth += 1;
+        } else if c == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                return serde_json::from_slice(&m[start..=i]).ok();
+            }
+        }
+    }
+    None
+}
+
+/// The object around `at`: the nearest `"Id": "` before it, and the "{" before that.
+fn enclosing(m: &[u8], at: usize) -> Option<Value> {
+    let id_at = rfind(m, br#""Id": ""#, at)?;
+    object_at(m, rfind(m, b"{", id_at)?)
+}
+
+fn display(obj: &Value) -> String {
+    let name = match obj.get("DisplayName") {
+        Some(Value::Object(map)) => map
+            .get("en")
+            .or_else(|| map.get("En"))
+            .and_then(Value::as_str)
+            .or_else(|| map.values().find_map(Value::as_str))
+            .map(str::to_string),
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => None,
+    };
+    name.filter(|n| !n.is_empty()).unwrap_or_else(|| obj.get("Id").and_then(Value::as_str).unwrap_or("").to_string())
+}
+
+fn bare(id: &str) -> &str {
+    id.rsplit(':').next().unwrap_or(id)
+}
+
+/// Whether the item with this id is a Toolbelt item: its own object (the Id followed by its DisplayName)
+/// names the Toolbelt capability.
+fn is_toolbelt(m: &[u8], item_id: &str, cache: &mut BTreeMap<String, bool>) -> bool {
+    let b = bare(item_id).to_string();
+    if let Some(&known) = cache.get(&b) {
+        return known;
+    }
+    let after_re = regex::bytes::Regex::new(r#"^,\s*"DisplayName""#).unwrap();
+    let mut found = false;
+    'outer: for needle in [format!(r#""Id": "{b}""#), format!(r#""Id": "MelvorBase:{b}""#)] {
+        let needle = needle.as_bytes();
+        let mut i = find(m, needle, 0);
+        while let Some(at) = i {
+            let tail = &m[at + needle.len()..(at + needle.len() + 80).min(m.len())];
+            if after_re.is_match(tail) {
+                found = rfind(m, b"{", at)
+                    .and_then(|s| object_at(m, s))
+                    .is_some_and(|obj| obj.get("Capabilities").is_some_and(|c| c.to_string().contains("MelvorBase:Toolbelt")));
+                break 'outer;
+            }
+            i = find(m, needle, at + 1);
+        }
+    }
+    cache.insert(b, found);
+    found
+}
+
+/// Every Thieving NPC and stall with a rare drop table, and which of those drops are Toolbelt items.
+pub fn parse(m: &[u8]) -> GameData {
+    let mut recipes = Vec::new();
+    for kind in ["NPC", "Stall"] {
+        let pat = format!(r#""RecipeType": "MelvorBase:{kind}""#);
+        let mut i = find(m, pat.as_bytes(), 0);
+        while let Some(at) = i {
+            if let Some(obj) = enclosing(m, at)
+                && obj.get("RareDropTable").is_some_and(|r| !r.is_null())
+            {
+                recipes.push((kind, obj));
+            }
+            i = find(m, pat.as_bytes(), at + 1);
+        }
+    }
+    let mut tools = BTreeMap::new();
+    let mut thieving = BTreeMap::new();
+    for (kind, obj) in recipes {
+        let rares: Vec<String> = obj
+            .get("RareDropTable")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|d| d.get("Item").and_then(Value::as_str)).map(str::to_string).collect())
+            .unwrap_or_default();
+        let uniques = rares.into_iter().filter(|r| !r.is_empty() && is_toolbelt(m, r, &mut tools)).collect();
+        let num = |k: &str| obj.get(k).and_then(Value::as_f64);
+        thieving.insert(
+            display(&obj),
+            ThiefData {
+                id: obj.get("Id").and_then(Value::as_str).unwrap_or("").to_string(),
+                kind: kind.to_string(),
+                location: bare(obj.get("Category").and_then(Value::as_str).unwrap_or("")).to_string(),
+                xp: num("BaseExperience"),
+                interval: num("BaseInterval"),
+                damage: num("Damage"),
+                uniques,
+            },
+        );
+    }
+    GameData { thieving }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_thieving_targets_and_their_toolbelt_uniques() {
+        // Made-up names: the shape of the game's embedded data, none of its content.
+        let blob = br#"xx {"Id": "MelvorBase:TestHat", "DisplayName": {"en": "Test Hat"}, "Capabilities": {"T": "MelvorBase:Toolbelt"}}
+            {"Id": "MelvorBase:TestCoin", "DisplayName": {"en": "Test Coin"}, "Capabilities": {}}
+            {"Id": "MelvorBase:TestNpc", "DisplayName": {"en": "Test Npc"}, "RecipeType": "MelvorBase:NPC",
+             "Category": "MelvorBase:TestTown", "BaseExperience": 12, "BaseInterval": 3000, "Damage": 40,
+             "RareDropTable": [{"Item": "MelvorBase:TestHat"}, {"Item": "MelvorBase:TestCoin"}]}
+            {"Id": "MelvorBase:NoRares", "RecipeType": "MelvorBase:Stall", "RareDropTable": null} yy"#;
+        let data = parse(blob);
+        assert_eq!(data.thieving.len(), 1);
+        let npc = &data.thieving["Test Npc"];
+        assert_eq!(npc.location, "TestTown");
+        assert_eq!((npc.xp, npc.interval, npc.damage), (Some(12.0), Some(3000.0), Some(40.0)));
+        assert_eq!(npc.uniques, vec!["MelvorBase:TestHat".to_string()]);
+    }
+
+    #[test]
+    fn python_cache_format_reads() {
+        let text = r#"{"key": [1, 10, 20], "data": {"thieving": {"A": {"id": "x", "kind": "NPC", "location": "L",
+            "xp": 5, "interval": 3000, "damage": null, "uniques": ["MelvorBase:Y"]}}}}"#;
+        let c: Cache = serde_json::from_str(text).unwrap();
+        assert_eq!(c.key, vec![1, 10, 20]);
+        assert_eq!(c.data.thieving["A"].uniques, vec!["MelvorBase:Y".to_string()]);
+    }
+}

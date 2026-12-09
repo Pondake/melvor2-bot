@@ -346,7 +346,7 @@ pub fn auto_target(skill: &str) -> &'static str {
 pub fn target_help(skill: &str) -> &'static str {
     match skill {
         "Fishing" => "auto: most xp, food fish while good food runs low. food: always the fish that heals most. xp: most xp only. Or pick a spot by name.",
-        "Thieving" => "auto: most xp at your minimum success chance. safest: the highest chance. min 70%: your own minimum for this step. Or pick an NPC by name (Herbalist).",
+        "Thieving" => "auto: most xp at your minimum success chance. uniques: the NPC whose unique item you do not have yet (most xp first), then auto. safest: the highest chance. min 70%: your own minimum for this step. Or pick an NPC by name (Herbalist).",
         "Cooking" => "auto: the best-healing food there is fish for. Or pick a recipe by name (Lobster).",
         _ => "",
     }
@@ -360,7 +360,7 @@ fn keywords(skill: &str) -> &'static [&'static str] {
         "Astrology" => &["least", "best", "random"],
         "Agility" | "Hunting" => &["best"],
         "Fishing" => &["auto", "food", "xp"],
-        "Thieving" => &["auto", "safest", "min 70%", "min 90%"],
+        "Thieving" => &["auto", "uniques", "safest", "min 70%", "min 90%"],
         "Cooking" => &["auto"],
         _ => &[],
     }

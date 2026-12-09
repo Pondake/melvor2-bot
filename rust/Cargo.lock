@@ -1083,6 +1083,7 @@ dependencies = [
  "melvor-save",
  "melvor-store",
  "melvor-window",
+ "memchr",
  "regex",
  "serde",
  "serde_json",

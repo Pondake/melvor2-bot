@@ -250,6 +250,24 @@ impl Save {
         Ok(out)
     }
 
+    /// Whether the item was ever found: a bank stack (placeholders too), a Toolbelt slot, or the bank's
+    /// statistics. A worn Toolbelt item leaves no placeholder (the Balaclava had no stack at all).
+    pub fn ever_had(&self, item_id: &str) -> bool {
+        let full = if item_id.starts_with(NS) { item_id.to_string() } else { format!("{NS}{item_id}") };
+        if self.bank().is_ok_and(|b| b.iter().any(|s| s.item == full)) {
+            return true;
+        }
+        // A BinaryWriter string: its length first (one byte below 128).
+        let mut needle = vec![full.len() as u8];
+        needle.extend_from_slice(full.as_bytes());
+        self.entities.iter().any(|(ent, comps)| {
+            comps.iter().any(|(key, data)| {
+                (key == "Toolbelt" || (ent == &format!("{NS}Bank") && key == "Statistics"))
+                    && data.windows(needle.len()).any(|w| w == needle.as_slice())
+            })
+        })
+    }
+
     /// Pieces of an item in the bank (all stacks together), by id or by display name.
     pub fn bank_count(&self, item: &str) -> Result<i64> {
         Ok(self
@@ -356,5 +374,22 @@ mod tests {
         let mut data = vec![0x83, 0x01];
         data.extend(std::iter::repeat_n(b'a', 131));
         assert_eq!(Reader::new(&data).string().unwrap().len(), 131);
+    }
+
+    #[test]
+    fn ever_had_finds_toolbelt_and_statistics() {
+        let mut save = Save::default();
+        let id = "MelvorBase:TestHat";
+        let mut data = vec![0u8, 3];
+        data.push(id.len() as u8);
+        data.extend_from_slice(id.as_bytes());
+        save.entities.entry(format!("{NS}Thieving")).or_default().insert("Toolbelt".into(), data.clone());
+        assert!(save.ever_had("TestHat"));
+        assert!(!save.ever_had("TestCoat"));
+        let mut stats = BTreeMap::new();
+        stats.insert("Statistics".to_string(), data);
+        save.entities.insert(format!("{NS}Bank"), stats);
+        save.entities.remove(&format!("{NS}Thieving"));
+        assert!(save.ever_had(id));
     }
 }

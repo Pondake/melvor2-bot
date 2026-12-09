@@ -97,6 +97,12 @@ The game crate never knows about the rotation; the bot crate never touches pixel
 - Rotation guards as in Python: `every_hours` (`RustState.step_runs`), the bank guard (`SAFE_WHEN_FULL`,
   `known_card` for card skills, Cooking only food in stock) and the Woodcutting / Mining watchdog
   (`card_mismatch`, `mismatch_minutes`).
+- Thieving "uniques" (`unique_target`): facts from the game's exe (`bot/src/gamedata.rs`, read-only, cached in
+  `logs/gamedata.json` in the same format as the Python bot, so either can reuse the other's cache) and
+  `Save::ever_had` (bank stacks, Toolbelt slots, bank statistics). `examples/gamedata_check.rs` compares the
+  Rust parse with the Python cache.
+- "Action for you" (`RustState.user_action`, `set_user_action`): quest steps the bot leaves to the user, shown
+  as an amber block in the status card.
 
 ### gui
 

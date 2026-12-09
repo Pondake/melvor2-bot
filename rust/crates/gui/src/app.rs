@@ -77,6 +77,8 @@ pub struct App {
     dry_run: bool,
     /// The journal of the state file, shown before the bot runs.
     saved_events: Vec<Event>,
+    /// The "Action for you" of the last run, shown until the bot is started.
+    saved_action: Option<String>,
     tab: Tab,
     filter: usize,
     /// `--screenshot`: frames drawn so far, and whether the picture was asked for.
@@ -123,6 +125,7 @@ impl App {
             view: Default::default(),
             worker: None,
             problem: Default::default(),
+            saved_action: saved.as_ref().and_then(|s| s.user_action.clone()),
             saved_events: saved.map(|s| s.events).unwrap_or_default(),
             tab,
             filter: 0,
@@ -313,6 +316,12 @@ impl App {
             let events = if running { &snap.events } else { &self.saved_events };
             if let Some(last) = events.last() {
                 ui.label(RichText::new(format!("{}  {}", clock(last.t), last.text)).color(t.muted));
+            }
+            // A quest step the bot leaves to the user: an amber bar and its own heading, only while there is one.
+            let action = if running { snap.user_action.clone() } else { self.saved_action.clone() };
+            if let Some(action) = action.filter(|a| !a.trim().is_empty()) {
+                ui.add_space(12.0);
+                action_block(ui, &action, &t);
             }
             facts(ui, snap, running, &t);
             skip
@@ -546,6 +555,20 @@ fn bar(ui: &mut Ui, share: f32, t: &Theme) {
 }
 
 /// The status card's facts in small groups; a row without a value is left out, and so is an empty group.
+/// "Action for you": an amber bar left of a heading and the task.
+fn action_block(ui: &mut Ui, text: &str, t: &Theme) {
+    let r = ui.horizontal(|ui| {
+        ui.add_space(13.0); // room for the bar
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Action for you").font(semibold(15.0)).color(t.warn_text));
+            ui.add(egui::Label::new(RichText::new(text).font(semibold(14.0)).color(t.text)).wrap());
+        });
+    });
+    let rect = r.response.rect;
+    let bar = egui::Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height()));
+    ui.painter().rect_filled(bar, 0.0, t.amber);
+}
+
 fn facts(ui: &mut Ui, snap: &Snapshot, running: bool, t: &Theme) {
     let rotation = snap.steps.get(snap.idx).filter(|_| running).map(|(skill, target, _)| {
         let target = if target.is_empty() { String::new() } else { format!(" {target}") };

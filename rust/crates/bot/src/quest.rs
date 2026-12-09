@@ -25,6 +25,29 @@ pub struct QuestMemory {
     pub need: Option<i64>,
 }
 
+static SLAY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^Slay\s+(?:([\dOo]+)\s*/\s*)?([\dOo]+)\s+(.+?)(?:\s+(?:in|with|using)\s+.*)?$").unwrap()
+});
+
+/// A quest step's text as a short task for the user: "Slay 0 / 1 Tainted Treant in Combat" -> "slay 1 Tainted
+/// Treant"; any other step keeps its own words (cut to 90 characters).
+pub fn quest_task(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some(m) = SLAY.captures(&text) {
+        let num = |s: &str| s.replace(['O', 'o'], "0").parse::<i64>().unwrap_or(0);
+        let left = num(&m[2]) - m.get(1).map_or(0, |d| num(d.as_str()));
+        return format!("slay {} {}", left.max(1), m[3].trim());
+    }
+    if text.is_empty() {
+        return "open Quests in the game: this step needs you".into();
+    }
+    let mut chars = text.chars();
+    let first: String = chars.next().into_iter().flat_map(char::to_lowercase).collect();
+    let rest: String = chars.clone().take(89).collect();
+    let more = if chars.count() > 89 { "…" } else { "" };
+    format!("{first}{rest}{more}")
+}
+
 static FIGHT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Slay\s+([\dOo]+)\s*/\s*([\dOo]+)\s+(.+?)\s+using\s+(\w+)\s+Combat").unwrap());
 
@@ -62,6 +85,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let what = if q.claimed { "complete: rewards claimed" } else { "started" };
             self.event("game", &format!("Quest {} {what}", q.quest));
             self.rs.quest = Some(QuestMemory { quest: q.quest.clone(), step: q.step.clone(), ..Default::default() });
+            self.set_user_action(None);
             self.save_state();
             self.quest_at = 0.0; // the next step (or quest) on the next round
             return Ok(());
@@ -80,27 +104,57 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.event("game", &format!("Quest {}, step {step}{need}{text}", q.quest));
         }
         self.rs.quest = Some(QuestMemory { quest: q.quest.clone(), step: q.step.clone(), item: q.item.clone(), have: q.have, need: q.need });
+        if !same_step {
+            self.set_user_action(None); // a new step: whatever the old one asked of the user is over
+        }
         self.save_state();
+        let label = format!("Quest {} {}", q.quest, q.step.as_deref().unwrap_or("?"));
         if let Some(m) = FIGHT.captures(&q.text) {
+            // A fight with a named style is the bot's part.
+            self.set_user_action(None);
             let (monster, style) = (m[3].trim().to_string(), capitalize(&m[4]));
             return self.quest_fight(&q.quest, &monster, &style);
         }
-        let (Some(have), Some(need)) = (q.have, q.need) else { return Ok(()) }; // a step without items: the user's part
+        let (Some(have), Some(need)) = (q.have, q.need) else {
+            // A step without items (talk, reach a level) or a fight without a style ("in Combat"): the user's part.
+            self.set_user_action(Some(format!("{label}: {}", quest_task(&q.text))));
+            return Ok(());
+        };
         if q.enough.unwrap_or(have >= need) {
             // the colour of "have" decides
             if self.g.give_quest_items(&q)? {
                 self.event("game", &format!("Quest {}: gave {need} {}", q.quest, q.item.as_deref().unwrap_or("items")));
+                self.set_user_action(None);
                 self.quest_at = 0.0; // the next step on the next round
             }
             return Ok(());
         }
+        let short = need - have;
         let Some(item) = q.item.clone() else {
-            info!("quests: {} needs {} more of an item whose name is not known yet (the real mouse reads it)", q.quest, need - have);
+            info!("quests: {} needs {short} more of an item whose name is not known yet (the real mouse reads it)", q.quest);
+            self.set_user_action(Some(format!("{label}: give {short} more of an item the bot cannot name yet")));
             return Ok(());
         };
-        let made = self.make_item(&item, need - have, 0, &format!("for the quest {}", q.quest))?;
+        let made = self.make_item(&item, short, 0, &format!("for the quest {}", q.quest))?;
         info!("quests: {} {item} for {}", if made { "made" } else { "could not make" }, q.quest);
+        self.set_user_action((!made).then(|| format!("{label}: get {short} more {item} (the bot cannot make it)")));
         Ok(())
+    }
+
+    /// A quest step the bot leaves to the user, shown in the window until the step changes or the bot handles
+    /// it. Noted in the journal once: a re-read with a slightly different OCR text is the same.
+    pub(crate) fn set_user_action(&mut self, text: Option<String>) {
+        let old = self.rs.user_action.clone();
+        if text == old {
+            return;
+        }
+        if let Some(t) = &text
+            && old.as_deref().is_none_or(|o| similar(o, t) < 0.9)
+        {
+            self.event("warn", &format!("Action for you: {t}"));
+        }
+        self.rs.user_action = text;
+        self.save_state();
     }
 
     /// A step like "Slay 0 / 3 Archery Target using Ranged Combat Style": switch to that loadout, fight the
@@ -169,5 +223,14 @@ mod tests {
         assert_eq!((&m[3], &m[4]), ("Archery Target", "Ranged"));
         assert!(!FIGHT.is_match("Gather 24 Stone Arrows"));
         assert_eq!(capitalize("RANGED"), "Ranged");
+    }
+
+    #[test]
+    fn quest_tasks_for_the_user() {
+        assert_eq!(quest_task("Slay 0 / 1 Tainted Treant in Combat"), "slay 1 Tainted Treant");
+        assert_eq!(quest_task("Slay O / 3  Archery Target"), "slay 3 Archery Target");
+        assert_eq!(quest_task("Talk to the Guard"), "talk to the Guard");
+        assert_eq!(quest_task(""), "open Quests in the game: this step needs you");
+        assert!(quest_task(&"x".repeat(120)).ends_with('…'));
     }
 }

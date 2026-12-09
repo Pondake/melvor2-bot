@@ -17,6 +17,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 fastrand.workspace = true
 regex.workspace = true
+memchr = "2"
 melvor-window.workspace = true
 melvor-ocr.workspace = true
 melvor-game.workspace = true

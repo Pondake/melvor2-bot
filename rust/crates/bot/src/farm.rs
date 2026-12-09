@@ -230,12 +230,16 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if let Some(ready_in) = self.g.farm.next_ready {
             // Come back when the first plot is done (its timer), not on the next hourly round: potatoes
             // stood ready while the badge was ignored after a visit seconds too early.
-            self.farm.farm_ready_at = t + ready_in + 15.0;
+            // The timers read whole minutes: 15 s of margin came back a minute early, twice in a row.
+            self.farm.farm_ready_at = t + ready_in + 45.0;
             info!("farming: next plot ready in {} min", (ready_in / 60.0).floor() as i64 + 1);
         }
+        // The badge stays lit without work (Allotments keeps its dot): after any visit, ignore it until the next
+        // timer, at most 30 min. Muting only after an idle visit gave four visits in four minutes, and 10 min cost a
+        // 40 s visit every 10 min.
+        let next = if self.farm.farm_ready_at > 0.0 { self.farm.farm_ready_at } else { t + 1800.0 };
+        self.farm.badge_muted_until = (t + 1800.0).min(next);
         if summary.is_empty() {
-            // The badge looked lit every minute once without work: ignore it until the next timer.
-            self.farm.badge_muted_until = (t + 600.0).min(self.farm.farm_ready_at);
             info!("farming: nothing to do - the sidebar badge is ignored until the next plot is ready");
         }
         Ok(())
