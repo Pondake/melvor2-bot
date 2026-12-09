@@ -3757,13 +3757,20 @@ class Game:
                     break
                 cell = Line(f"bank item {i + 1}", cx - self.px(12), row_y - self.px(12), self.px(24), self.px(24))
                 self.click(cell, "select bank item", settle=0.6)
-                panel = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)
-                # The title line also holds the price ("Sardine [coin] 22") and can start with the
-                # icon read as letters ("o Trout 66"): compare the bare name.
-                titles = [self.item_title(ln.text) for ln in panel if ln.cy < self.px(200) and ln.h >= self.px(15)]
+                for _ in range(2):
+                    panel = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)
+                    # The title line also holds the price ("Sardine [coin] 22") and can start with the
+                    # icon read as letters ("o Trout 66"): compare the bare name.
+                    titles = [self.item_title(ln.text) for ln in panel if ln.cy < self.px(200) and ln.h >= self.px(15)]
+                    seen = " / ".join(t for t in titles if t)[:60] or "?"
+                    # The panel can still show the item clicked before (Salmon Sushi in Tab 1 read as the
+                    # Shrapnel Repellent Gloves of Tab 5): look again once.
+                    if not self.bank_seen or seen != self.bank_seen[-1] or any(same_gear(t, name, 0.9) for t in titles):
+                        break
+                    time.sleep(0.8)
                 if any(same_gear(t, name, 0.9) for t in titles):
                     return panel
-                self.bank_seen.append(" / ".join(t for t in titles if t)[:60] or "?")
+                self.bank_seen.append(seen)
         return None
 
     def equip_food(self, name: str, slot: str) -> bool:

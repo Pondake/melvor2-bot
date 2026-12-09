@@ -2197,10 +2197,13 @@ class Bot:
         tcfg = self.cfg.get("thieving", {})
         hp_max = hp_max or getattr(self, "hp_max_seen", None) or 0
         line = getattr(self, "auto_line", None) or hp_max * 0.25
-        # Over the auto-eat line is allowed here: the bot watches such a target closely and stops it before an
-        # errand (thief_risky). Only on "uniques": up to `uniques_max_hit` (45%) of max HP, so two hits in a row
-        # never empty a full bar; at 400 HP that is Bandit Fletcher (107) to Miner (174).
-        cap = tcfg.get("uniques_max_hit", 0.45) * hp_max if hp_max else line * 0.9
+        # Never past the auto-eat line: on 2026-12-09 the Miner (max hit 174, auto-eat 99 of 400) took HP from 253
+        # to 154 between two looks. A Thieving tick takes 5-20 s (header reads, errand checks), not the second a
+        # fight gets, so a hit from above the line to 0 cannot be caught. A higher line (Auto Eat upgrades) or
+        # more HP opens the higher NPCs.
+        cap = line * 0.9
+        if hp_max and tcfg.get("uniques_max_hit"):
+            cap = min(cap, tcfg["uniques_max_hit"] * hp_max)
         min_success = min(min_success, tcfg.get("uniques_min_success", 40))
         stun = tcfg.get("stun_seconds", 3.0)
         best, risky = None, []

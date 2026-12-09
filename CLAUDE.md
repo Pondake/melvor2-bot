@@ -202,16 +202,16 @@ into bars by rule. No game files are modified.
   "min 70%" (own minimum for that step) / an NPC name (location from `thief_survey`, `npc_min_success` 30);
   Cooking "auto" / a recipe name. "auto" is never saved. Firemaking and Combat stay "auto" (`FIXED_AUTO`).
 - Thieving target "uniques" (`Bot.unique_target`): the target with at least `uniques_min_success` (40) and a max hit
-  up to `uniques_max_hit` (45%) of max HP whose Toolbelt unique the save has never seen (`Save.ever_had`: bank stacks, Toolbelt slots,
+  under 0.9x the auto-eat line (never past it: the Miner, max hit 174 at auto-eat 99 of 400, took HP from 253 to 154
+  between two looks; a Thieving tick takes 5-20 s) whose Toolbelt unique the save has never seen (`Save.ever_had`: bank stacks, Toolbelt slots,
   bank statistics; a worn Balaclava has no stack), most xp per second first; none left -> "auto". On "auto" the
   bot collected 28 Craftsman's Monocles. Uniques, xp and max hits come from the game's own exe
   (`bot/gamedata.py`, read-only, cached in `logs/gamedata.json` per exe size and mtime, ~15 s in a thread on a
   new build). That data stays out of the repository.
 - A Thieving target whose max hit reaches 0.9x the auto-eat line (`Bot.thief_risky`, max hit from the game's data via
-  `target_damage`) is watched like a fight (ticks of about a second) and stopped before the smelt check and the errands
-  (`leave_risky_thief`); the next tick starts it again. With the auto-eat-line filter alone "uniques" ran out after
-  Fisherman, Chef and Bandit and fell back to the Farmer. Backup eating also takes the game's max hit when the marker
-  is not read.
+  `target_damage`; the Herbalist's herb-seed turns) is watched with short waits and stopped before the smelt check and
+  the errands (`leave_risky_thief`); the next tick starts it again. That is not enough for a target far past the line.
+  Backup eating also takes the game's max hit when the marker is not read.
 - Thieving food (`thieving.food`, Salmon Sushi: +85 HP and +20 Stealth in Thieving): equipped instead of another food
   when the bank has `min_food` of it (at most hourly), and first in `food_choices`. The Cooking step first makes it up
   to `thieving.food_goal` (300) through `make_item` (Sushi Base from Grain + Seaweed, then 4 sushi per Raw Salmon);
