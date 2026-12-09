@@ -110,6 +110,9 @@ The game crate never knows about the rotation; the bot crate never touches pixel
 - Herblore vials (`supply_vials`): with no potion ready, at most hourly, buy Bucket of Sand when short, smelt
   Molten Glass and craft `herblore.vial_packs` Pack of Vials. Woodcutting goal targets also cut a tree whose farm
   plot has no seeds (`seedless_crops`).
+- Agility food (`start_agility`, `needs_agility_food`): a course below 100% success with fewer than
+  `agility.min_food` pieces in the Agility slot (the save; unreadable counts as none) gets food from the bank
+  (`food_choices`, up to three tries), so the game's auto-eat covers the failed runs.
 - "Action for you" (`RustState.user_action`, `set_user_action`): quest steps the bot leaves to the user, shown
   as an amber block in the status card.
 

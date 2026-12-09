@@ -1,9 +1,7 @@
 //! Agility and Hunting in the rotation, ported from `Bot` in `bot/main.py`: the Agility arm of
-//! `start_activity` and `start_hunting` (with `hunt_survey`, `hunt_failed` and traps made with
-//! `make_count`).
-//!
-//! Not ported yet: food for Agility. Python equips food in the Agility slot (from the bank) when the
-//! chosen course is below 100% success, so the game's auto-eat covers the failed runs.
+//! `start_activity` (with food in the Agility slot for a course below 100% success, so the game's
+//! auto-eat covers the failed runs) and `start_hunting` (with `hunt_survey`, `hunt_failed` and traps
+//! made with `make_count`).
 
 use std::collections::BTreeMap;
 
@@ -56,6 +54,12 @@ pub fn hunt_order(survey: &HuntSurvey, target: &str, failed: &BTreeMap<String, f
         .collect()
 }
 
+/// Food goes into the Agility slot for a course below 100% success (unread counts as 100) when the
+/// save shows fewer than `min_food` pieces there (unreadable counts as none, as in Python).
+pub fn needs_agility_food(success: Option<f64>, slot: Option<i64>, min_food: i64) -> bool {
+    success.unwrap_or(100.0) < 100.0 && slot.unwrap_or(0) < min_food
+}
+
 impl<S: FrameSource + InputTarget> Bot<S> {
     /// A number in a config section (`hunting.traps_goal`).
     fn activity_num(&self, section: &str, key: &str, default: f64) -> f64 {
@@ -87,22 +91,26 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(true);
         }
         let min_success = self.activity_num("agility", "min_success", 80.0);
-        let min_food = self.activity_num("agility", "min_food", 20.0);
-        // TODO(bank): below 100% a failed run hurts (Climb 3: 1-42 HP) and Python then equips food in
-        // the Agility slot (`food_choices` + `equip_food`). Until the bank is ported, a course under 100%
-        // is only taken when the save shows enough food in that slot already.
-        let fed = self.slot_food("Agility").is_some_and(|n| n as f64 >= min_food);
-        let floor = if fed { min_success } else { min_success.max(100.0) };
-        match self.g.start_agility(floor)? {
-            Some(course) => {
-                self.target_name = course.name;
-                Ok(true)
+        let min_food = self.activity_num("agility", "min_food", 20.0) as i64;
+        let Some(course) = self.g.start_agility(min_success)? else {
+            self.skip_reason = format!("no Agility course with {min_success}% success or more");
+            return Ok(false);
+        };
+        self.target_name = course.name.clone();
+        if needs_agility_food(course.success, self.slot_food("Agility"), min_food) {
+            // A failed run hurts (Climb 3: 1-42 HP): the game's auto-eat needs food in the Agility slot.
+            // The course keeps running while the bank is open.
+            for (heals, name) in self.food_choices(min_food)?.into_iter().take(3) {
+                info!("agility: {} at {:?}% success, equip {name} (+{heals} HP)", course.name, course.success);
+                let ok = self.g.equip_food(&name, "Agility")?;
+                self.note_food_missing();
+                if ok || self.g.bank.food_already_equipped {
+                    break;
+                }
             }
-            None => {
-                self.skip_reason = format!("no Agility course with {floor}% success or more");
-                Ok(false)
-            }
+            self.g.open_skill("Agility")?;
         }
+        Ok(true)
     }
 
     /// Hunt the best animal that works (or the step's target), best first; out of traps: make some in
@@ -195,6 +203,15 @@ mod tests {
                 ("Woodlands".to_string(), spot(&[("Wild Boar", 395.0)])),
             ]),
         }
+    }
+
+    #[test]
+    fn agility_food_only_below_full_success() {
+        assert!(needs_agility_food(Some(85.0), Some(5), 20));
+        assert!(needs_agility_food(Some(85.0), None, 20)); // save unreadable: equip
+        assert!(!needs_agility_food(Some(85.0), Some(20), 20));
+        assert!(!needs_agility_food(Some(100.0), Some(0), 20));
+        assert!(!needs_agility_food(None, Some(0), 20));
     }
 
     #[test]
