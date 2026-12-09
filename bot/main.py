@@ -2969,7 +2969,14 @@ class Bot:
         (Crafting, 2 glass), then Firefly + jar upgraded in the bank, and put on."""
         fcfg = self.cfg.get("fireflies", {})
         missing = []
+        # Farming and Ranching run beside every rotation (the farm and ranch errands); any other skill only gets
+        # its jar while an enabled rotation step trains it. A Mining-only rotation looked up the Firemaking and
+        # Combat jars every four hours.
+        steps = {a.get("skill") for a in self.rotation if a.get("enabled", True)}
+        always = {"Farming": self.cfg.get("farming", {}).get("enabled", True), "Ranching": True}
         for skill in fcfg.get("skills", ["Farming", "Ranching", "Firemaking", "Combat"]):
+            if not always.get(skill, skill in steps):
+                continue
             name = f"Fireflies in a Jar ({skill})"
             if not self.g._open_bank():
                 return
