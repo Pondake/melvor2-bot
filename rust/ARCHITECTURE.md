@@ -101,6 +101,9 @@ The game crate never knows about the rotation; the bot crate never touches pixel
   `logs/gamedata.json` in the same format as the Python bot, so either can reuse the other's cache) and
   `Save::ever_had` (bank stacks, Toolbelt slots, bank statistics). `examples/gamedata_check.rs` compares the
   Rust parse with the Python cache.
+- Herb-seed turn: while the last farm visit left herb plots without seeds (`FarmMemory.seedless_tabs`), a Thieving
+  step without its own minimum goes to `thieving.herb_seeds` (Herbalist, Farmers Market, 45%) before "uniques",
+  the stall turn and the usual best target.
 - "Action for you" (`RustState.user_action`, `set_user_action`): quest steps the bot leaves to the user, shown
   as an amber block in the status card.
 

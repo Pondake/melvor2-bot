@@ -7,8 +7,8 @@
 //! eats up to `eat_up_to` of max HP first, and while it runs the bot eats as a backup next to the
 //! game's own auto-eat and leaves when the food is gone.
 //!
-//! Not ported yet: the herb-seed turn (the Herbalist while the Herbs tab has plots without seeds),
-//! which needs the farm's `seedless_tabs`.
+//! While the last farm visit found herb plots without seeds, a Thieving turn goes to
+//! `thieving.herb_seeds` (the Herbalist in Farmers Market) instead: herb seeds are sold nowhere.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -424,6 +424,22 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             return Ok(name.is_some());
         }
+        if own_min.is_none()
+            && self.g.farm.seedless_tabs.contains("Herbs")
+            && let Some((loc, npc, floor)) = herb_seed_target(&self.thieving_cfg())
+            && self.g.go_thieving_location(&loc)?
+            && let Some(name) = self.g.start_thieving_npc(&npc, floor)?
+        {
+            // Herb seeds are sold nowhere; the Herbalist drops them. Riskier than the usual minimum: the
+            // backup eating (auto-eat line, 1.1x the max hit) and the HP watch handle the failures.
+            self.target_name = name.clone();
+            let doing = format!("Thieving: {name}");
+            if self.announced != doing {
+                self.announced = doing;
+                self.event("activity", &format!("Thieving the {name} for herb seeds (the herb plots are empty)"));
+            }
+            return Ok(true);
+        }
         if lower == "uniques" {
             // The user wants every NPC's unique, not 28 of one (Craftsman's Monocle): the safe target with a
             // Toolbelt unique not found yet and the most xp per second; none left -> the usual best xp.
@@ -439,8 +455,6 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 return Ok(true);
             }
         }
-        // TODO(farming): the herb-seed turn (Herbalist in Farmers Market while the Herbs tab has plots
-        // without seeds) needs `seedless_tabs` from the farm port.
         let others = self.best_thieving_location(min_success)?;
         if let Some((loc, stall)) = self.stall_turn() {
             if self.g.go_thieving_location(&loc)? {
@@ -822,9 +836,34 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 }
 
+/// Where the herb-seed turn steals: `thieving.herb_seeds` {location, npc, min_success}, by default the
+/// Herbalist in Farmers Market at 45%. `null`, `false` or `{}` switches the turn off.
+fn herb_seed_target(tcfg: &Value) -> Option<(String, String, f64)> {
+    let seed = match tcfg.get("herb_seeds") {
+        None => return Some(("Farmers Market".into(), "Herbalist".into(), 45.0)),
+        Some(Value::Object(o)) if !o.is_empty() => o,
+        Some(_) => return None,
+    };
+    let text = |k: &str, d: &str| seed.get(k).and_then(Value::as_str).unwrap_or(d).to_string();
+    let floor = seed.get("min_success").and_then(Value::as_f64).unwrap_or(45.0);
+    Some((text("location", "Farmers Market"), text("npc", "Herbalist"), floor))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn herb_seed_turn_config() {
+        let herbalist = Some(("Farmers Market".to_string(), "Herbalist".to_string(), 45.0));
+        assert_eq!(herb_seed_target(&serde_json::json!({})), herbalist);
+        assert_eq!(herb_seed_target(&serde_json::json!({"herb_seeds": null})), None);
+        assert_eq!(herb_seed_target(&serde_json::json!({"herb_seeds": {}})), None);
+        assert_eq!(
+            herb_seed_target(&serde_json::json!({"herb_seeds": {"npc": "Gardener", "min_success": 60}})),
+            Some(("Farmers Market".to_string(), "Gardener".to_string(), 60.0))
+        );
+    }
 
     fn survey() -> ThiefSurvey {
         let mut spots = BTreeMap::new();
