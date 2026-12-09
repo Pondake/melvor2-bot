@@ -2978,6 +2978,16 @@ class Bot:
             if not always.get(skill, skill in steps):
                 continue
             name = f"Fireflies in a Jar ({skill})"
+            # The save knows what is worn and what the bank holds: only a jar in the bank needs the bank page.
+            save = self.saves.get(max_age=600) if self.cfg.get("save_file", {}).get("use", True) else None
+            if save is not None:
+                jar = f"FirefliesinaJar{skill}"
+                if save.on_toolbelt(jar):
+                    continue
+                if not save.bank_count(name):
+                    if time.time() - self.jars_locked.get(skill, 0) >= 24 * 3600:
+                        missing.append(skill)
+                    continue
             if not self.g._open_bank():
                 return
             info = self.g.gear_panel(name)
