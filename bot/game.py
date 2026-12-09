@@ -3827,16 +3827,26 @@ class Game:
             if not heads:
                 log.warning("bank: no %s food slot shown for %s", slot, name)
                 return False
-            head_line = min(heads, key=lambda ln: ln.cy)
-            below = [ln for ln in panel if 0 < ln.cy - head_line.cy < self.px(120)
-                     and (not sell or ln.cy < sell.cy - self.px(20))]
-            if any(similar(ln.text, "Already Equipped") >= 0.8 for ln in below):
-                log.info("bank: %s already equipped for %s", name, slot)
-                self.food_already_equipped = True
-                return True
-            equip = [ln for ln in below if norm(ln.text) == "equip"]
+            # The slot header is the line with an Equip button under it: a food with a skill bonus has a stat
+            # line that ends in the skill too ("+20 Stealth in Thieving" on Salmon Sushi), higher up.
+            equip = []
+            for head_line in sorted(heads, key=lambda ln: ln.cy):
+                below = [ln for ln in panel if 0 < ln.cy - head_line.cy < self.px(120)
+                         and (not sell or ln.cy < sell.cy - self.px(20))]
+                if any(similar(ln.text, "Already Equipped") >= 0.8 for ln in below):
+                    log.info("bank: %s already equipped for %s", name, slot)
+                    self.food_already_equipped = True
+                    return True
+                equip = [ln for ln in below if norm(ln.text) == "equip"]
+                if equip:
+                    break
             if not equip:
-                log.warning("bank: no Equip button under %s for %s", slot, name)
+                log.warning("bank: no Equip button under %s for %s (headers: %s)", slot, name,
+                            "; ".join(ln.text for ln in heads))
+                try:
+                    Image.fromarray(self.img).save(paths.ROOT / "logs" / "bank_no_equip.png")
+                except OSError:
+                    pass
                 return False
             self.click(min(equip, key=lambda ln: ln.cy), f"equip {name} for {slot}", action=True)
             return True
