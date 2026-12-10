@@ -89,7 +89,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.save_state();
     }
 
-    fn smelting_rules(&self) -> Vec<(String, i64, Option<i64>)> {
+    pub(crate) fn smelting_rules(&self) -> Vec<(String, i64, Option<i64>)> {
         let rules = self.cfg.rest.get("smelting").and_then(|s| s.get("rules")).and_then(Value::as_array);
         rules
             .into_iter()

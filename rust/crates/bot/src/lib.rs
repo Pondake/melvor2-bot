@@ -41,6 +41,7 @@ mod shop;
 mod smithing;
 mod steam;
 mod thieving;
+pub mod view;
 
 pub use activities::{HuntSurvey, hunt_order};
 pub use armour::{ARMOUR_TIERS, ArmourChecked, Weapon, gear_rank};
@@ -147,6 +148,8 @@ pub struct Snapshot {
     pub user_action: Option<String>,
     /// Crops whose plots wait for seeds (the window then offers "Choose crops").
     pub seedless: Vec<String>,
+    /// The status card's other facts, the Shop and the Ores tables.
+    pub facts: view::Facts,
 }
 
 /// What the bot knows about a rotation step, for the window (`Bot::step_note`, Python `step_note`).
@@ -414,6 +417,8 @@ pub struct Bot<S: FrameSource + InputTarget> {
     pub game_front_at: Arc<AtomicU64>,
     /// Last look at the log count while burning.
     fire_look: f64,
+    /// Logs on the Firemaking page as last read (name, pieces), for the window.
+    fire_logs: Vec<(String, i64)>,
     /// The smelting errand's memory.
     smithy: smithing::Smithy,
     fishing: fishing::FishingRun,
@@ -487,6 +492,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             save_read_at: 0.0,
             game_front_at: Arc::new(AtomicU64::new(0)),
             fire_look: 0.0,
+            fire_logs: Vec::new(),
             smithy,
             fishing: Default::default(),
             thief: Default::default(),
@@ -1180,6 +1186,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             notes,
             user_action: self.rs.user_action.clone(),
             seedless: self.g.farm.seedless_crops.iter().cloned().collect(),
+            facts: self.facts(true),
         };
         if let Ok(mut v) = self.view.lock() {
             *v = snap;

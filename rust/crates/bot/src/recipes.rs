@@ -133,6 +133,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// reserve of every kind: shop upgrades and Fletching need them.
     pub(crate) fn start_firemaking(&mut self) -> Result<bool> {
         let logs = self.g.survey_firemaking()?;
+        self.fire_logs = logs.iter().map(|r| (r.name.clone(), r.raw)).collect();
         let keep = self.sub_num("firemaking", "keep", 200.0) as i64;
         let min_logs = self.sub_num("firemaking", "min_logs", 10.0) as i64;
         let Some(best) = logs.iter().rfind(|r| r.raw - keep >= min_logs).cloned() else {
@@ -164,6 +165,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.fire_look = now();
         let keep = self.sub_num("firemaking", "keep", 200.0) as i64;
         let logs = self.g.survey_firemaking()?;
+        self.fire_logs = logs.iter().map(|r| (r.name.clone(), r.raw)).collect();
         let name = if self.target_name.is_empty() {
             self.status.as_ref().map(|s| s.detail.clone()).unwrap_or_default()
         } else {

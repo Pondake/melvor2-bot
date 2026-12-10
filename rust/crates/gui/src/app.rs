@@ -14,6 +14,7 @@ use eframe::egui::{
     ScrollArea, Sense, Stroke, Ui, Vec2,
 };
 use eframe::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+use melvor_bot::view::Tone;
 use melvor_bot::{Bot, Controls, Event, RustState, Snapshot, hotkeys, now};
 use melvor_game::Game;
 use melvor_window::{GameWindow, guard};
@@ -61,6 +62,8 @@ const FILTERS: [(&str, &[&str]); 5] = [
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
     Journal,
+    Shop,
+    Ores,
     Settings,
     Log,
 }
@@ -128,6 +131,8 @@ impl App {
         let tab = match args.tab.as_deref() {
             Some("settings") => Tab::Settings,
             Some("log") => Tab::Log,
+            Some("shop") => Tab::Shop,
+            Some("ores") => Tab::Ores,
             _ => Tab::Journal,
         };
         if let Some(page) = &args.page {
@@ -400,7 +405,7 @@ impl App {
 
     fn tabs(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            for (tab, name) in [(Tab::Journal, "Journal"), (Tab::Settings, "Settings"), (Tab::Log, "Technical log")] {
+            for (tab, name) in [(Tab::Journal, "Journal"), (Tab::Shop, "Shop"), (Tab::Ores, "Ores"), (Tab::Settings, "Settings"), (Tab::Log, "Technical log")] {
                 let on = self.tab == tab;
                 let text = RichText::new(name).font(semibold(15.0)).color(if on { self.t.text } else { self.t.muted });
                 let r = ui.add(egui::Button::new(text).frame(false).min_size(Vec2::new(0.0, 36.0)));
@@ -471,6 +476,57 @@ impl App {
                 }
                 if events.is_empty() {
                     ui.label(RichText::new("Nothing yet. Once the bot runs, what it does, sells, buys and receives shows up here.").color(t.muted));
+                }
+            });
+        });
+    }
+
+    /// The upgrades of the last look at the Shop and what each still lacks (Python `_build_shop`).
+    fn shop_tab(&mut self, ui: &mut Ui, snap: &Snapshot) {
+        let t = self.t;
+        ui.label(RichText::new("Upgrades in the Shop").font(semibold(16.0)));
+        ui.label(RichText::new("Green is within reach. Set what the bot buys itself under Settings, in Bank and buying.").color(t.muted));
+        ui.add_space(8.0);
+        let rows: Vec<Vec<(String, Tone)>> = snap
+            .facts
+            .shop
+            .iter()
+            .map(|r| {
+                let tone = if r.ready { Tone::Good } else { Tone::Plain };
+                vec![(r.category.clone(), tone), (r.name.clone(), tone), (r.need.clone(), tone)]
+            })
+            .collect();
+        self.card(ui, |ui| {
+            ScrollArea::vertical().id_salt("shop").auto_shrink([false, false]).show(ui, |ui| {
+                if rows.is_empty() {
+                    ui.label(RichText::new("Nothing read yet: the bot looks at the Shop on its errand round.").color(t.muted));
+                } else {
+                    table(ui, "shop-table", &["Category", "Upgrade", "Still missing (estimate)"], &rows, &t);
+                }
+            });
+        });
+    }
+
+    /// Ore in the bank per bar against the smelting rules (Python `_build_overview`, "Ores").
+    fn ores_tab(&mut self, ui: &mut Ui, snap: &Snapshot) {
+        let t = self.t;
+        ui.label(RichText::new("Ores for bars (last read)").font(semibold(16.0)));
+        ui.add_space(8.0);
+        let rows: Vec<Vec<(String, Tone)>> = snap
+            .facts
+            .ores
+            .iter()
+            .map(|r| {
+                let tone = if r.ready { Tone::Good } else { Tone::Plain };
+                vec![(r.bar.clone(), tone), (r.ore.clone(), tone), (r.rule.clone(), tone)]
+            })
+            .collect();
+        self.card(ui, |ui| {
+            ScrollArea::vertical().id_salt("ores").auto_shrink([false, false]).show(ui, |ui| {
+                if rows.is_empty() {
+                    ui.label(RichText::new("Nothing read yet: the bot reads the Smelting tab on its smelting check.").color(t.muted));
+                } else {
+                    table(ui, "ore-table", &["Bar", "Ore in bank", "Smelt from"], &rows, &t);
                 }
             });
         });
@@ -642,6 +698,8 @@ impl eframe::App for App {
                     self.tabs(ui);
                     match self.tab {
                         Tab::Journal => self.journal(ui, &snap),
+                        Tab::Shop => self.shop_tab(ui, &snap),
+                        Tab::Ores => self.ores_tab(ui, &snap),
                         Tab::Settings => {
                             let running = self.running();
                             if let Some(Action::Saved(cfg)) = self.settings.ui(ui, &self.t, &snap, running) {
@@ -792,37 +850,145 @@ fn action_block(ui: &mut Ui, text: &str, t: &Theme) {
 }
 
 fn facts(ui: &mut Ui, snap: &Snapshot, running: bool, t: &Theme) {
+    let f = &snap.facts;
+    let some = |s: &String| (!s.is_empty()).then(|| s.clone());
     let rotation = snap.steps.get(snap.idx).filter(|_| running).map(|(skill, target, _)| {
-        let target = if target.is_empty() { String::new() } else { format!(" {target}") };
-        format!("step {} of {}: {skill}{target}", snap.idx + 1, snap.steps.len())
+        let target = if target.is_empty() { String::new() } else { format!(" ({target})") };
+        format!("{} of {}: {skill}{target}", snap.idx + 1, snap.steps.len())
     });
-    let skipped = (!snap.skip_reason.is_empty()).then(|| snap.skip_reason.clone());
+    let skipped = some(&snap.skip_reason);
     let gold = snap.gold.map(|g| format!("{} GP", thousands(g)));
-    let bank = snap.bank.map(|(used, max)| format!("{used} / {max} slots"));
     let gp_hour = snap.gp_hour.map(|g| format!("{} GP/hr (the game's figure)", thousands(g)));
     let key = snap.steps.get(snap.idx).map(|(s, tg, _)| format!("{s} {tg}").trim().to_string()).unwrap_or_default();
     let rate = snap.gp_rate.get(&key).map(|r| format!("{r:.0} GP/min on average"));
-    type Rows<'a> = Vec<(&'a str, Option<String>)>;
-    let groups: [(&str, Rows); 3] = [
-        ("Activity", vec![("Rotation", rotation), ("Last skip", skipped)]),
-        ("Stock", vec![("Gold", gold), ("Bank", bank)]),
-        ("Earnings", vec![("Now", gp_hour), ("This activity", rate)]),
+    let farm: Vec<Vec<(String, Tone)>> = f
+        .farm
+        .iter()
+        .map(|r| vec![(r.tab.clone(), Tone::Plain), (format!("{}/{}", r.growing, r.plots), Tone::Plain), (r.note.clone(), r.tone)])
+        .collect();
+    let ranch: Vec<Vec<(String, Tone)>> = f
+        .ranch
+        .iter()
+        .map(|ld| {
+            let name = if ld.name.is_empty() { ld.land.clone() } else { ld.name.clone() };
+            let animals = ld.animals.map_or("?".into(), |(a, b)| format!("{a}/{b}"));
+            let mut row = vec![(name, Tone::Plain), (animals, Tone::Plain)];
+            for k in ["happiness", "food", "maintenance", "health"] {
+                row.push(match ld.stats.get(k) {
+                    Some(v) => (format!("{v}%"), if *v < f.ranch_warn_below { Tone::Bad } else { Tone::Plain }),
+                    None => ("?".into(), Tone::Muted),
+                });
+            }
+            row
+        })
+        .collect();
+    enum Fact {
+        Text(&'static str, Option<String>, Tone),
+        Table(&'static str, &'static [&'static str], Vec<Vec<(String, Tone)>>, String),
+    }
+    use Fact::{Table, Text};
+    let warn = |on: bool| if on { Tone::Bad } else { Tone::Plain };
+    let groups: Vec<(&str, Vec<Fact>)> = vec![
+        (
+            "Activity",
+            vec![
+                Text("Rotation", rotation, Tone::Plain),
+                Text("Last skip", skipped, Tone::Muted),
+                Text("HP", some(&f.hp), Tone::Plain),
+                Text("Food equipped", some(&f.equipped), warn(f.equipped_out)),
+                Text("Slayer task", some(&f.slayer), Tone::Plain),
+                Text("Smelting", some(&f.smelting), Tone::Plain),
+                Table("Farming", &["Tab", "Plots", ""], farm, f.farm_when.clone()),
+            ],
+        ),
+        (
+            "Stock",
+            vec![
+                Text("Gold", gold, Tone::Plain),
+                Text("Bank", some(&f.bank), warn(f.bank_warn)),
+                Text("Food", some(&f.food), Tone::Plain),
+                Text("Cooking", some(&f.cooking), Tone::Plain),
+                Text("Firemaking", some(&f.fire), Tone::Plain),
+            ],
+        ),
+        (
+            "Upkeep",
+            vec![
+                Table("Ranching", &["Land", "Animals", "Happy", "Food", "Upkeep", "Health"], ranch, String::new()),
+                Text("Gear", some(&f.gear), Tone::Plain),
+            ],
+        ),
+        ("Earnings", vec![Text("Now", gp_hour, Tone::Plain), Text("This activity", rate, Tone::Plain)]),
     ];
     for (title, rows) in groups {
-        let rows: Vec<(&str, String)> = rows.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))).collect();
+        let rows: Vec<Fact> = rows
+            .into_iter()
+            .filter(|r| match r {
+                Text(_, v, _) => v.is_some(),
+                Table(_, _, rows, _) => !rows.is_empty(),
+            })
+            .collect();
         if rows.is_empty() {
             continue;
         }
         ui.add_space(10.0);
         ui.label(RichText::new(title).font(semibold(14.0)));
-        egui::Grid::new(title).num_columns(2).min_col_width(104.0).spacing([12.0, 2.0]).show(ui, |ui| {
-            for (k, v) in rows {
-                ui.label(RichText::new(k).color(t.muted));
-                ui.add(egui::Label::new(v).wrap());
-                ui.end_row();
+        let mut texts: Vec<(&str, String, Tone)> = Vec::new();
+        let flush = |ui: &mut Ui, texts: &mut Vec<(&str, String, Tone)>, id: String| {
+            if texts.is_empty() {
+                return;
             }
-        });
+            egui::Grid::new(id).num_columns(2).min_col_width(104.0).spacing([12.0, 2.0]).show(ui, |ui| {
+                for (k, v, tone) in texts.drain(..) {
+                    ui.label(RichText::new(k).color(t.muted));
+                    ui.add(egui::Label::new(RichText::new(v).color(tone_colour(tone, t))).wrap());
+                    ui.end_row();
+                }
+            });
+        };
+        for (n, r) in rows.into_iter().enumerate() {
+            match r {
+                Text(k, Some(v), tone) => texts.push((k, v, tone)),
+                Text(..) => {}
+                Table(name, head, rows, note) => {
+                    flush(ui, &mut texts, format!("{title}-{n}"));
+                    ui.label(RichText::new(name).color(t.muted));
+                    table(ui, name, head, &rows, t);
+                    if !note.is_empty() {
+                        ui.label(RichText::new(note).color(t.muted));
+                    }
+                    ui.add_space(4.0);
+                }
+            }
+        }
+        flush(ui, &mut texts, format!("{title}-end"));
     }
+}
+
+fn tone_colour(tone: Tone, t: &Theme) -> Color32 {
+    match tone {
+        Tone::Plain => t.text,
+        Tone::Muted => t.muted,
+        Tone::Warn => t.warn_text,
+        Tone::Bad => t.red,
+        Tone::Good => t.good_text,
+    }
+}
+
+/// A small table: a muted header row, then the cells in their tone.
+fn table(ui: &mut Ui, id: &str, head: &[&str], rows: &[Vec<(String, Tone)>], t: &Theme) {
+    egui::Grid::new(id).striped(false).spacing([18.0, 3.0]).show(ui, |ui| {
+        for h in head {
+            ui.label(RichText::new(*h).color(t.muted).size(13.0));
+        }
+        ui.end_row();
+        for row in rows {
+            for (text, tone) in row {
+                ui.add(egui::Label::new(RichText::new(text).color(tone_colour(*tone, t))).wrap());
+            }
+            ui.end_row();
+        }
+    });
 }
 
 /// The next enabled step after `idx`, as (skill, target).
