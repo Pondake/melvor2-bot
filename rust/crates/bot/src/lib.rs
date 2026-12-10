@@ -65,6 +65,10 @@ pub struct Controls {
     pub paused: AtomicBool,
     /// End the current turn at the next tick ("Next activity").
     pub skip: AtomicBool,
+    /// "Choose crops": a farm visit with the real mouse now, for plots that wait for seeds (the user's consent).
+    pub choose_crops: AtomicBool,
+    /// Until when (ms since the epoch) the real mouse counts as allowed by the user, idle or not.
+    pub force_real_until: AtomicU64,
 }
 
 impl Controls {
@@ -141,6 +145,8 @@ pub struct Snapshot {
     pub notes: Vec<Option<StepNote>>,
     /// A quest step the bot leaves to the user ("Action for you").
     pub user_action: Option<String>,
+    /// Crops whose plots wait for seeds (the window then offers "Choose crops").
+    pub seedless: Vec<String>,
 }
 
 /// What the bot knows about a rotation step, for the window (`Bot::step_note`, Python `step_note`).
@@ -610,12 +616,23 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let enabled = rcfg.and_then(|r| r.get("enabled")).and_then(Value::as_bool).unwrap_or(true);
         let idle = rcfg.and_then(|r| r.get("idle_minutes")).and_then(Value::as_f64).unwrap_or(2.0) * 60.0;
         let mut note = String::new();
+        let ctl = self.ctl.clone();
         Box::new(move || {
             if !enabled {
                 return false;
             }
             let Some(pid) = melvor_window::window_pid(melvor_window::WINDOW_TITLE) else { return false };
-            let (ok, why) = melvor_window::desktop::may_use_real_mouse(pid, idle);
+            let forced = now() * 1000.0 < ctl.force_real_until.load(Ordering::SeqCst) as f64;
+            let (ok, why) = if forced {
+                // The user pressed "Choose crops": their consent for this one visit, idle or not.
+                if melvor_window::desktop::screen_locked() {
+                    (false, "screen locked".to_string())
+                } else {
+                    (true, "asked for by the user".to_string())
+                }
+            } else {
+                melvor_window::desktop::may_use_real_mouse(pid, idle)
+            };
             let key = if ok { "ok".to_string() } else { why.split(' ').next().unwrap_or("").to_string() };
             if key != note {
                 info!("real mouse {}: {why}", if ok { "allowed" } else { "not now" });
@@ -1162,6 +1179,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             dry_run: self.g.dry_run,
             notes,
             user_action: self.rs.user_action.clone(),
+            seedless: self.g.farm.seedless_crops.iter().cloned().collect(),
         };
         if let Ok(mut v) = self.view.lock() {
             *v = snap;

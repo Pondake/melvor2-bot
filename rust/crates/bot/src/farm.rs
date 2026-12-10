@@ -3,12 +3,13 @@
 //! (`farm_ready_at`, from the plot timers), every `farming.check_minutes` (60) for watering and plot
 //! prices, and every 45 minutes while plots lack seeds and the real mouse may switch their crop. A visit
 //! with nothing to do mutes the badge until the next timer. Ranching is tended on its badge and on the
-//! errand round (`errand_minutes`), never during Thieving or Combat.
-//!
-//! Not ported: the window's "Choose crops now" button (`Controls.choose_crops`, `force_real_until`).
+//! errand round (`errand_minutes`), never during Thieving or Combat. The window's "Choose crops" button
+//! (`Controls::choose_crops`) starts a visit at once and lends the real mouse for it (`force_real_until`,
+//! 180 s), idle or not.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
+use std::sync::atomic::Ordering;
 
 use anyhow::Result;
 use melvor_game::ranching::RanchLand;
@@ -154,7 +155,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let mut farm_due = false;
         if self.section_flag("farming", "enabled", true) {
             let check = self.sub_num("farming", "check_minutes", 60.0);
-            if farm_due_by_clock(t, self.farm.last_farm_check, check, self.farm.farm_ready_at) {
+            if self.ctl.choose_crops.swap(false, Ordering::SeqCst) {
+                // The user's button: their consent to the real mouse for this one visit.
+                self.ctl.force_real_until.store(((t + 180.0) * 1000.0) as u64, Ordering::SeqCst);
+                farm_due = true;
+                info!("farming: choosing crops now (asked for by the user)");
+            } else if farm_due_by_clock(t, self.farm.last_farm_check, check, self.farm.farm_ready_at) {
                 farm_due = true;
                 self.farm.farm_ready_at = f64::INFINITY;
             } else if !self.g.farm.seedless_tabs.is_empty()
@@ -202,7 +208,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.farm.last_farm_check = t;
         info!("tending the farm");
         let may = self.real_mouse_may();
-        let done = self.g.tend_farm(may)?;
+        let done = self.g.tend_farm(may);
+        self.ctl.force_real_until.store(0, Ordering::SeqCst);
+        let done = done?;
         if self.g.farm.real_failed {
             self.fishing.real_failed_at = now();
         }
@@ -218,7 +226,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 seeds.iter().take(6).map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")
             };
             let text = format!(
-                "Farming: no seeds for {}. In the bank: {have}. The bot picks other crops when the PC is idle",
+                "Farming: no seeds for {}. In the bank: {have}. The bot picks other crops when the PC is idle, or press Choose crops",
                 waiting.join(", ")
             );
             self.event("warn", &text);

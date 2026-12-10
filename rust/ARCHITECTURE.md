@@ -110,6 +110,9 @@ The game crate never knows about the rotation; the bot crate never touches pixel
 - Herblore vials (`supply_vials`): with no potion ready, at most hourly, buy Bucket of Sand when short, smelt
   Molten Glass and craft `herblore.vial_packs` Pack of Vials. Woodcutting goal targets also cut a tree whose farm
   plot has no seeds (`seedless_crops`).
+- "Choose crops" (`Controls::choose_crops`, `force_real_until`): shown in the status card while plots wait for
+  seeds (`Snapshot.seedless`); the next tick tends the farm and the real mouse counts as allowed for 180 s, idle
+  or not (never on a locked screen).
 - Agility food (`start_agility`, `needs_agility_food`): a course below 100% success with fewer than
   `agility.min_food` pieces in the Agility slot (the save; unreadable counts as none) gets food from the bank
   (`food_choices`, up to three tries), so the game's auto-eat covers the failed runs.

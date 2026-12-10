@@ -156,6 +156,7 @@ impl App {
         self.ctl.stop.store(false, Ordering::SeqCst);
         self.ctl.paused.store(false, Ordering::SeqCst);
         self.ctl.skip.store(false, Ordering::SeqCst);
+        self.ctl.choose_crops.store(false, Ordering::SeqCst);
         let (ctl, view, problem, inbox) = (self.ctl.clone(), self.view.clone(), self.problem.clone(), self.inbox.clone());
         let (config, state, dry) = (self.args.config.clone(), self.args.state.clone(), self.dry_run);
         self.worker = Some(std::thread::spawn(move || {
@@ -282,12 +283,25 @@ impl App {
     fn status_card(&mut self, ui: &mut Ui, snap: &Snapshot) {
         let running = self.running();
         let t = self.t;
-        let skip = self.card(ui, |ui| {
-            let mut skip = false;
+        let crops_asked = self.ctl.choose_crops.load(Ordering::SeqCst);
+        let (skip, crops) = self.card(ui, |ui| {
+            let (mut skip, mut crops) = (false, false);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Now doing").color(t.muted));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     skip = ui.add_enabled(running && snap.steps.len() > 1, egui::Button::new("Next activity")).clicked();
+                    // Only while plots wait for seeds: the crop picker needs the real mouse, so this lends it
+                    // to the bot for one farm visit (about half a minute; hands off the mouse meanwhile).
+                    if running && !snap.seedless.is_empty() {
+                        let free = !crops_asked && !matches!(snap.state.as_str(), "Paused" | "Stopped" | "Stopping");
+                        crops = ui
+                            .add_enabled(free, egui::Button::new("Choose crops"))
+                            .on_hover_text(format!(
+                                "Plots wait for seeds ({}). The bot borrows your mouse for about half a minute to pick                                  crops that do have seeds: do not touch the mouse meanwhile.",
+                                snap.seedless.join(", ")
+                            ))
+                            .clicked();
+                    }
                 });
             });
             let now_doing = match (&snap.skill, &snap.detail) {
@@ -324,10 +338,14 @@ impl App {
                 action_block(ui, &action, &t);
             }
             facts(ui, snap, running, &t);
-            skip
+            (skip, crops)
         });
         if skip {
             self.ctl.skip.store(true, Ordering::SeqCst);
+        }
+        if crops {
+            tracing::info!("choose crops requested");
+            self.ctl.choose_crops.store(true, Ordering::SeqCst);
         }
     }
 
