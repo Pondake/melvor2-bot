@@ -51,6 +51,9 @@ impl Write for LogBuf {
     }
 }
 
+/// The window title (the magnet finds this window by it).
+pub const TITLE: &str = "Melvor Rust Bot";
+
 pub struct Args {
     pub start: bool,
     pub dry_run: bool,
@@ -108,7 +111,7 @@ fn main() -> Result<()> {
     melvor_window::desktop::set_app_id("Melvor2Bot.RustGui");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Melvor Rust Bot")
+            .with_title(TITLE)
             .with_icon(std::sync::Arc::new(icon::window_icon()))
             .with_inner_size([1340.0, 900.0])
             // Narrower than this and the settings fields fall off the right edge (as in the Python window).

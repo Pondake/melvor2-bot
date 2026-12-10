@@ -158,18 +158,6 @@ pub fn may_use_real_mouse(game_pid: u32, idle_needed: f64) -> (bool, String) {
     (true, format!("user away {:.0} min", idle / 60.0))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn own_input_is_left_out() {
-        let tick = last_input_tick();
-        note_own_input(tick.wrapping_sub(5000));
-        assert_eq!(user_last_tick(), tick.wrapping_sub(5000));
-        assert!(user_idle_seconds() >= 5.0);
-    }
-}
 
 /// The process's AppUserModelID: the taskbar groups and labels its windows by it (Python's GUI sets
 /// "Melvor2Bot.Gui", so the taskbar shows its own icon instead of Python's).
@@ -206,4 +194,17 @@ pub fn create_shortcut(
         sl.cast::<IPersistFile>()?.Save(&HSTRING::from(link.as_os_str()), true)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_input_is_left_out() {
+        let tick = last_input_tick();
+        note_own_input(tick.wrapping_sub(5000));
+        assert_eq!(user_last_tick(), tick.wrapping_sub(5000));
+        assert!(user_idle_seconds() >= 5.0);
+    }
 }

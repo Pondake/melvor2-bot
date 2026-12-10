@@ -8,6 +8,7 @@
 //! `guard` keeps a second bot off the game.
 
 pub mod desktop;
+pub mod dock;
 pub mod guard;
 pub mod input;
 

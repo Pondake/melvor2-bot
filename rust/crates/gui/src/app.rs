@@ -87,6 +87,19 @@ pub struct App {
     settings: SettingsView,
     /// A saved config for the running bot (`Bot::update_config`).
     inbox: Arc<Mutex<Option<melvor_store::Config>>>,
+    /// The right panel folded away (the window narrows to the left column), kept in `config.json` > `rust_gui`
+    /// (not Python's `gui`: with both windows open and docked they would fight over the same place).
+    folded: bool,
+    /// The magnet: docked left of the game, as tall as it (`melvor_window::dock`), kept like `folded`.
+    docked: bool,
+    /// The width to go back to when the panel unfolds.
+    unfolded_w: f32,
+    /// The window size limits and fold state still have to be sent (first frame, after a toggle).
+    layout_due: bool,
+    docker: melvor_window::dock::Docker,
+    /// This window's handle (for the magnet), found once.
+    me: Option<isize>,
+    dock_at: f64,
 }
 
 impl App {
@@ -99,6 +112,10 @@ impl App {
             .and_then(|v| v.as_str())
             .unwrap_or("game")
             .to_string();
+        let gui_flag = |key: &str| {
+            cfg.as_ref().and_then(|c| c.rest.get("rust_gui")).and_then(|g| g.get(key)).and_then(|v| v.as_bool()).unwrap_or(false)
+        };
+        let (folded, docked) = (gui_flag("folded"), gui_flag("docked"));
         let t = theme::by_name(&name);
         theme::apply(&cc.egui_ctx, &t);
         load_fonts(&cc.egui_ctx);
@@ -133,6 +150,13 @@ impl App {
             shot_asked: false,
             settings,
             inbox: Default::default(),
+            folded,
+            docked,
+            unfolded_w: 1340.0,
+            layout_due: folded || docked,
+            docker: Default::default(),
+            me: None,
+            dock_at: 0.0,
         };
         if app.args.start && app.args.screenshot.is_none() {
             app.start();
@@ -236,8 +260,33 @@ impl App {
             ui.painter().circle_filled(rect.center_top() + Vec2::new(0.0, 15.0), 9.0, light);
             ui.add_space(4.0);
             ui.vertical(|ui| {
+                ui.set_width(LEFT_W - 26.0 - 2.0 * 40.0);
                 ui.label(RichText::new(title).font(semibold(20.0)));
                 ui.label(RichText::new(detail).color(self.t.muted));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                let tip = if self.docked {
+                    "Docked left of the game (click to release)"
+                } else {
+                    "Dock left of the game, as tall as the game"
+                };
+                if tool_button(ui, Tool::Magnet, self.docked, &self.t).on_hover_text(tip).clicked() {
+                    self.docked = !self.docked;
+                    self.docker.reset();
+                    self.layout_due = true;
+                    self.remember_window();
+                }
+                ui.add_space(6.0);
+                let tip = if self.folded { "Show the panel" } else { "Hide the panel" };
+                if tool_button(ui, Tool::Fold, self.folded, &self.t).on_hover_text(tip).clicked() {
+                    if !self.folded {
+                        self.unfolded_w = ui.ctx().input(|i| i.viewport().inner_rect).map_or(1340.0, |r| r.width()).max(1280.0);
+                    }
+                    self.folded = !self.folded;
+                    self.docker.reset();
+                    self.layout_due = true;
+                    self.remember_window();
+                }
             });
         });
         ui.add_space(14.0);
@@ -473,6 +522,81 @@ impl App {
         }
     }
 
+    /// Keep fold and dock in `config.json` > `rust_gui` (merged into the file as it is on disk).
+    fn remember_window(&self) {
+        let mut cfg: serde_json::Value = melvor_store::load(&self.args.config).unwrap_or_else(|_| serde_json::json!({}));
+        if !cfg.is_object() {
+            return;
+        }
+        let gui = cfg.as_object_mut().unwrap().entry("rust_gui").or_insert_with(|| serde_json::json!({}));
+        if let Some(g) = gui.as_object_mut() {
+            g.insert("folded".into(), self.folded.into());
+            g.insert("docked".into(), self.docked.into());
+        }
+        if let Err(e) = melvor_store::save(&self.args.config, &cfg) {
+            tracing::warn!("could not save the window settings: {e:#}");
+        }
+    }
+
+    /// Size limits and width for the fold state; the magnet allows a lower window (the game's height).
+    fn apply_layout(&mut self, ctx: &egui::Context) {
+        if !std::mem::take(&mut self.layout_due) {
+            return;
+        }
+        let narrow = LEFT_W + 2.0 * OUTER_PAD as f32;
+        let min_h = if self.docked { 400.0 } else if self.folded { 600.0 } else { 780.0 };
+        let h = ctx.input(|i| i.viewport().inner_rect).map_or(900.0, |r| r.height());
+        let w = if self.folded { narrow } else { self.unfolded_w };
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(if self.folded { narrow } else { 1280.0 }, min_h)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w, h.max(min_h))));
+    }
+
+    /// The magnet: four looks a second while docked.
+    fn dock(&mut self, ctx: &egui::Context) {
+        if !self.docked || self.args.screenshot.is_some() {
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(250));
+        if now() - self.dock_at < 0.25 {
+            return;
+        }
+        self.dock_at = now();
+        if self.me.is_none() {
+            self.me = melvor_window::dock::own_window(crate::TITLE);
+        }
+        if let Some(me) = self.me {
+            self.docker.step(me, melvor_window::WINDOW_TITLE);
+        }
+    }
+
+    /// Folded: the newest journal lines under the status card, down to the bottom.
+    fn recent(&self, ui: &mut Ui, snap: &Snapshot) {
+        let events = if self.running() || !snap.events.is_empty() { &snap.events } else { &self.saved_events };
+        let t = self.t;
+        ui.add_space(12.0);
+        self.card(ui, |ui| {
+            ui.label(RichText::new("Recently").font(semibold(15.0)));
+            ui.add_space(6.0);
+            ScrollArea::vertical().id_salt("recent").auto_shrink([false, false]).show(ui, |ui| {
+                for e in events.iter().rev().take(60) {
+                    let colour = match e.kind.as_str() {
+                        "sold" | "bought" | "loot" | "level" | "gold" => t.good_text,
+                        "warn" => t.warn_text,
+                        "skip" => t.muted,
+                        _ => t.text,
+                    };
+                    ui.horizontal_top(|ui| {
+                        column(ui, 46.0, egui::Label::new(RichText::new(clock(e.t)).color(t.muted)));
+                        ui.add(egui::Label::new(RichText::new(&e.text).color(colour)).wrap());
+                    });
+                }
+                if events.is_empty() {
+                    ui.label(RichText::new("Nothing yet.").color(t.muted));
+                }
+            });
+        });
+    }
+
     /// `--screenshot`: once the window has settled, save its picture and close.
     fn screenshot(&mut self, ui: &mut Ui) {
         let Some(path) = self.args.screenshot.clone() else { return };
@@ -505,7 +629,13 @@ impl eframe::App for App {
                     ui.set_width(LEFT_W);
                     self.header(ui, &snap);
                     self.status_card(ui, &snap);
+                    if self.folded {
+                        self.recent(ui, &snap);
+                    }
                 });
+                if self.folded {
+                    return;
+                }
                 ui.add_space(COL_GAP);
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
@@ -523,6 +653,8 @@ impl eframe::App for App {
                 });
             });
         });
+        self.apply_layout(ui.ctx());
+        self.dock(ui.ctx());
         self.screenshot(ui);
     }
 
@@ -572,6 +704,64 @@ fn column(ui: &mut Ui, width: f32, label: egui::Label) {
 
 pub(crate) fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
+}
+
+#[derive(Clone, Copy)]
+enum Tool {
+    Fold,
+    Magnet,
+}
+
+/// A small square icon button in the header (fold, magnet); `on` = folded / docked.
+fn tool_button(ui: &mut Ui, tool: Tool, on: bool, t: &Theme) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter();
+    let fill = if r.is_pointer_button_down_on() {
+        t.press
+    } else if r.hovered() {
+        t.hover
+    } else if on {
+        t.select
+    } else {
+        t.surface
+    };
+    let edge = if on { t.tab_line } else if r.hovered() { t.edge_hover } else { t.border };
+    p.rect(rect, CornerRadius::same(6), fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    if r.has_focus() {
+        p.rect_stroke(rect.expand(2.0), CornerRadius::same(8), Stroke::new(2.0, t.focus), egui::StrokeKind::Outside);
+    }
+    let c = rect.center();
+    let ink = Stroke::new(1.8, if on { t.tab_line } else { t.text });
+    match tool {
+        Tool::Fold => {
+            // A window with its right panel; the chevron says which way the panel goes.
+            let frame = egui::Rect::from_center_size(c, Vec2::new(20.0, 15.0));
+            p.rect_stroke(frame, CornerRadius::same(2), ink, egui::StrokeKind::Middle);
+            let x = frame.left() + 12.0;
+            p.line_segment([egui::pos2(x, frame.top()), egui::pos2(x, frame.bottom())], ink);
+            let (mx, my) = (frame.left() + 6.0, c.y);
+            let d = if on { -2.0 } else { 2.0 }; // folded: the chevron points out (show), else in (hide)
+            p.line_segment([egui::pos2(mx - d, my - 3.5), egui::pos2(mx + d, my)], ink);
+            p.line_segment([egui::pos2(mx + d, my), egui::pos2(mx - d, my + 3.5)], ink);
+        }
+        Tool::Magnet => {
+            // A horseshoe magnet, open side down, with its pole tips marked.
+            let (r_out, top) = (7.0, c.y - 2.0);
+            let pts: Vec<egui::Pos2> = (0..=16)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.0 + i as f32 / 16.0);
+                    egui::pos2(c.x + r_out * a.cos(), top + r_out * a.sin())
+                })
+                .collect();
+            p.add(egui::Shape::line(pts, Stroke::new(3.0, ink.color)));
+            for x in [c.x - r_out, c.x + r_out] {
+                p.line_segment([egui::pos2(x, top), egui::pos2(x, top + 6.0)], Stroke::new(3.0, ink.color));
+                p.line_segment([egui::pos2(x, top + 6.0), egui::pos2(x, top + 9.0)], Stroke::new(3.0, t.red));
+            }
+        }
+    }
+    r
 }
 
 /// The turn's progress: a track with the bar in it.

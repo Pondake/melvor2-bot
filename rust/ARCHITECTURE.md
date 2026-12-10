@@ -112,6 +112,10 @@ The game crate never knows about the rotation; the bot crate never touches pixel
   plot has no seeds (`seedless_crops`).
 - Window chrome: the title bar follows the theme at once (`ViewportCommand::SetTheme`; Python only at start), the
   "M" icon is drawn as in `bot/autostart.py` (`gui/src/icon.rs`), AppUserModelID `Melvor2Bot.RustGui`.
+- Fold and dock (header icon buttons, `melvor_window::dock`): folded, the window narrows to the left column with a
+  "Recently" feed; the magnet keeps the window against the game's left edge at its height (four looks a second,
+  the game slides right without room, the z-order is linked). Kept in `config.json` > `rust_gui`, not Python's
+  `gui`: two docked windows would fight over the same place.
 - Autostart (`gui/src/autostart.rs`, Settings > General): its own Startup shortcut "Melvor Rust Bot" running the
   window with `--start`; refused while the Python bot's shortcut exists (two bots would race at sign-in).
 - Log file (`melvor_store::logfile`): GUI and CLI write `logs/rust_bot.log` (local time, as Python's `bot.log`);
