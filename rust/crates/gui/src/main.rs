@@ -15,6 +15,7 @@ mod autostart;
 mod icon;
 mod settings;
 mod settings_view;
+mod stone;
 mod theme;
 
 use std::collections::VecDeque;

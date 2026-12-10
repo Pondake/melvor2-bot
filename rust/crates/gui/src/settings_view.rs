@@ -18,6 +18,7 @@ use crate::settings::{
     self, FIXED_AUTO, Form, Group, Item, KNOWN_BARS, OWN_RULES, PAGES, RotRow, Rule, SKILLS, Val, auto_target,
     filter_options, target_help, target_options,
 };
+use crate::stone::{self, Kind};
 use crate::theme::Theme;
 
 const LABEL_W: f32 = 400.0;
@@ -184,15 +185,12 @@ impl SettingsView {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let changed = self.form != self.clean;
-            let save = egui::Button::new(RichText::new("Save").color(t.on_green).font(semibold(14.0)))
-                .fill(if changed { t.green } else { t.green_press })
-                .min_size(Vec2::new(96.0, 34.0));
-            if ui.add(save).clicked()
+            if stone::button(ui, "Save", Kind::Go, changed, Vec2::new(96.0, 34.0), t).clicked()
                 && let Some(a) = self.save(running)
             {
                 action = Some(a);
             }
-            if ui.add(egui::Button::new("Reset").min_size(Vec2::new(80.0, 34.0))).on_hover_text("Back to the saved settings").clicked() {
+            if stone::button(ui, "Reset", Kind::Plain, changed, Vec2::new(80.0, 34.0), t).on_hover_text("Back to the saved settings").clicked() {
                 self.reset();
             }
             if let Some(e) = &self.error {
@@ -214,13 +212,7 @@ impl SettingsView {
         ui.horizontal_wrapped(|ui| {
             let titles = std::iter::once("Rotation").chain(PAGES.iter().map(|p| p.title));
             for (i, title) in titles.enumerate() {
-                let on = self.page == i;
-                let text = RichText::new(title).color(if on { t.text } else { t.muted });
-                let b = egui::Button::new(text)
-                    .fill(if on { t.surface } else { t.bg })
-                    .stroke(Stroke::new(1.0, if on { t.tab_line } else { t.border }))
-                    .min_size(Vec2::new(0.0, 30.0));
-                if ui.add(b).clicked() {
+                if stone::tab(ui, title, self.page == i, t).clicked() {
                     self.page = i;
                 }
             }
@@ -648,15 +640,8 @@ fn suggest_box(ui: &mut Ui, id: Id, text: &mut String, options: &[String], width
 }
 
 fn card(ui: &mut Ui, t: &Theme, add: impl FnOnce(&mut Ui)) {
-    Frame::new()
-        .fill(t.surface)
-        .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(18, 12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        });
+    let seed = ui.next_auto_id().value();
+    stone::card(ui, t, seed, add);
 }
 
 fn read_json(path: &Path) -> Value {

@@ -33,6 +33,21 @@ pub struct Theme {
     pub field: Color32,
     pub select: Color32,
     pub good_text: Color32,
+    /// Stone look (the game's panels): chipped edges, a flagstone pattern behind, parchment for "selected".
+    pub stone: bool,
+    /// The flagstone joints drawn over `bg`.
+    pub pattern: Color32,
+    /// The dark outline round a stone panel or button, and its drop shadow.
+    pub edge: Color32,
+    pub shadow: Color32,
+    /// Sunken rows and fields on a panel (the game's input/output rows).
+    pub well: Color32,
+    /// The selected tab: parchment with dark ink (the game's "Selected" label and dropdowns).
+    pub parchment: Color32,
+    pub ink: Color32,
+    /// The red action button (the game's "Stop").
+    pub danger: Color32,
+    pub danger_edge: Color32,
 }
 
 const fn hex(v: u32) -> Color32 {
@@ -41,31 +56,40 @@ const fn hex(v: u32) -> Color32 {
 
 pub const GAME: Theme = Theme {
     dark: true,
-    bg: hex(0x17191a),
-    surface: hex(0x1e2122),
-    border: hex(0x353b3e),
-    text: hex(0xeef0f1),
-    muted: hex(0x9aa1a6),
-    green: hex(0x1d6b21),
-    green_hover: hex(0x237a28),
-    green_press: hex(0x144217),
-    amber: hex(0xd4a017),
-    red: hex(0xe2584b),
-    grey: hex(0x7d8387),
-    focus: hex(0x3a8ee0),
-    hover: hex(0x272b2d),
-    press: hex(0x2f3437),
-    warn_text: hex(0xe3b341),
-    track: hex(0x2b3033),
-    bar: hex(0x2f8ad6),
-    tab_line: hex(0xc2a71a),
-    edge_hover: hex(0x4a5256),
+    bg: hex(0x1b1a17),
+    surface: hex(0x3a3833),
+    border: hex(0x55524a),
+    text: hex(0xf1ede4),
+    muted: hex(0xb5afa2),
+    green: hex(0x2e6a2a),
+    green_hover: hex(0x387d33),
+    green_press: hex(0x234f20),
+    amber: hex(0xd8a62a),
+    red: hex(0xee6a5a),
+    grey: hex(0x8a857b),
+    focus: hex(0x5aa2e6),
+    hover: hex(0x2c2e31),
+    press: hex(0x34373a),
+    warn_text: hex(0xf0c057),
+    track: hex(0x1f2123),
+    bar: hex(0x4c8cbf),
+    tab_line: hex(0xd9c49c),
+    edge_hover: hex(0x6f6a60),
     on_green: hex(0xffffff),
-    danger_hover: hex(0x3a2423),
-    danger_press: hex(0x4a2927),
-    field: hex(0x141617),
-    select: hex(0x144217),
-    good_text: hex(0x5cc062),
+    danger_hover: hex(0x8a1212),
+    danger_press: hex(0x520808),
+    field: hex(0x1d1f21),
+    select: hex(0x2e4a2c),
+    good_text: hex(0x6fdc5c),
+    stone: true,
+    pattern: hex(0x25231f),
+    edge: hex(0x111111),
+    shadow: Color32::from_rgba_premultiplied(0, 0, 0, 110),
+    well: hex(0x1d1f21),
+    parchment: hex(0xd9c49c),
+    ink: hex(0x1d1a15),
+    danger: hex(0x6e0c0c),
+    danger_edge: hex(0x2a0404),
 };
 
 pub const LIGHT: Theme = Theme {
@@ -95,6 +119,15 @@ pub const LIGHT: Theme = Theme {
     field: hex(0xffffff),
     select: hex(0xcfe5d7),
     good_text: hex(0x1e874b),
+    stone: false,
+    pattern: hex(0xf4f4f1),
+    edge: hex(0xd3d3cc),
+    shadow: Color32::TRANSPARENT,
+    well: hex(0xf4f4f1),
+    parchment: hex(0x1e874b),
+    ink: hex(0xffffff),
+    danger: hex(0xbf3a2b),
+    danger_edge: hex(0x8f2a1f),
 };
 
 /// The theme named in `config.json` > `gui` > `theme`; "game" when missing or unknown.
@@ -126,15 +159,17 @@ pub fn apply(ctx: &egui::Context, t: &Theme) {
     v.selection.bg_fill = t.select;
     v.selection.stroke = Stroke::new(2.0, t.focus);
     v.interact_cursor = Some(CursorIcon::PointingHand);
-    let radius = CornerRadius::same(6);
+    // Stone: square-ish wells for fields and plain buttons (the game's "Create"); light: rounded outlines.
+    let radius = CornerRadius::same(if t.stone { 2 } else { 6 });
+    let (plain, plain_edge) = if t.stone { (t.well, t.edge) } else { (t.surface, t.border) };
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = t.surface;
     w.noninteractive.weak_bg_fill = t.surface;
     w.noninteractive.bg_stroke = Stroke::new(1.0, t.border);
     w.noninteractive.fg_stroke = Stroke::new(1.0, t.text);
-    w.inactive.bg_fill = t.surface;
-    w.inactive.weak_bg_fill = t.surface;
-    w.inactive.bg_stroke = Stroke::new(1.0, t.border);
+    w.inactive.bg_fill = plain;
+    w.inactive.weak_bg_fill = plain;
+    w.inactive.bg_stroke = Stroke::new(1.0, plain_edge);
     w.inactive.fg_stroke = Stroke::new(1.0, t.text);
     w.hovered.bg_fill = t.hover;
     w.hovered.weak_bg_fill = t.hover;

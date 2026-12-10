@@ -15,6 +15,8 @@ use eframe::egui::{
 };
 use eframe::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
 use melvor_bot::view::Tone;
+
+use crate::stone::{self, Kind};
 use melvor_bot::{Bot, Controls, Event, RustState, Snapshot, hotkeys, now};
 use melvor_game::Game;
 use melvor_window::{GameWindow, guard};
@@ -297,21 +299,16 @@ impl App {
         ui.add_space(14.0);
         let running = self.running();
         let paused = self.ctl.paused.load(Ordering::SeqCst);
+        let t = self.t;
         ui.columns(3, |cols| {
-            let size = Vec2::new(cols[0].available_width(), 40.0);
-            let start = egui::Button::new(RichText::new("Start").font(semibold(15.0)).color(self.t.on_green))
-                .fill(self.t.green)
-                .stroke(Stroke::new(1.0, self.t.green_hover));
-            if cols[0].add_enabled_ui(!running, |ui| ui.add_sized(size, start)).inner.clicked() {
+            let size = Vec2::new(cols[0].available_width(), 38.0);
+            if stone::button(&mut cols[0], "Start", Kind::Go, !running, size, &t).clicked() {
                 self.start();
             }
-            let pause = egui::Button::new(RichText::new(if paused { "Resume" } else { "Pause" }).font(semibold(15.0)));
-            if cols[1].add_enabled_ui(running, |ui| ui.add_sized(size, pause)).inner.clicked() {
+            if stone::button(&mut cols[1], if paused { "Resume" } else { "Pause" }, Kind::Plain, running, size, &t).clicked() {
                 self.ctl.toggle_pause();
             }
-            let stop = egui::Button::new(RichText::new("Stop").font(semibold(15.0)).color(self.t.red))
-                .stroke(Stroke::new(1.0, self.t.red));
-            if cols[2].add_enabled_ui(running, |ui| ui.add_sized(size, stop)).inner.clicked() {
+            if stone::button(&mut cols[2], "Stop", Kind::Danger, running, size, &t).clicked() {
                 self.stop();
             }
         });
@@ -321,17 +318,10 @@ impl App {
         ui.add_space(10.0);
     }
 
+    /// A stone panel (the game's look) around `add`; a plain rounded card with the light theme.
     fn card<R>(&self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-        Frame::new()
-            .fill(self.t.surface)
-            .stroke(Stroke::new(1.0, self.t.border))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(18, 14))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                add(ui)
-            })
-            .inner
+        let seed = ui.next_auto_id().value();
+        stone::card(ui, &self.t, seed, add)
     }
 
     fn status_card(&mut self, ui: &mut Ui, snap: &Snapshot) {
@@ -343,13 +333,13 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Now doing").color(t.muted));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    skip = ui.add_enabled(running && snap.steps.len() > 1, egui::Button::new("Next activity")).clicked();
+                    let small = Vec2::new(0.0, 30.0);
+                    skip = stone::button(ui, "Next activity", Kind::Plain, running && snap.steps.len() > 1, small, &t).clicked();
                     // Only while plots wait for seeds: the crop picker needs the real mouse, so this lends it
                     // to the bot for one farm visit (about half a minute; hands off the mouse meanwhile).
                     if running && !snap.seedless.is_empty() {
                         let free = !crops_asked && !matches!(snap.state.as_str(), "Paused" | "Stopped" | "Stopping");
-                        crops = ui
-                            .add_enabled(free, egui::Button::new("Choose crops"))
+                        crops = stone::button(ui, "Choose crops", Kind::Plain, free, small, &t)
                             .on_hover_text(format!(
                                 "Plots wait for seeds ({}). The bot borrows your mouse for about half a minute to pick                                  crops that do have seeds: do not touch the mouse meanwhile.",
                                 snap.seedless.join(", ")
@@ -406,14 +396,7 @@ impl App {
     fn tabs(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             for (tab, name) in [(Tab::Journal, "Journal"), (Tab::Shop, "Shop"), (Tab::Ores, "Ores"), (Tab::Settings, "Settings"), (Tab::Log, "Technical log")] {
-                let on = self.tab == tab;
-                let text = RichText::new(name).font(semibold(15.0)).color(if on { self.t.text } else { self.t.muted });
-                let r = ui.add(egui::Button::new(text).frame(false).min_size(Vec2::new(0.0, 36.0)));
-                if on || r.hovered() {
-                    let line = if on { self.t.tab_line } else { self.t.border };
-                    let y = r.rect.bottom();
-                    ui.painter().hline(r.rect.x_range(), y, Stroke::new(if on { 3.0 } else { 1.0 }, line));
-                }
+                let r = stone::tab(ui, name, self.tab == tab, &self.t);
                 if r.clicked() {
                     self.tab = tab;
                 }
@@ -677,8 +660,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         ui.ctx().request_repaint_after(Duration::from_millis(500)); // the countdown and new journal lines
         let snap = self.view.lock().map(|v| v.clone()).unwrap_or_default();
-        let fill = self.t.bg;
-        Frame::new().fill(fill).inner_margin(Margin::same(OUTER_PAD)).show(ui, |ui| {
+        // The game's flagstone backdrop behind everything (plain background with the light theme).
+        stone::backdrop(ui, ui.max_rect(), &self.t);
+        Frame::new().inner_margin(Margin::same(OUTER_PAD)).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
@@ -931,8 +915,9 @@ fn facts(ui: &mut Ui, snap: &Snapshot, running: bool, t: &Theme) {
         if rows.is_empty() {
             continue;
         }
-        ui.add_space(10.0);
-        ui.label(RichText::new(title).font(semibold(14.0)));
+        ui.add_space(12.0);
+        stone::section(ui, title, t);
+        ui.add_space(2.0);
         let mut texts: Vec<(&str, String, Tone)> = Vec::new();
         let flush = |ui: &mut Ui, texts: &mut Vec<(&str, String, Tone)>, id: String| {
             if texts.is_empty() {

@@ -116,6 +116,10 @@ The game crate never knows about the rotation; the bot crate never touches pixel
   Activity (rotation, HP, food equipped, Slayer task, smelting, a farm table per tab with "no seeds" in red),
   Stock (gold, bank, cooked food, Cooking level and waiting fish, logs to burn), Upkeep (ranch lands table, worn
   Toolbelt gear), plus Earnings. Shop: every upgrade of the last look and what it lacks; Ores: ore per bar vs rule.
+- Stone look (`gui/src/stone.rs`, theme "game"): panels and buttons with chipped edges, a dark outline and drop
+  shadow, a flagstone pattern behind the window, parchment for the selected tab, centred group titles between rules,
+  red Stop and dark "Create"-style buttons, smaller than the game's. All vectors, so it scales; the edge chips are
+  seeded per widget id and stay put between frames. The light theme draws the same helpers as plain rounded shapes.
 - Fold and dock (header icon buttons, `melvor_window::dock`): folded, the window narrows to the left column with a
   "Recently" feed; the magnet keeps the window against the game's left edge at its height (four looks a second,
   the game slides right without room, the z-order is linked). Kept in `config.json` > `rust_gui`, not Python's
