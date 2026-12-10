@@ -206,6 +206,8 @@ pub fn button(ui: &mut Ui, text: &str, kind: Kind, enabled: bool, size: Vec2, t:
     let galley = ui.painter().layout_no_wrap(text.to_string(), font.clone(), t.text);
     let size = Vec2::new(size.x.max(galley.size().x + 28.0), size.y);
     let (rect, r) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    // Drawn by hand, so tell screen readers (AccessKit) what it is.
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
     let r = if enabled { r.on_hover_cursor(CursorIcon::PointingHand) } else { r.on_hover_cursor(CursorIcon::NotAllowed) };
     let down = enabled && r.is_pointer_button_down_on();
     let hot = enabled && r.hovered();
@@ -238,6 +240,7 @@ pub fn tab(ui: &mut Ui, text: &str, on: bool, t: &Theme) -> Response {
     let galley = ui.painter().layout_no_wrap(text.to_string(), font.clone(), colour);
     let size = Vec2::new(galley.size().x + 26.0, 34.0);
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, text));
     let r = r.on_hover_cursor(CursorIcon::PointingHand);
     if on && t.stone {
         ui.painter().add(slab(rect, t.parchment, t.edge, r.id.value(), t));

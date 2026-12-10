@@ -17,7 +17,7 @@ melvor-window.workspace = true
 melvor-game.workspace = true
 melvor-store.workspace = true
 melvor-bot = { path = "../bot" }
-eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "glow", "default_fonts"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 image.workspace = true
 serde_json.workspace = true

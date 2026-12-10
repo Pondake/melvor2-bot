@@ -757,6 +757,11 @@ enum Tool {
 /// A small square icon button in the header (fold, magnet); `on` = folded / docked.
 fn tool_button(ui: &mut Ui, tool: Tool, on: bool, t: &Theme) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+    let name = match tool {
+        Tool::Magnet => "Dock left of the game",
+        Tool::Fold => "Fold the panel",
+    };
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, name));
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     let p = ui.painter();
     let fill = if r.is_pointer_button_down_on() {

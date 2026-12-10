@@ -103,16 +103,40 @@ pub fn install() -> Result<()> {
     Ok(())
 }
 
-/// Remove the shortcuts, the app entry and the program folder; the data folder stays.
+/// Remove the shortcuts and the app entry; the data folder stays. The program folder goes in
+/// `remove_folder_later`, right before this process exits.
 pub fn uninstall() -> Result<()> {
     crate::autostart::set_enabled(false)?;
     let _ = std::fs::remove_file(menu_link());
     let _ = reg(&["delete", KEY, "/f"]);
-    // The running exe cannot delete itself: a detached shell removes the folder once it has exited.
+    Ok(())
+}
+
+/// The running exe cannot delete itself: a shell removes the folder a few seconds after this process has
+/// exited. Called last: with the "uninstalled" box still open the folder stayed behind. The shell is
+/// created through WMI, so it is nobody's child: started from a job that closes with this process (seen
+/// when the uninstall itself came through WMI) a plain child shell died before it got to the folder.
+fn remove_folder_later() -> Result<()> {
     let dir = install_dir();
-    if dir.exists() {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let shell = format!("cmd /c ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display());
+    let tmp = std::env::temp_dir().display().to_string();
+    let ps = format!(
+        "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{CommandLine='{}'; CurrentDirectory='{}'}} | Out-Null",
+        shell.replace('\'', "''"),
+        tmp.replace('\'', "''")
+    );
+    let via_wmi = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .creation_flags(NO_WINDOW)
+        .status()
+        .is_ok_and(|s| s.success());
+    if !via_wmi {
         Command::new("cmd")
-            .raw_arg(format!("/c ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display()))
+            .raw_arg(shell.trim_start_matches("cmd "))
+            .current_dir(std::env::temp_dir())
             .creation_flags(DETACHED | NO_WINDOW)
             .spawn()?;
     }
@@ -126,7 +150,12 @@ pub fn handle_start(install_flag: bool, uninstall_flag: bool) -> bool {
         let data = melvor_store::data_dir();
         if ask(NAME, &format!("Uninstall {NAME}?\n\nYour settings and logs stay in\n{}", data.display()), false) == Answer::Yes {
             match uninstall() {
-                Ok(()) => tell(NAME, &format!("{NAME} is uninstalled.")),
+                Ok(()) => {
+                    tell(NAME, &format!("{NAME} is uninstalled."));
+                    if let Err(e) = remove_folder_later() {
+                        tell(NAME, &format!("The program folder could not be removed: {e:#}"));
+                    }
+                }
                 Err(e) => tell(NAME, &format!("Uninstall failed: {e:#}")),
             }
         }
