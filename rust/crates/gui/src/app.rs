@@ -973,8 +973,11 @@ fn table(ui: &mut Ui, id: &str, head: &[&str], rows: &[Vec<(String, Tone)>], t: 
         }
         ui.end_row();
         for row in rows {
-            for (text, tone) in row {
-                ui.add(egui::Label::new(RichText::new(text).color(tone_colour(*tone, t))).wrap());
+            // Names and numbers stay on one line (a wrapping cell squeezed "Mithril Bar" to "Mithri / l Bar");
+            // only the last column, the long text, wraps.
+            for (i, (text, tone)) in row.iter().enumerate() {
+                let label = egui::Label::new(RichText::new(text).color(tone_colour(*tone, t)));
+                ui.add(if i + 1 == row.len() { label.wrap() } else { label.extend() });
             }
             ui.end_row();
         }

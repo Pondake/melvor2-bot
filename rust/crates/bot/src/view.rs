@@ -164,7 +164,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         let waiting = self.waiting_fish();
         let level = self.levels.get("Cooking").copied();
-        if level.is_some() || !waiting.is_empty() {
+        // Only with fish in play (Python shows it once a Cooking turn has read the page): a Mining rotation
+        // said "fish per spot not read yet" all the time.
+        let fishy = self.cfg.rotation.iter().any(|s| s.is_enabled() && matches!(s.skill.as_str(), "Cooking" | "Fishing"));
+        if (level.is_some() && fishy) || !waiting.is_empty() {
             let next = self.g.recipes.cooking_locked.iter().copied().filter(|n| level.is_none_or(|l| *n > l)).min();
             let mut text = format!("Cooking {}", level.map_or("?".into(), |l| l.to_string()));
             if let Some(n) = next {
