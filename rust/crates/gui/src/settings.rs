@@ -358,7 +358,7 @@ pub fn target_help(skill: &str) -> &'static str {
 }
 
 /// Target words per skill, offered above the names the bot has seen.
-fn keywords(skill: &str) -> &'static [&'static str] {
+pub fn keywords(skill: &str) -> &'static [&'static str] {
     match skill {
         "Mining" => &["smeltable", "best", "best Ore Vein", "least", "random"],
         "Woodcutting" => &["best", "best Tree", "best Bush", "random"],
@@ -736,10 +736,18 @@ pub fn target_options(skill: &str, states: &[Value]) -> Vec<String> {
         }
     }
     let mut out: Vec<String> = keywords(skill).iter().map(|s| s.to_string()).collect();
+    // One entry per name: OCR merges words now and then ("MapleTree" next to "Maple Tree"), so names
+    // that differ only in spaces and case count as one, and the spelling with the most spaces stays.
+    let key = |n: &str| n.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
     for n in names {
         let n = n.trim().to_string();
-        if n.len() >= 3 && n.starts_with(|c: char| c.is_ascii_uppercase()) && !out.contains(&n) {
-            out.push(n);
+        if n.len() < 3 || !n.starts_with(|c: char| c.is_ascii_uppercase()) {
+            continue;
+        }
+        match out.iter().position(|o| key(o) == key(&n)) {
+            Some(i) if n.matches(' ').count() > out[i].matches(' ').count() => out[i] = n,
+            Some(_) => {}
+            None => out.push(n),
         }
     }
     out
@@ -771,6 +779,13 @@ mod tests {
             "smelting": {"check_minutes": 10, "rules": [{"bar": "Iron Bar", "min_ore": 100, "until": 500}], "fallback": false},
             "rotation_templates": {"Night": [{"skill": "Thieving"}]}
         })
+    }
+
+    #[test]
+    fn target_options_merge_names_ocr_ran_together() {
+        let st = json!({"cards": {"Woodcutting": ["MapleTree", "Maple Tree", "Oak Tree"]}});
+        let opts = target_options("Woodcutting", &[st]);
+        assert_eq!(opts.iter().filter(|o| o.to_lowercase().starts_with("maple")).collect::<Vec<_>>(), vec!["Maple Tree"]);
     }
 
     #[test]

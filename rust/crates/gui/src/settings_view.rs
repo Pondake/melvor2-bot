@@ -45,7 +45,10 @@ pub struct SettingsView {
     /// The config as last read from disk (templates, the chosen template).
     cfg: Value,
     pub page: usize,
+    /// The template picked in the dropdown (loaded only on Load).
     template: String,
+    /// The name being typed for Save as new, while that field is open.
+    new_name: Option<String>,
     confirm_delete: bool,
     /// A line after Save, shown until the time given.
     note: (String, f64),
@@ -69,6 +72,7 @@ impl SettingsView {
             cfg,
             page: 0,
             template,
+            new_name: None,
             confirm_delete: false,
             note: (String::new(), 0.0),
             error: None,
@@ -303,7 +307,7 @@ impl SettingsView {
         let mut remove = None;
         for (i, r) in self.form.rules.iter_mut().enumerate() {
             ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 32.0), Layout::left_to_right(Align::Center), |ui| {
-                suggest_box(ui, Id::unique(("rule-bar", i)), &mut r.bar, &bars, 160.0, true);
+                suggest_box(ui, Id::unique(("rule-bar", i)), &mut r.bar, &bars, &[], 160.0, true);
                 ui.label("from");
                 ui.add_sized(NUM, DragValue::new(&mut r.min_ore).range(1..=100_000).speed(10.0));
                 ui.label("ore, until");
@@ -330,75 +334,141 @@ impl SettingsView {
         ui.label(RichText::new("Rotation").font(semibold(16.0)));
         ui.add(egui::Label::new(RichText::new(ROTATION_HELP).color(t.muted)).wrap());
         ui.add_space(8.0);
-        // Templates.
+        // Templates. A dropdown picks one and nothing happens until Load: in Python the pick loaded at once,
+        // and the typed-name box hid every other template as soon as one name was in it.
+        let names = settings::template_names(&self.cfg);
+        if !self.template.is_empty() && !names.contains(&self.template) {
+            self.template.clear();
+        }
+        let in_use = self.cfg.get("rotation_template").and_then(Value::as_str).unwrap_or("").to_string();
+        let current = self.form.rotation().ok();
+        let same = |name: &str| settings::template(&self.cfg, name).is_some_and(|r| current.as_ref() == Some(&r));
+        let picked = self.template.clone();
+        let (picked_same, in_use_same) = (same(&picked), same(&in_use));
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 32.0), Layout::left_to_right(Align::Center), |ui| {
             ui.label("Template");
-            let names = settings::template_names(&self.cfg);
-            let r = suggest_box(ui, Id::unique("template"), &mut self.template, &names, 220.0, true);
-            r.on_hover_text("Pick a saved rotation, or type a new name and press Save as template");
-            if ui.button("Load").clicked() {
-                let name = self.template.trim().to_string();
-                if let Some(rotation) = settings::template(&self.cfg, &name) {
-                    self.form.set_rotation(&rotation);
-                    // The loaded rotation takes over at once, also in a running bot.
-                    if let Some(cfg) = self.write(true, |c| c["rotation_template"] = json!(name)) {
-                        self.flash(&format!("Template {name} loaded"));
-                        action = Some(Action::Saved(cfg));
-                    }
-                } else {
-                    self.error = Some(format!("No template called {name:?}."));
+            let shown = if picked.is_empty() { "Choose a template" } else { picked.as_str() };
+            ComboBox::from_id_salt("template-pick").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                if names.is_empty() {
+                    ui.label(RichText::new("No templates yet: save the rotation below as one").color(t.muted));
+                }
+                for n in &names {
+                    let label = if *n == in_use { format!("{n}  (in use)") } else { n.clone() };
+                    ui.selectable_value(&mut self.template, n.clone(), label);
+                }
+            });
+            let can_load = !picked.is_empty() && !picked_same;
+            let load = ui
+                .add_enabled(can_load, egui::Button::new("Load"))
+                .on_hover_text(format!("Replace the rotation below with {shown}"))
+                .on_disabled_hover_text(if picked.is_empty() { "Choose a template first" } else { "The rotation below is already this template" });
+            if load.clicked()
+                && let Some(rotation) = settings::template(&self.cfg, &picked)
+            {
+                self.form.set_rotation(&rotation);
+                // The loaded rotation takes over at once, also in a running bot.
+                if let Some(cfg) = self.write(true, |c| c["rotation_template"] = json!(picked)) {
+                    self.flash(&format!("Template {picked} loaded"));
+                    action = Some(Action::Saved(cfg));
                 }
             }
-            if ui.button("Save as template").clicked() {
-                let name = self.template.trim().to_string();
-                if name.is_empty() {
-                    self.error = Some("Type a name for the template first.".into());
-                } else {
-                    match self.form.rotation() {
-                        Ok(rotation) => {
-                            if self
-                                .write(false, |c| {
-                                    settings::put_template(c, &name, rotation);
-                                    c["rotation_template"] = json!(name);
-                                })
-                                .is_some()
-                            {
-                                self.flash(&format!("Template {name} saved"));
-                            }
-                        }
-                        Err(e) => self.error = Some(e),
-                    }
+            let can_save = !picked.is_empty() && current.is_some() && !picked_same;
+            let save = ui
+                .add_enabled(can_save, egui::Button::new("Save"))
+                .on_hover_text(format!("Store the rotation below in {shown}"))
+                .on_disabled_hover_text(if picked.is_empty() { "Choose a template first, or use Save as new" } else { "Nothing changed" });
+            if save.clicked()
+                && let Some(rotation) = current.clone()
+                && self
+                    .write(false, |c| {
+                        settings::put_template(c, &picked, rotation);
+                        c["rotation_template"] = json!(picked);
+                    })
+                    .is_some()
+            {
+                self.flash(&format!("Template {picked} saved"));
+            }
+            if ui.button("Save as new").on_hover_text("Store the rotation below under a new name").clicked() {
+                self.new_name = Some(String::new());
+                self.confirm_delete = false;
+            }
+            if ui.add_enabled(!picked.is_empty(), egui::Button::new("Duplicate")).clicked()
+                && let Some(rotation) = settings::template(&self.cfg, &picked)
+            {
+                let copy = settings::copy_name(&self.cfg, &picked);
+                if self.write(false, |c| settings::put_template(c, &copy, rotation)).is_some() {
+                    self.flash(&format!("Template {copy} made"));
+                    self.template = copy;
                 }
             }
-            if ui.button("Duplicate").clicked() {
-                let name = match self.template.trim() {
-                    "" => "Rotation".to_string(),
-                    n => n.to_string(),
-                };
-                let rotation = settings::template(&self.cfg, &name).map(Ok).unwrap_or_else(|| self.form.rotation());
-                match rotation {
-                    Ok(rotation) => {
-                        let copy = settings::copy_name(&self.cfg, &name);
-                        if self.write(false, |c| settings::put_template(c, &copy, rotation)).is_some() {
-                            self.flash(&format!("Template {copy} made; change it and press Save as template"));
-                            self.template = copy;
-                        }
-                    }
-                    Err(e) => self.error = Some(e),
-                }
-            }
-            let known = settings::template(&self.cfg, self.template.trim()).is_some();
-            if ui.add_enabled(known, egui::Button::new("Delete")).clicked() {
+            if ui.add_enabled(!picked.is_empty(), egui::Button::new("Delete")).clicked() {
                 self.confirm_delete = true;
+                self.new_name = None;
             }
         });
+        // What the rotation below is: a template as saved, a changed one, or none.
+        let state = match (in_use.is_empty(), in_use_same) {
+            (true, _) => "The rotation below is not saved as a template.".to_string(),
+            (false, true) => format!("The rotation below is the template {in_use}."),
+            (false, false) => format!("The rotation below started from {in_use} and has changed since."),
+        };
+        ui.label(RichText::new(state).color(t.muted));
+        if let Some(mut name) = self.new_name.take() {
+            let mut keep = true;
+            ui.horizontal(|ui| {
+                ui.label("New template name");
+                let r = ui.add(TextEdit::singleline(&mut name).desired_width(220.0).hint_text("e.g. Mining + smith"));
+                if !r.has_focus() && name.is_empty() {
+                    r.request_focus();
+                }
+                let trimmed = name.trim().to_string();
+                let taken = names.contains(&trimmed);
+                let ok = !trimmed.is_empty() && !taken && current.is_some();
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let save = ui.add_enabled(ok, egui::Button::new("Save")).on_disabled_hover_text(if taken {
+                    "A template has this name: pick it in the list and press Save to overwrite it"
+                } else {
+                    "Type a name first"
+                });
+                if (save.clicked() || (enter && ok))
+                    && let Some(rotation) = current.clone()
+                    && self
+                        .write(false, |c| {
+                            settings::put_template(c, &trimmed, rotation);
+                            c["rotation_template"] = json!(trimmed);
+                        })
+                        .is_some()
+                {
+                    self.flash(&format!("Template {trimmed} saved"));
+                    self.template = trimmed.clone();
+                    keep = false;
+                }
+                if taken {
+                    ui.label(RichText::new("That name is taken").color(t.warn_text));
+                }
+                if ui.button("Cancel").clicked() {
+                    keep = false;
+                }
+            });
+            if keep {
+                self.new_name = Some(name);
+            }
+        }
         if self.confirm_delete {
-            let name = self.template.trim().to_string();
+            let name = picked.clone();
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("Delete the template {name:?}? The rotation itself stays.")).color(t.warn_text));
                 let yes = egui::Button::new(RichText::new("Delete").color(t.red)).stroke(Stroke::new(1.0, t.red));
                 if ui.add(yes).clicked() {
-                    if self.write(false, |c| settings::drop_template(c, &name)).is_some() {
+                    if self
+                        .write(false, |c| {
+                            settings::drop_template(c, &name);
+                            if c.get("rotation_template").and_then(Value::as_str) == Some(name.as_str()) {
+                                c["rotation_template"] = json!("");
+                            }
+                        })
+                        .is_some()
+                    {
                         self.flash(&format!("Template {name} deleted"));
                         self.template.clear();
                     }
@@ -486,7 +556,7 @@ impl SettingsView {
                         if OWN_RULES.contains(&skill) && row.target.trim().is_empty() {
                             row.target = "auto".into();
                         }
-                        let r = suggest_box(ui, Id::unique(("target", row.uid)), &mut row.target, &options, 220.0, true);
+                        let r = suggest_box(ui, Id::unique(("target", row.uid)), &mut row.target, &options, settings::keywords(skill), 220.0, true);
                         let help = target_help(skill);
                         if help.is_empty() { r } else { r.on_hover_text(help) }
                     };
@@ -604,17 +674,29 @@ fn clock(t: f64) -> String {
 }
 
 /// A text box that suggests options under it while it has focus: type to narrow the list, click to pick.
-fn suggest_box(ui: &mut Ui, id: Id, text: &mut String, options: &[String], width: f32, enabled: bool) -> egui::Response {
+/// A text box with a list of options under it. `rules` are the options that let the bot choose ("best",
+/// "random"): with any, the list has two groups, those and the fixed names.
+fn suggest_box(ui: &mut Ui, id: Id, text: &mut String, options: &[String], rules: &[&str], width: f32, enabled: bool) -> egui::Response {
     let resp = ui.add_enabled(enabled, TextEdit::singleline(text).id(id).desired_width(width));
     let popup_id = Popup::default_response_id(&resp);
-    if resp.gained_focus() || resp.changed() {
+    // Opening the box shows every option (the current one marked); only typing filters. A filter on the
+    // text already in the box left "best" with just "best", "best Tree" and "best Bush".
+    let typed_id = id.with("typed");
+    let just_opened = resp.gained_focus();
+    if just_opened {
+        ui.data_mut(|d| d.insert_temp(typed_id, false));
+        Popup::open_id(ui.ctx(), popup_id);
+    }
+    if resp.changed() {
+        ui.data_mut(|d| d.insert_temp(typed_id, true));
         Popup::open_id(ui.ctx(), popup_id);
     }
     if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
         Popup::close_id(ui.ctx(), popup_id);
     }
-    let shown = filter_options(options, text);
-    if shown.is_empty() || (shown.len() == 1 && *shown[0] == *text) {
+    let typed = ui.data(|d| d.get_temp::<bool>(typed_id)).unwrap_or(false);
+    let shown = if typed { filter_options(options, text) } else { options.iter().collect() };
+    if shown.is_empty() {
         Popup::close_id(ui.ctx(), popup_id);
         return resp;
     }
@@ -624,9 +706,32 @@ fn suggest_box(ui: &mut Ui, id: Id, text: &mut String, options: &[String], width
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .width(width)
         .show(|ui| {
-            ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                for o in shown {
-                    if ui.add(egui::Button::selectable(o == text, o.as_str())).clicked() {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            ui.set_min_width(width - 16.0);
+            ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                let is_rule = |o: &str| rules.contains(&o);
+                let (choose, fixed): (Vec<&String>, Vec<&String>) = shown.into_iter().partition(|o| is_rule(o));
+                let grouped = !rules.is_empty();
+                let head = |ui: &mut Ui, text: &str| {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(text).size(12.5).color(ui.visuals().weak_text_color()));
+                };
+                for (n, o) in choose.iter().chain(fixed.iter()).enumerate() {
+                    if grouped && n == 0 && !choose.is_empty() {
+                        head(ui, "The bot chooses");
+                    }
+                    if grouped && n == choose.len() {
+                        if n > 0 {
+                            ui.separator();
+                        }
+                        head(ui, "A fixed target");
+                    }
+                    let o: &String = o;
+                    let item = ui.add(egui::Button::selectable(o == text, o.as_str()).min_size(Vec2::new(width - 28.0, 0.0)));
+                    if o == text && just_opened {
+                        item.scroll_to_me(None); // once, or the list could not be scrolled
+                    }
+                    if item.clicked() {
                         picked = Some(o.clone());
                     }
                 }
@@ -634,6 +739,7 @@ fn suggest_box(ui: &mut Ui, id: Id, text: &mut String, options: &[String], width
         });
     if let Some(p) = picked {
         *text = p;
+        ui.data_mut(|d| d.insert_temp(typed_id, false));
         Popup::close_id(ui.ctx(), popup_id);
     }
     resp
