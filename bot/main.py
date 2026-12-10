@@ -3592,6 +3592,14 @@ class Bot:
                          " or ".join(sorted(better, key=BAR_ORDER.index, reverse=True)), rule["bar"])
             coal_bars = ("Steel Bar", "Ironsteel Bar", "Mithril Bar", "Adamant Bar", "Adamantite Bar", "Rune Bar", "Runite Bar")
             coal = self.known_count("Coal") or 0
+            # Coal collected by an until step is a stockpile too: "Coal until 6000" never rose, every errand round
+            # smelted the Coal mined since into Mithril Bars (Coal 16, 4,530 Mithril Bars on 2026-12-10).
+            if self.until_gathering("Coal"):
+                kept = [b for b in sorted(better, key=BAR_ORDER.index, reverse=True) + fallback if b in coal_bars]
+                if kept:
+                    log.info("smelting: Coal is kept for a rotation goal - no %s now", " or ".join(kept))
+                better = [b for b in better if b not in coal_bars]
+                fallback = [b for b in fallback if b not in coal_bars]
             for bar in sorted(better, key=BAR_ORDER.index, reverse=True) + fallback:
                 # A coal bar that failed at 0 Coal may go again once Coal is in: Ironsteel waited two hours with
                 # 518 Coal mined half an hour after the failure.
