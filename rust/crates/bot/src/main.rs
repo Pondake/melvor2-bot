@@ -14,6 +14,7 @@ use melvor_bot::{Bot, Controls, hotkeys};
 use melvor_game::Game;
 use melvor_window::{GameWindow, guard, set_dpi_aware};
 use tracing::info;
+use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 struct Args {
     dry_run: bool,
@@ -45,9 +46,12 @@ fn args() -> Result<Args> {
 
 fn main() -> Result<()> {
     let a = args()?;
+    let file = melvor_store::logfile::LogFile::open(&melvor_store::logfile::log_path(&melvor_store::data_dir()));
     tracing_subscriber::fmt()
         .with_env_filter(if a.verbose { "debug" } else { "info" })
         .with_target(false)
+        .with_timer(melvor_store::logfile::LocalTime)
+        .with_writer(std::io::stderr.and(move || file.clone()))
         .init();
     set_dpi_aware();
     let _one = guard::claim()?; // never two bots on the game

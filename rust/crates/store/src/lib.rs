@@ -4,6 +4,8 @@
 //! (`%LOCALAPPDATA%\MelvorBot`). Typed views read what the Rust code uses; every key it does not
 //! know is kept in `rest` and written back untouched (the Python bot once dropped keys on Save).
 
+pub mod logfile;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};

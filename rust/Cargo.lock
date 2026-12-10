@@ -1158,8 +1158,10 @@ name = "melvor-store"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "serde",
  "serde_json",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow, bail};
 use eframe::egui;
+use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 /// The newest lines of the technical log, for the window.
 #[derive(Clone, Default)]
@@ -92,11 +93,13 @@ fn main() -> Result<()> {
     let a = args()?;
     let log = LogBuf::default();
     let writer = log.clone();
+    let file = melvor_store::logfile::LogFile::open(&melvor_store::logfile::log_path(&melvor_store::data_dir()));
     tracing_subscriber::fmt()
         .with_env_filter("info")
         .with_target(false)
         .with_ansi(false)
-        .with_writer(move || writer.clone())
+        .with_timer(melvor_store::logfile::LocalTime)
+        .with_writer((move || writer.clone()).and(move || file.clone()))
         .init();
     melvor_window::set_dpi_aware();
     let options = eframe::NativeOptions {

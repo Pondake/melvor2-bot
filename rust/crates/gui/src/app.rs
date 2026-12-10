@@ -430,6 +430,20 @@ impl App {
     fn log_tab(&mut self, ui: &mut Ui) {
         let lines: Vec<String> = self.log.0.lock().map(|q| q.iter().cloned().collect()).unwrap_or_default();
         let t = self.t;
+        let path = melvor_store::logfile::log_path(&melvor_store::data_dir());
+        ui.horizontal(|ui| {
+            let open = ui.add_enabled(path.exists(), egui::Button::new("Open log file")).on_hover_text(path.display().to_string());
+            if open.clicked() {
+                // The default editor for .log files, as Python's os.startfile.
+                let _ = std::process::Command::new("explorer").arg(&path).spawn();
+            }
+            if ui.button("Clear window").on_hover_text("Empty this view; the log file keeps everything").clicked()
+                && let Ok(mut q) = self.log.0.lock()
+            {
+                q.clear();
+            }
+        });
+        ui.add_space(8.0);
         self.card(ui, |ui| {
             ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
                 for line in &lines {
