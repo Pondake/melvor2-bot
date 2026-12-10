@@ -3146,10 +3146,17 @@ class Bot:
         stack of 100 in the Shop (Farming > Farming Items & Materials) when gold and logs allow."""
         name = self.cfg.get("farming", {}).get("scarecrow", "Normal Scarecrow")
         self.task = "checking the scarecrow"
-        if not self.g._open_bank():
+        save = self.game_save()
+        if save is not None and save.on_toolbelt(name.replace(" ", "")):
+            self.scarecrow_worn = True  # the save shows it on the Toolbelt: no bank trip
             return
-        info = self.g.gear_panel(name)
-        self.g._clear_bank_search()
+        if save is not None and not save.bank_count(name):
+            info = None  # none in the bank (the save says so): straight to the Shop
+        else:
+            if not self.g._open_bank():
+                return
+            info = self.g.gear_panel(name)
+            self.g._clear_bank_search()
         if info and info["worn"]:
             self.scarecrow_worn = True
             return
