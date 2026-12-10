@@ -66,6 +66,9 @@ pub struct Facts {
     pub fire: String,
     pub ranch: Vec<RanchLandState>,
     pub ranch_warn_below: i64,
+    /// The Mill: product, state, crop inside and in the bank; `mill_warn` when it stands still.
+    pub mill: String,
+    pub mill_warn: bool,
     pub gear: String,
     pub shop: Vec<ShopRow>,
     pub ores: Vec<OreRow>,
@@ -190,6 +193,25 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         f.ranch = self.rs.ranch_lands.clone();
         f.ranch_warn_below = self.sub_num("ranching", "warn_below", 60.0) as i64;
+        if let Some(m) = &self.rs.mill {
+            let state = match m.running {
+                Some(true) => "running",
+                Some(false) => "stopped",
+                None => "state unread",
+            };
+            let mut text = format!("{}, {state}", m.product);
+            if let Some(s) = m.stored {
+                text += &format!("; {} {} inside", thousands(s), m.input);
+            }
+            if let Some(b) = m.bank {
+                text += &format!(", {} in the bank", thousands(b));
+            }
+            if !m.problem.is_empty() {
+                text += &format!(" ({})", m.problem);
+            }
+            f.mill = text;
+            f.mill_warn = m.running != Some(true);
+        }
         f.gear = self
             .gear
             .worn

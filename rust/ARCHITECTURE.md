@@ -116,6 +116,10 @@ The game crate never knows about the rotation; the bot crate never touches pixel
   Activity (rotation, HP, food equipped, Slayer task, smelting, a farm table per tab with "no seeds" in red),
   Stock (gold, bank, cooked food, Cooking level and waiting fish, logs to burn), Upkeep (ranch lands table, worn
   Toolbelt gear), plus Earnings. Shop: every upgrade of the last look and what it lacks; Ores: ore per bar vs rule.
+- The Mill (Rust only; `game/src/mill.rs`, `Bot::tend_mill_now` in the farm errand, every `mill.check_minutes`):
+  Farming > Farm Buildings > The Mill. Makes `mill.product` (Quality Grain), tops its crop up to `mill.keep` (1000)
+  when under half (amount typed into the box, checked before Deposit; the text cursor reads as a trailing 1) and
+  starts the mill when stopped. A product change stops and collects first. Settings > Smelting and farming.
 - Install (`gui/src/install.rs`): `--install` copies the exe to `%LOCALAPPDATA%\Programs\MelvorRustBot`, adds a
   Start menu shortcut "Melvor Rust Bot" and an app-list entry (`HKCU\...\Uninstall\MelvorRustBot`), and opens the
   installed copy (not started); `--uninstall` asks, removes those and the folder, keeps the shared data folder.

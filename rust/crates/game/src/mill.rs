@@ -1,0 +1,403 @@
+//! The Mill (Farming > Farm Buildings): a building that turns crops stored inside it into Flour, Sugar or
+//! Grain. Rust only; the Python bot never ran it.
+//!
+//! Page layout (live, UI scale 0.87): the Farming page's "Farm Buildings" panel (top right) lists "The Mill"
+//! with its state right of it ("Stopped" in red). Clicking it opens the mill view: product cards on the left
+//! (name, "0/20" = input in the mill / input per batch, the selected card has a green background), the inputs
+//! on the right (name, "6,000 / 24,000" stored, an amount box with "Withdraw" and "Deposit" beside it, the
+//! bank count under the icon), and "Toggle Grain Mill" at the bottom. All posted clicks.
+
+use std::sync::LazyLock;
+use std::thread::sleep;
+use std::time::Duration;
+
+use anyhow::Result;
+use image::RgbImage;
+use melvor_ocr::Line;
+use melvor_window::{FrameSource, InputTarget, Key};
+use regex::Regex;
+use tracing::{info, warn};
+
+use crate::Game;
+use crate::small::parse_amount;
+use crate::text::{find, similar};
+
+/// Products in card order, with the crop each one takes.
+pub const MILL_PRODUCTS: &[(&str, &str)] = &[
+    ("Flour", "Wheat"),
+    ("Sugar", "Sugarcane"),
+    ("Basic Grain", "Wheat"),
+    ("Quality Grain", "Wheat"),
+];
+/// Crops the mill stores.
+pub const MILL_INPUTS: &[&str] = &["Wheat", "Sugarcane", "Corn", "Flax"];
+
+static STORED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([\dOo,.]+[KkMm]?)\s*/\s*([\d,.]+[KkMm]?)$").unwrap());
+static BOX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{1,6}$").unwrap());
+
+/// The crop a product takes (None for a product this table does not know).
+pub fn mill_input(product: &str) -> Option<&'static str> {
+    MILL_PRODUCTS
+        .iter()
+        .find(|(p, _)| similar(p, product) >= 0.9)
+        .map(|(_, i)| *i)
+}
+
+/// "6,000 / 24,000" (OCR reads 0 as o): (stored, capacity).
+pub fn parse_stored(text: &str) -> Option<(i64, i64)> {
+    let c = STORED.captures(text.trim())?;
+    let a = c[1].replace(['O', 'o'], "0");
+    Some((parse_amount(&a)?, parse_amount(&c[2])?))
+}
+
+/// Does the amount box show `amount`? The blinking text cursor after the digits reads as a 1 or a bar
+/// ("10001" for 1000).
+pub fn box_shows(text: &str, amount: i64) -> bool {
+    let want = amount.to_string();
+    let t = text.trim();
+    t == want || t.strip_suffix(['1', '|', 'l', 'I']).is_some_and(|rest| rest.trim() == want)
+}
+
+/// One product card.
+#[derive(Debug, Clone)]
+pub struct MillProduct {
+    pub name: String,
+    /// Input in the mill / input per batch, from "0/20".
+    pub have: Option<i64>,
+    pub need: Option<i64>,
+    pub selected: bool,
+    pub line: Line,
+}
+
+/// One crop the mill stores.
+#[derive(Debug, Clone)]
+pub struct MillInput {
+    pub name: String,
+    pub stored: Option<i64>,
+    pub cap: Option<i64>,
+    /// Pieces in the bank (the number under the icon, "26K").
+    pub bank: Option<i64>,
+    /// The amount box and the Deposit button.
+    pub amount_box: Option<Line>,
+    pub deposit: Option<(f64, f64)>,
+}
+
+/// The mill view as read.
+#[derive(Debug, Clone, Default)]
+pub struct MillView {
+    /// From the Farm Buildings panel: Some(false) on "Stopped", Some(true) on another word, None unread.
+    pub running: Option<bool>,
+    pub products: Vec<MillProduct>,
+    pub inputs: Vec<MillInput>,
+    pub toggle: Option<Line>,
+}
+
+impl MillView {
+    pub fn selected(&self) -> Option<&MillProduct> {
+        self.products.iter().find(|p| p.selected)
+    }
+
+    pub fn input(&self, name: &str) -> Option<&MillInput> {
+        self.inputs.iter().find(|i| i.name == name)
+    }
+}
+
+fn pause(seconds: f64) {
+    sleep(Duration::from_secs_f64(seconds));
+}
+
+/// A green card background (the selected product): (20, 66, 23) against (30, 33, 34).
+fn greenish(img: &RgbImage, x: i32, y: i32) -> bool {
+    if x < 0 || y < 0 || x as u32 >= img.width() || y as u32 >= img.height() {
+        return false;
+    }
+    let p = img.get_pixel(x as u32, y as u32);
+    let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+    g > r + 25 && g > b + 25
+}
+
+impl<S: FrameSource + InputTarget> Game<S> {
+    /// The mill's state from the Farm Buildings panel (top right of the Farming page and the mill view).
+    fn mill_state(&mut self, lines: &[Line]) -> Result<Option<bool>> {
+        let w = self.frame()?.width() as i32;
+        Ok(mill_state_in(lines, w))
+    }
+}
+
+/// The state word right of "The Mill" in the Farm Buildings panel (right 30% of a frame `w` wide).
+fn mill_state_in(lines: &[Line], w: i32) -> Option<bool> {
+    let is_head = |l: &Line| similar(l.text.trim(), "The Mill") >= 0.85 || l.text.trim().starts_with("The Mill");
+    let head = lines.iter().filter(|l| l.x > w * 70 / 100 && is_head(l)).min_by_key(|l| l.y)?;
+    let near = lines
+        .iter()
+        .find(|l| l.x > head.x + head.w / 2 && (l.cy() - head.cy()).abs() < 10 && !l.text.contains("Mill"));
+    if let Some(word) = near {
+        return Some(similar(word.text.trim(), "Stopped") < 0.75);
+    }
+    // "The Mill Stopped" read as one line.
+    if head.text.to_lowercase().contains("stop") {
+        return Some(false);
+    }
+    None
+}
+
+impl<S: FrameSource + InputTarget> Game<S> {
+    /// Open the mill view from the Farming page. False when it would not open.
+    pub fn open_mill(&mut self) -> Result<bool> {
+        if !self.open_skill("Farming")? {
+            return Ok(false);
+        }
+        for _ in 0..2 {
+            let lines = self.read_union(0.70, 0.04, 1.0, 0.30)?;
+            let w = self.frame()?.width() as i32;
+            let Some(head) = lines
+                .iter()
+                .filter(|l| l.x > w * 70 / 100 && similar(l.text.trim(), "The Mill") >= 0.85)
+                .min_by_key(|l| l.y)
+                .cloned()
+            else {
+                warn!("mill: no 'The Mill' in the Farm Buildings panel");
+                return Ok(false);
+            };
+            self.click(&head, "open The Mill", 1.2, false)?;
+            let page = self.read_union(0.30, 0.20, 0.80, 0.98)?;
+            if find(&page, "Toggle Grain Mill", 0.8).is_some()
+                || page.iter().any(|l| l.text.contains("operate using Items"))
+            {
+                return Ok(true);
+            }
+        }
+        warn!("mill: the mill view did not open");
+        Ok(false)
+    }
+
+    /// Read the open mill view.
+    pub fn read_mill(&mut self) -> Result<MillView> {
+        let lines = self.read_union(0.05, 0.05, 0.98, 0.98)?;
+        let img = self.snap()?;
+        let w = img.width() as i32;
+        let (p12, p40, p90, p130, p220) = (
+            self.px(12.0)?,
+            self.px(40.0)?,
+            self.px(90.0)?,
+            self.px(130.0)?,
+            self.px(220.0)?,
+        );
+        let mut view = MillView {
+            running: self.mill_state(&lines)?,
+            toggle: find(&lines, "Toggle Grain Mill", 0.8).cloned(),
+            ..Default::default()
+        };
+        let split = w * 40 / 100;
+        for (name, _) in MILL_PRODUCTS {
+            let Some(line) = lines.iter().filter(|l| l.x < split).max_by(|a, b| {
+                similar(a.text.trim(), name).total_cmp(&similar(b.text.trim(), name))
+            }) else {
+                continue;
+            };
+            if similar(line.text.trim(), name) < 0.85 {
+                continue;
+            }
+            // "0/20" under the name.
+            let count = lines.iter().find(|l| {
+                let dy = l.cy() - line.cy();
+                dy > p12
+                    && dy < p90
+                    && (l.x - line.x).abs() < p40
+                    && parse_stored(&l.text).is_some()
+            });
+            let (have, need) = match count.and_then(|c| parse_stored(&c.text)) {
+                Some((h, n)) => (Some(h), Some(n)),
+                None => (None, None),
+            };
+            let selected = (0..3).any(|k| greenish(&img, line.x + p130 + k * p12, line.cy()));
+            view.products.push(MillProduct {
+                name: name.to_string(),
+                have,
+                need,
+                selected,
+                line: line.clone(),
+            });
+        }
+        for name in MILL_INPUTS {
+            let Some(line) = lines
+                .iter()
+                .find(|l| l.x >= split && similar(l.text.trim(), name) >= 0.85)
+            else {
+                continue;
+            };
+            // The stored count is the nearest "n / 24,000" right of the name: the next column's crop sits
+            // on the same row ("Wheat" picked up Sugarcane's 6,000 once).
+            let (stored, cap) = match lines
+                .iter()
+                .filter(|l| (l.cy() - line.cy()).abs() < p12 && l.x > line.x && l.x < line.x + p220 * 2)
+                .filter_map(|l| parse_stored(&l.text).map(|v| (l.x, v)))
+                .min_by_key(|(x, _)| *x)
+            {
+                Some((_, (s, c))) => (Some(s), Some(c)),
+                None => (None, None),
+            };
+            let below = |l: &&Line| {
+                let dy = l.cy() - line.cy();
+                dy > p40 && dy < p90 + p12
+            };
+            let amount_box = lines
+                .iter()
+                .filter(below)
+                .find(|l| BOX.is_match(l.text.trim()) && l.x > line.x && l.x < line.x + p130)
+                .cloned();
+            let deposit = lines
+                .iter()
+                .filter(below)
+                .filter(|l| l.x > line.x && l.x < line.x + p220 * 2)
+                .find_map(|l| {
+                    let t = l.text.trim();
+                    if similar(t, "Deposit") >= 0.85 {
+                        Some((l.cx() as f64, l.cy() as f64))
+                    } else if t.contains("Deposit") && t.contains("Withdraw") {
+                        // One OCR line for both: Deposit is the right part.
+                        Some((l.x as f64 + l.w as f64 * 0.8, l.cy() as f64))
+                    } else {
+                        None
+                    }
+                });
+            // The bank count under the icon, left of the name ("a 26K": the chest icon read as a letter).
+            let bank = lines
+                .iter()
+                .filter(below)
+                .filter(|l| l.x < line.x && l.x > line.x - p130)
+                .find_map(|l| l.text.split_whitespace().last().and_then(parse_amount));
+            view.inputs.push(MillInput {
+                name: name.to_string(),
+                stored,
+                cap,
+                bank,
+                amount_box,
+                deposit,
+            });
+        }
+        Ok(view)
+    }
+
+    /// Put `amount` of an input into the mill: type it into the input's amount box, press Deposit, read
+    /// again. Returns the stored count afterwards (None when it could not be read).
+    pub fn mill_deposit(&mut self, input: &MillInput, amount: i64) -> Result<Option<i64>> {
+        let (Some(field), Some((dx, dy))) = (input.amount_box.clone(), input.deposit) else {
+            warn!("mill: no amount box or Deposit button for {}", input.name);
+            return Ok(None);
+        };
+        if self.dry_run {
+            info!(
+                "DRY-RUN would deposit {amount} {} into the mill",
+                input.name
+            );
+            return Ok(input.stored);
+        }
+        if let Some(guard) = self.guard.as_mut() {
+            guard()?; // the user is playing: stand back before typing into their game
+        }
+        self.win.click(
+            field.cx() as f64,
+            field.cy() as f64,
+            Duration::from_millis(100),
+        )?;
+        pause(0.3);
+        for _ in 0..8 {
+            self.win.key(Key::Backspace)?;
+        }
+        self.win.type_text(&amount.to_string())?;
+        pause(0.4);
+        // The box must show the amount before Deposit is pressed (else the default 24,000 would go in).
+        let check = self.read_union(0.05, 0.05, 0.98, 0.98)?;
+        let near: Vec<String> =
+            check.iter().filter(|l| (l.cy() - field.cy()).abs() < 12 && (l.x - field.x).abs() < 60).map(|l| l.text.clone()).collect();
+        if !near.iter().any(|t| box_shows(t, amount)) {
+            let shown = near.join(" | ");
+            warn!(
+                "mill: wanted {amount} in the {} box but it shows {shown:?} - not depositing",
+                input.name
+            );
+            return Ok(None);
+        }
+        info!(
+            "click {:<28} (deposit {amount} {})",
+            "\"Deposit\"", input.name
+        );
+        self.win.click(dx, dy, Duration::from_millis(90))?;
+        pause(1.0);
+        self.park_mouse()?;
+        let after = self.read_mill()?;
+        Ok(after.input(&input.name).and_then(|i| i.stored))
+    }
+
+    /// Select a product card. Only when the mill is stopped (the game wants it stopped and collected first).
+    pub fn mill_select(&mut self, product: &MillProduct) -> Result<bool> {
+        self.click(
+            &product.line,
+            &format!("mill product {}", product.name),
+            0.8,
+            true,
+        )?;
+        if self.dry_run {
+            return Ok(true);
+        }
+        Ok(self
+            .read_mill()?
+            .selected()
+            .is_some_and(|p| p.name == product.name))
+    }
+
+    /// Press "Toggle Grain Mill" and read the state again.
+    pub fn mill_toggle(&mut self, toggle: &Line) -> Result<Option<bool>> {
+        self.click(toggle, "toggle the mill", 1.0, true)?;
+        let lines = self.read_union(0.70, 0.04, 1.0, 0.30)?;
+        self.mill_state(&lines)
+    }
+
+    /// The "Collect" button the game shows before a product change, if any; pressed when found.
+    pub fn mill_collect(&mut self) -> Result<bool> {
+        let lines = self.read_union(0.30, 0.20, 0.80, 0.98)?;
+        match lines
+            .iter()
+            .find(|l| similar(l.text.trim(), "Collect") >= 0.85)
+            .cloned()
+        {
+            Some(c) => {
+                self.click(&c, "collect from the mill", 0.8, true)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_counts_read_through_ocr_noise() {
+        assert_eq!(parse_stored("o / 24,000"), Some((0, 24000)));
+        assert_eq!(parse_stored("6,000 / 24,000"), Some((6000, 24000)));
+        assert_eq!(parse_stored("0/20"), Some((0, 20)));
+        assert_eq!(parse_stored("6K / 10"), Some((6000, 10)));
+        assert_eq!(parse_stored("Wheat"), None);
+    }
+
+    #[test]
+    fn the_text_cursor_after_the_amount_is_ignored() {
+        assert!(box_shows("1000", 1000));
+        assert!(box_shows("10001", 1000));
+        assert!(box_shows("1000|", 1000));
+        assert!(!box_shows("24000", 1000));
+        assert!(!box_shows("100", 1000));
+    }
+
+    #[test]
+    fn products_take_their_crop() {
+        assert_eq!(mill_input("Quality Grain"), Some("Wheat"));
+        assert_eq!(mill_input("Sugar"), Some("Sugarcane"));
+        assert_eq!(mill_input("Fine Grain"), None);
+    }
+}

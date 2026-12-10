@@ -13,6 +13,7 @@ pub mod gear;
 pub mod grid;
 pub mod hunting;
 pub mod locations;
+pub mod mill;
 pub mod nav;
 pub mod quest;
 pub mod ranching;

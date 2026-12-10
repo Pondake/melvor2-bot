@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 
 use anyhow::Result;
+use melvor_game::mill::mill_input;
 use melvor_game::ranching::RanchLand;
 use melvor_window::{FrameSource, InputTarget};
 use regex::Regex;
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{info, warn};
 
+use crate::shop::thousands;
 use crate::{Bot, now};
 
 static SEED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bSeeds?\b").unwrap());
@@ -52,6 +54,21 @@ pub struct FarmRun {
     pub ranch_badge_muted_until: f64,
     last_ranch: f64,
     ranch_warned: f64,
+    last_mill: f64,
+}
+
+/// The Mill as last seen, for the window and the state file.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MillState {
+    pub product: String,
+    pub running: Option<bool>,
+    pub input: String,
+    pub stored: Option<i64>,
+    pub bank: Option<i64>,
+    pub at: f64,
+    /// Why the mill is not running when it should (no card, no crop), empty when fine.
+    #[serde(default)]
+    pub problem: String,
 }
 
 impl Default for FarmRun {
@@ -67,6 +84,7 @@ impl Default for FarmRun {
             ranch_badge_muted_until: 0.0,
             last_ranch: 0.0,
             ranch_warned: 0.0,
+            last_mill: 0.0,
         }
     }
 }
@@ -187,15 +205,21 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 }
             }
         }
+        let mill_now = self.section_flag("mill", "enabled", true)
+            && t - self.farm.last_mill >= self.sub_num("mill", "check_minutes", 30.0) * 60.0
+            && !matches!(skill.as_str(), "Thieving" | "Combat");
         let ranch_round = t - self.farm.last_ranch >= self.num("errand_minutes", 10.0) * 60.0;
         let ranch_now = (farm_due || ranch_round || self.farm.ranch_due)
             && !matches!(skill.as_str(), "Thieving" | "Combat") // those need the bot on their own page
             && self.section_flag("ranching", "enabled", true);
-        if !farm_due && !ranch_now {
+        if !farm_due && !ranch_now && !mill_now {
             return Ok(false);
         }
         if farm_due {
             self.tend_farm_now(t)?;
+        }
+        if mill_now {
+            self.tend_mill_now(t)?;
         }
         if ranch_now {
             self.tend_ranch_now(t)?;
@@ -267,6 +291,93 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let mut list: Vec<(String, i64)> = seeds.into_iter().collect();
         list.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         list
+    }
+
+    /// The Mill: make the configured product (`mill.product`, Quality Grain), keep its crop stocked inside
+    /// (`mill.keep` pieces, refilled when under half) and keep it running. Grain also feeds ranch animals.
+    fn tend_mill_now(&mut self, t: f64) -> Result<()> {
+        self.farm.last_mill = t;
+        let section = self.cfg.rest.get("mill").cloned().unwrap_or(Value::Null);
+        let product = section.get("product").and_then(Value::as_str).unwrap_or("Quality Grain").to_string();
+        let keep = self.sub_num("mill", "keep", 1000.0) as i64;
+        let input = match section.get("input").and_then(Value::as_str).map(str::to_string).or_else(|| mill_input(&product).map(str::to_string)) {
+            Some(i) => i,
+            None => {
+                warn!("mill: which crop does {product} take? Set mill.input in config.json");
+                return Ok(());
+            }
+        };
+        info!("tending the mill ({product}, {keep} {input} inside)");
+        let mut state = MillState { product: product.clone(), input: input.clone(), at: t, ..Default::default() };
+        if !self.g.open_mill()? {
+            state.problem = "the mill page did not open".into();
+            self.rs.mill = Some(state);
+            return Ok(());
+        }
+        let mut view = self.g.read_mill()?;
+        if view.selected().map(|p| p.name.as_str()) != Some(product.as_str()) {
+            let Some(card) = view.products.iter().find(|p| p.name == product).cloned() else {
+                warn!("mill: no card for {product} (locked?)");
+                state.problem = format!("no card for {product}");
+                self.rs.mill = Some(state);
+                return Ok(());
+            };
+            // The game wants the mill stopped and collected before a product change.
+            if view.running == Some(true)
+                && let Some(toggle) = view.toggle.clone()
+            {
+                self.g.mill_toggle(&toggle)?;
+                self.g.mill_collect()?;
+            }
+            let from = view.selected().map_or("nothing".to_string(), |p| p.name.clone());
+            if self.g.mill_select(&card)? {
+                self.event("farm", &format!("Mill: switched from {from} to {product}"));
+            } else {
+                warn!("mill: {product} did not get selected");
+            }
+            view = self.g.read_mill()?;
+        }
+        let need = view.selected().and_then(|p| p.need).unwrap_or(1).max(1);
+        if let Some(inp) = view.input(&input).cloned()
+            && let Some(stored) = inp.stored
+            && stored < keep / 2
+        {
+            let amount = (keep - stored).min(inp.bank.unwrap_or(0));
+            if amount >= need {
+                match self.g.mill_deposit(&inp, amount)? {
+                    Some(after) if after > stored => {
+                        if !self.g.dry_run {
+                            self.event("farm", &format!("Mill: put {} {input} in ({} inside)", thousands(after - stored), thousands(after)));
+                        }
+                    }
+                    other => warn!("mill: deposit of {amount} {input} not seen (now {other:?})"),
+                }
+                view = self.g.read_mill()?;
+            } else {
+                info!("mill: only {:?} {input} in the bank", inp.bank);
+                state.problem = format!("no {input} in the bank");
+            }
+        }
+        let inp = view.input(&input).cloned();
+        let stored = inp.as_ref().and_then(|i| i.stored);
+        if view.running == Some(false)
+            && stored.is_some_and(|s| s >= need)
+            && let Some(toggle) = view.toggle.clone()
+        {
+            let now_running = self.g.mill_toggle(&toggle)?;
+            if now_running == Some(true) && !self.g.dry_run {
+                self.event("farm", &format!("Mill: started {product}"));
+            } else {
+                warn!("mill: pressed Toggle Grain Mill but it reads {now_running:?}");
+            }
+            view.running = now_running;
+        }
+        state.running = view.running;
+        state.stored = stored;
+        state.bank = inp.and_then(|i| i.bank);
+        self.rs.mill = Some(state);
+        self.save_state();
+        Ok(())
     }
 
     fn tend_ranch_now(&mut self, t: f64) -> Result<()> {

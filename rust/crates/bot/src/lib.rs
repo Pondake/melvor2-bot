@@ -293,6 +293,9 @@ pub struct RustState {
     /// Price of the next Ranching land for sale.
     #[serde(default)]
     pub land_price: Option<i64>,
+    /// The Mill as last seen.
+    #[serde(default)]
+    pub mill: Option<farm::MillState>,
     /// The Shop errand: last look, price votes, failed purchases, goals done, item prices.
     #[serde(default)]
     pub shop: shop::ShopState,

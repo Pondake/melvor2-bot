@@ -294,6 +294,26 @@ pub const PAGES: &[Page] = &[
                     Note("Harvesting starts as soon as the red ! shows at Farming in the sidebar."),
                 ],
             },
+            Group {
+                title: "The Mill",
+                note: "Farm Buildings > The Mill. Grain also keeps some ranch animals fed.",
+                items: &[
+                    Bool { path: "mill.enabled", label: "Keep the mill stocked and running", default: true },
+                    Choice {
+                        path: "mill.product",
+                        label: "Make",
+                        options: &[
+                            ("Quality Grain", "Quality Grain (Wheat)"),
+                            ("Basic Grain", "Basic Grain (Wheat)"),
+                            ("Flour", "Flour (Wheat)"),
+                            ("Sugar", "Sugar (Sugarcane)"),
+                        ],
+                    },
+                    Int { path: "mill.keep", label: "Keep this much of the crop inside", lo: 10, hi: 24_000, step: 100, default: 1000 },
+                    Note("Topped up from the bank when under half. The mill holds at most 24,000 per crop."),
+                    Int { path: "mill.check_minutes", label: "Look every (min)", lo: 5, hi: 480, step: 5, default: 30 },
+                ],
+            },
         ],
     },
 ];

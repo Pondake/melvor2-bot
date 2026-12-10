@@ -929,6 +929,7 @@ fn facts(ui: &mut Ui, snap: &Snapshot, running: bool, t: &Theme) {
             "Upkeep",
             vec![
                 Table("Ranching", &["Land", "Animals", "Happy", "Food", "Upkeep", "Health"], ranch, String::new()),
+                Text("Mill", some(&f.mill), warn(f.mill_warn)),
                 Text("Gear", some(&f.gear), Tone::Plain),
             ],
         ),
