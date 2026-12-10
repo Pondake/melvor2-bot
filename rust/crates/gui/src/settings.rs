@@ -36,6 +36,9 @@ pub struct Page {
 
 use Item::*;
 
+/// Not a config key: the Startup shortcut (`autostart`), read and written by the window itself.
+pub const AUTOSTART: &str = "@autostart";
+
 pub const THEMES: &[(&str, &str)] = &[("game", "Game (dark, the game's colours)"), ("light", "Light")];
 
 /// The pages after Rotation, in the order of the Python window.
@@ -89,6 +92,8 @@ pub const PAGES: &[Page] = &[
                      sound. Needed for menus that ignore the bot's normal clicks (crop choice).",
                 ),
                 Int { path: "real_mouse.idle_minutes", label: "Away for at least (min)", lo: 1, hi: 120, step: 1, default: 10 },
+                Bool { path: AUTOSTART, label: "Start the bot when I sign in to Windows", default: false },
+                Note("A shortcut in your Startup folder that opens this window and presses Start. Only one bot can start this way."),
                 Bool { path: "self_update.enabled", label: "Update automatically from GitHub releases", default: true },
                 Note("For the Python bot (MelvorBot.exe); the Rust build does not update itself yet."),
                 Choice { path: "gui.theme", label: "Colours", options: THEMES },
@@ -530,6 +535,7 @@ impl Form {
                 Pct { path, default, .. } => {
                     (*path, Val::Int(get(cfg, path).and_then(Value::as_f64).map_or(*default, |f| (f * 100.0).round() as i64)))
                 }
+                Bool { path, .. } if *path == AUTOSTART => (*path, Val::Bool(crate::autostart::enabled())),
                 Bool { path, default, .. } => (*path, Val::Bool(get(cfg, path).and_then(Value::as_bool).unwrap_or(*default))),
                 Text { path, default, .. } => {
                     (*path, Val::Text(get(cfg, path).and_then(Value::as_str).unwrap_or(default).to_string()))
@@ -624,6 +630,9 @@ impl Form {
                 }
                 _ => continue,
             };
+            if path.starts_with('@') {
+                continue; // not in the config
+            }
             set(&mut base, path, value);
         }
         set(&mut base, "rotation", Value::Array(rotation));

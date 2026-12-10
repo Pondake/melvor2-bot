@@ -11,6 +11,8 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod autostart;
+mod icon;
 mod settings;
 mod settings_view;
 mod theme;
@@ -102,9 +104,12 @@ fn main() -> Result<()> {
         .with_writer((move || writer.clone()).and(move || file.clone()))
         .init();
     melvor_window::set_dpi_aware();
+    // Its own taskbar group and icon, apart from the Python bot's "Melvor2Bot.Gui".
+    melvor_window::desktop::set_app_id("Melvor2Bot.RustGui");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Melvor Rust Bot")
+            .with_icon(std::sync::Arc::new(icon::window_icon()))
             .with_inner_size([1340.0, 900.0])
             // Narrower than this and the settings fields fall off the right edge (as in the Python window).
             .with_min_inner_size([1280.0, 780.0]),

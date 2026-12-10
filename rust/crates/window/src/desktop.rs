@@ -170,3 +170,40 @@ mod tests {
         assert!(user_idle_seconds() >= 5.0);
     }
 }
+
+/// The process's AppUserModelID: the taskbar groups and labels its windows by it (Python's GUI sets
+/// "Melvor2Bot.Gui", so the taskbar shows its own icon instead of Python's).
+pub fn set_app_id(id: &str) {
+    let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let _ = windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(windows::core::PCWSTR(wide.as_ptr()));
+    }
+}
+
+/// Write a Windows shortcut (.lnk): `target` with `args`, started in `workdir`, with `icon` (an .ico or exe).
+pub fn create_shortcut(
+    link: &std::path::Path,
+    target: &std::path::Path,
+    args: &str,
+    workdir: &std::path::Path,
+    icon: &std::path::Path,
+    description: &str,
+) -> anyhow::Result<()> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, IPersistFile};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::{HSTRING, Interface};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        sl.SetPath(&HSTRING::from(target.as_os_str()))?;
+        sl.SetArguments(&HSTRING::from(args))?;
+        sl.SetWorkingDirectory(&HSTRING::from(workdir.as_os_str()))?;
+        sl.SetIconLocation(&HSTRING::from(icon.as_os_str()), 0)?;
+        sl.SetDescription(&HSTRING::from(description))?;
+        if let Some(dir) = link.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        sl.cast::<IPersistFile>()?.Save(&HSTRING::from(link.as_os_str()), true)?;
+    }
+    Ok(())
+}

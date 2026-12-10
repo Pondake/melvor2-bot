@@ -129,6 +129,18 @@ impl SettingsView {
     }
 
     fn save(&mut self, running: bool) -> Option<Action> {
+        let want = matches!(self.form.values.get(crate::settings::AUTOSTART), Some(Val::Bool(true)));
+        if want != crate::autostart::enabled() {
+            if want && crate::autostart::python_enabled() {
+                self.error = Some("The Python bot already starts with Windows (its Settings > General): untick it there first.".into());
+                return None;
+            }
+            if let Err(e) = crate::autostart::set_enabled(want) {
+                self.error = Some(format!("Could not change the Startup shortcut: {e:#}"));
+                return None;
+            }
+            tracing::info!("autostart {}", if want { "on" } else { "off" });
+        }
         let cfg = self.write(true, |_| {})?;
         self.flash(if running { "Saved and applied" } else { "Saved" });
         Some(Action::Saved(cfg))

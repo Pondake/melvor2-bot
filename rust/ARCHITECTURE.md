@@ -110,6 +110,10 @@ The game crate never knows about the rotation; the bot crate never touches pixel
 - Herblore vials (`supply_vials`): with no potion ready, at most hourly, buy Bucket of Sand when short, smelt
   Molten Glass and craft `herblore.vial_packs` Pack of Vials. Woodcutting goal targets also cut a tree whose farm
   plot has no seeds (`seedless_crops`).
+- Window chrome: the title bar follows the theme at once (`ViewportCommand::SetTheme`; Python only at start), the
+  "M" icon is drawn as in `bot/autostart.py` (`gui/src/icon.rs`), AppUserModelID `Melvor2Bot.RustGui`.
+- Autostart (`gui/src/autostart.rs`, Settings > General): its own Startup shortcut "Melvor Rust Bot" running the
+  window with `--start`; refused while the Python bot's shortcut exists (two bots would race at sign-in).
 - Log file (`melvor_store::logfile`): GUI and CLI write `logs/rust_bot.log` (local time, as Python's `bot.log`);
   past 20 MB it moves to `rust_bot.log.1` at the next start. The Technical log tab has Open log file and Clear window.
 - "Choose crops" (`Controls::choose_crops`, `force_real_until`): shown in the status card while plots wait for

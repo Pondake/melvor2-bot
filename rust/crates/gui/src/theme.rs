@@ -105,6 +105,12 @@ pub fn by_name(name: &str) -> Theme {
 /// egui's look from the tokens: outlined buttons on the surface (never ghost), a pointer on everything
 /// clickable, and a visible focus ring in the focus colour.
 pub fn apply(ctx: &egui::Context, t: &Theme) {
+    // The title bar follows the theme (Python: a dark title bar with "game", set once at start; here at once).
+    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if t.dark {
+        egui::SystemTheme::Dark
+    } else {
+        egui::SystemTheme::Light
+    }));
     let mut v = if t.dark { Visuals::dark() } else { Visuals::light() };
     v.override_text_color = Some(t.text);
     v.weak_text_color = Some(t.muted);
