@@ -116,6 +116,11 @@ The game crate never knows about the rotation; the bot crate never touches pixel
   Activity (rotation, HP, food equipped, Slayer task, smelting, a farm table per tab with "no seeds" in red),
   Stock (gold, bank, cooked food, Cooking level and waiting fish, logs to burn), Upkeep (ranch lands table, worn
   Toolbelt gear), plus Earnings. Shop: every upgrade of the last look and what it lacks; Ores: ore per bar vs rule.
+- Install (`gui/src/install.rs`): `--install` copies the exe to `%LOCALAPPDATA%\Programs\MelvorRustBot`, adds a
+  Start menu shortcut "Melvor Rust Bot" and an app-list entry (`HKCU\...\Uninstall\MelvorRustBot`), and opens the
+  installed copy (not started); `--uninstall` asks, removes those and the folder, keeps the shared data folder.
+  Own names throughout, so it never meets MelvorBot.exe's install. No prompt on a plain start (unlike Python).
+  No self-update on purpose: the Rust build has no release channel and must never fetch MelvorBot.exe.
 - Stone look (`gui/src/stone.rs`, theme "game"): panels and buttons with chipped edges, a dark outline and drop
   shadow, a flagstone pattern behind the window, parchment for the selected tab, centred group titles between rules,
   red Stop and dark "Create"-style buttons, smaller than the game's. All vectors, so it scales; the edge chips are
