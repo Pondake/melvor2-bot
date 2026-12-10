@@ -3981,6 +3981,15 @@ class Bot:
             if self.price_queue and self.current["skill"] not in ("Thieving", "Combat"):
                 # Sale prices for GP per minute: a few per round, read from the bank's Sell block.
                 self.task = "looking up sale prices"
+                # A name the save does not know is a misread item notice ("pure", "ocoal"): no bank search.
+                save = self.game_save()
+                if save is not None:
+                    self.price_queue = [n for n in self.price_queue if save.bank_count(n) is not None]
+                    junk = [n for n in self.inventory if save.bank_count(n) is None and n[:1].islower()]
+                    for n in junk:
+                        self.inventory.pop(n, None)
+                    if junk:
+                        log.info("stock list: dropped misread names %s", ", ".join(junk))
                 for name in self.price_queue[:3]:
                     worth = self.g.appraise_item(name)
                     if worth:
