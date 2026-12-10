@@ -181,6 +181,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     }
                 }
                 (self.smithy.smelting, self.smithy.since, self.smithy.bar) = (true, now(), Some(bar.clone()));
+                self.rs.smelt_since = self.smithy.since;
+                self.save_state();
                 self.event("smelt", &format!("Smelting {bar} ({have} {ore})"));
                 return Ok(true);
             }
@@ -197,7 +199,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             // A smelt that runs when the bot starts is left to finish; smithed gear is not (it would use
             // every bar and hold the rotation for hours).
             info!("smelting {} is running: letting it finish", if st.detail.is_empty() { "bars" } else { &st.detail });
-            (self.smithy.smelting, self.smithy.since, self.smithy.bar) = (true, now(), None);
+            // A hold that began before a restart keeps its start (within the cap plus a margin).
+            let cap = self.sub_num("smelting", "max_minutes", 20.0) * 60.0;
+            let since = if now() - self.rs.smelt_since < cap + 600.0 { self.rs.smelt_since } else { now() };
+            (self.smithy.smelting, self.smithy.since, self.smithy.bar) = (true, since, None);
+            self.rs.smelt_since = since;
         }
         if !self.smithy.smelting {
             return Ok(false);
@@ -211,6 +217,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             info!("smelting for {:.0} min: back to the rotation, next smelt in an hour", cap / 60.0);
             self.smithy.last_check = now() + 3600.0 - self.sub_num("smelting", "check_minutes", 10.0) * 60.0;
+            self.rs.smelt_rest_until = now() + 3600.0;
+            self.save_state();
         } else if now() - self.smithy.since < 60.0 {
             // Done within a minute: a second ingredient ran out at once (Mithril Bar at 1 Coal stopped after
             // 6 s, and the next errand round would start it again). Rest it like a bar that did not start.
@@ -229,7 +237,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// The smelting errand when due. True when a smelt started (the tick ends).
     pub(crate) fn smelt_errand(&mut self) -> Result<bool> {
         let every = self.sub_num("smelting", "check_minutes", 10.0) * 60.0;
-        if self.current().skill == "Smithing" || now() - self.smithy.last_check < every {
+        if self.current().skill == "Smithing" || now() - self.smithy.last_check < every || now() < self.rs.smelt_rest_until {
             return Ok(false);
         }
         self.smithy.last_check = now();

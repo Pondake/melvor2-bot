@@ -150,6 +150,8 @@ pub struct Snapshot {
     pub seedless: Vec<String>,
     /// The status card's other facts, the Shop and the Ores tables.
     pub facts: view::Facts,
+    /// The current step's "until" goal: (item, pieces in the bank, goal).
+    pub until: Option<(String, Option<i64>, i64)>,
 }
 
 /// What the bot knows about a rotation step, for the window (`Bot::step_note`, Python `step_note`).
@@ -242,6 +244,13 @@ pub struct RustState {
     /// Bar -> when it last did not start (rests 2 h).
     #[serde(default)]
     pub smelt_failed: BTreeMap<String, f64>,
+    /// When the current smelt hold began, and until when the next smelt waits after a capped hold. Kept so
+    /// a restart neither smelts again at once nor gives a running smelt a fresh 20 minutes (Python keeps
+    /// both in memory: a restart during a hold held the rotation for another 20 min).
+    #[serde(default)]
+    pub smelt_since: f64,
+    #[serde(default)]
+    pub smelt_rest_until: f64,
     /// Arrows put on the Ranged loadout.
     #[serde(default)]
     pub ammo: ranged::AmmoState,
@@ -1161,6 +1170,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         };
         let steps = self.cfg.rotation.clone();
         let notes = steps.iter().map(|s| self.step_note(s)).collect();
+        // The current "until" step: the window's bar shows how far the bank is (Python `_update_overview`).
+        let until = steps.get(self.idx).and_then(|s| {
+            let goal = s.rest.get("until").and_then(Value::as_i64).filter(|g| *g > 0)?;
+            let item = until_item(s);
+            (!item.is_empty()).then(|| (item.clone(), self.bank_count(&item), goal))
+        });
         let st = self.status.as_ref();
         let snap = Snapshot {
             state: state.into(),
@@ -1187,6 +1202,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             user_action: self.rs.user_action.clone(),
             seedless: self.g.farm.seedless_crops.iter().cloned().collect(),
             facts: self.facts(true),
+            until,
         };
         if let Ok(mut v) = self.view.lock() {
             *v = snap;

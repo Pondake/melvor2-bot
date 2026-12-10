@@ -131,7 +131,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             "no rules".into()
         } else {
             let every = self.sub_num("smelting", "check_minutes", 10.0) * 60.0;
-            format!("check in {}", fmt_wait(self.smithy.last_check + every - t))
+            format!("check in {}", fmt_wait((self.smithy.last_check + every).max(self.rs.smelt_rest_until) - t))
         };
         f.farm = farm_rows(&self.g.farm.farm_tabs, &self.g.farm.seedless_tabs);
         if running {

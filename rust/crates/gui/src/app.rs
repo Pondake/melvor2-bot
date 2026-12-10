@@ -357,19 +357,44 @@ impl App {
             ui.label(RichText::new(now_doing).font(semibold(20.0)));
             ui.add_space(8.0);
             let elapsed = now() - snap.started_at;
-            let share = if snap.duration > 0.0 && snap.started_at > 0.0 { (elapsed / snap.duration).clamp(0.0, 1.0) } else { 0.0 };
+            let until = snap.until.as_ref().filter(|_| running && snap.duration <= 0.0);
+            let share = if let Some((_, have, goal)) = until {
+                // An "until" step: the bar is the bank against the goal.
+                (have.unwrap_or(0) as f64 / (*goal).max(1) as f64).clamp(0.0, 1.0)
+            } else if snap.duration > 0.0 && snap.started_at > 0.0 {
+                (elapsed / snap.duration).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             bar(ui, share as f32, &t);
+            let mut until_text: Option<String> = None;
             if running && !snap.steps.is_empty() {
                 let next = next_enabled(&snap.steps, snap.idx).map_or("-".to_string(), |(s, tg)| {
                     if tg.is_empty() { s } else { format!("{s} ({tg})") }
                 });
                 let when = if snap.duration > 0.0 {
                     format!(" in {}", fmt_secs((snap.started_at + snap.duration - now()).max(0.0)))
+                } else if let Some((item, have, goal)) = until {
+                    let have = have.map_or("?".to_string(), thousands);
+                    until_text = Some(format!("{have} of {} {item} in the bank, then {next}", thousands(*goal)));
+                    String::new()
                 } else {
                     " once this step's goal is reached".into()
                 };
+                // As Python: a turn that is over, or a step the game has not taken up yet, says so.
+                let cur = snap.steps.get(snap.idx).map(|(s, _, _)| s.clone()).unwrap_or_default();
+                let smelting = snap.facts.smelting == "running";
+                let left = snap.started_at + snap.duration - now();
+                if snap.duration > 0.0 && left <= 0.0 {
+                    until_text = Some(format!("{cur}'s turn is over: switching to {next}"));
+                } else if let Some(game) = snap.skill.as_ref().filter(|g| **g != cur && !smelting && !cur.is_empty()) {
+                    until_text = Some(format!("Starting {cur} (the game still shows {game}); then {next}"));
+                }
                 ui.add_space(8.0);
-                ui.label(format!("Next: {next}{when}"));
+                match until_text.take() {
+                    Some(text) => ui.label(text),
+                    None => ui.label(format!("Next: {next}{when}")),
+                };
             }
             let events = if running { &snap.events } else { &self.saved_events };
             if let Some(last) = events.last() {
@@ -484,7 +509,7 @@ impl App {
                 if rows.is_empty() {
                     ui.label(RichText::new("Nothing read yet: the bot looks at the Shop on its errand round.").color(t.muted));
                 } else {
-                    table(ui, "shop-table", &["Category", "Upgrade", "Still missing (estimate)"], &rows, &t);
+                    table(ui, 2, &["Category", "Upgrade", "Still missing (estimate)"], &rows, &t);
                 }
             });
         });
@@ -509,7 +534,7 @@ impl App {
                 if rows.is_empty() {
                     ui.label(RichText::new("Nothing read yet: the bot reads the Smelting tab on its smelting check.").color(t.muted));
                 } else {
-                    table(ui, "ore-table", &["Bar", "Ore in bank", "Smelt from"], &rows, &t);
+                    table(ui, 1, &["Bar", "Ore in bank", "Smelt from"], &rows, &t);
                 }
             });
         });
@@ -943,7 +968,7 @@ fn facts(ui: &mut Ui, snap: &Snapshot, running: bool, t: &Theme) {
                 Table(name, head, rows, note) => {
                     flush(ui, &mut texts, format!("{title}-{n}"));
                     ui.label(RichText::new(name).color(t.muted));
-                    table(ui, name, head, &rows, t);
+                    table(ui, 0, head, &rows, t);
                     if !note.is_empty() {
                         ui.label(RichText::new(note).color(t.muted));
                     }
@@ -965,23 +990,45 @@ fn tone_colour(tone: Tone, t: &Theme) -> Color32 {
     }
 }
 
-/// A small table: a muted header row, then the cells in their tone.
-fn table(ui: &mut Ui, id: &str, head: &[&str], rows: &[Vec<(String, Tone)>], t: &Theme) {
-    egui::Grid::new(id).striped(false).spacing([18.0, 3.0]).show(ui, |ui| {
-        for h in head {
-            ui.label(RichText::new(*h).color(t.muted).size(13.0));
+/// A small table: a muted header row, then the cells in their tone. Columns are laid out by hand: every
+/// column but `wrap` is as wide as its widest text (numbers never break), and `wrap` takes the rest and
+/// wraps. egui's Grid squeezed wrapping cells to a few letters ("growi / ng") and let a six-column ranch
+/// table run off the card.
+fn table(ui: &mut Ui, wrap: usize, head: &[&str], rows: &[Vec<(String, Tone)>], t: &Theme) {
+    let cols = head.len();
+    let gap = 14.0;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let head_font = FontId::proportional(13.0);
+    let width = |text: &str, f: &FontId| ui.painter().layout_no_wrap(text.to_string(), f.clone(), t.text).size().x;
+    let mut w = vec![0.0f32; cols];
+    for (c, h) in head.iter().enumerate() {
+        w[c] = width(h, &head_font);
+    }
+    for row in rows {
+        for (c, (text, _)) in row.iter().enumerate().take(cols) {
+            w[c] = w[c].max(width(text, &font));
         }
-        ui.end_row();
-        for row in rows {
-            // Names and numbers stay on one line (a wrapping cell squeezed "Mithril Bar" to "Mithri / l Bar");
-            // only the last column, the long text, wraps.
-            for (i, (text, tone)) in row.iter().enumerate() {
-                let label = egui::Label::new(RichText::new(text).color(tone_colour(*tone, t)));
-                ui.add(if i + 1 == row.len() { label.wrap() } else { label.extend() });
+    }
+    let wrap = wrap.min(cols.saturating_sub(1));
+    let others: f32 = w.iter().enumerate().filter(|(c, _)| *c != wrap).map(|(_, v)| v).sum();
+    let free = ui.available_width() - others - gap * (cols.saturating_sub(1)) as f32;
+    w[wrap] = w[wrap].min(free).max(60.0);
+    let line = |ui: &mut Ui, cells: Vec<RichText>| {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (c, text) in cells.into_iter().enumerate() {
+                ui.allocate_ui_with_layout(Vec2::new(w[c], 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(w[c]);
+                    let label = egui::Label::new(text);
+                    ui.add(if c == wrap { label.wrap() } else { label.extend() });
+                });
             }
-            ui.end_row();
-        }
-    });
+        });
+    };
+    line(ui, head.iter().map(|h| RichText::new(*h).color(t.muted).font(head_font.clone())).collect());
+    for row in rows {
+        line(ui, row.iter().take(cols).map(|(text, tone)| RichText::new(text).color(tone_colour(*tone, t))).collect());
+    }
 }
 
 /// The next enabled step after `idx`, as (skill, target).
