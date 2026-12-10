@@ -1,7 +1,8 @@
 //! The Rust bot's control window, like `python -m bot.gui` (`bot/gui.py`).
 //!
 //!   melvor-rust-gui [--start] [--dry-run] [--config <json>] [--state <json>] [--screenshot <png>]
-//!                   [--tab journal|settings|log] [--page <settings page>]
+//!                   [--tab journal|shop|ores|settings|log] [--page <settings page>]
+//!   melvor-rust-gui --install | --uninstall   (Start menu entry and app-list entry for this user; `install.rs`)
 //!
 //! `--screenshot` draws the window once, saves it as a PNG and exits (to check the layout without anyone
 //! looking). The bot itself starts only with Start (or `--start`), and refuses while another bot runs.
@@ -13,6 +14,7 @@
 mod app;
 mod autostart;
 mod icon;
+mod install;
 mod settings;
 mod settings_view;
 mod stone;
@@ -64,6 +66,8 @@ pub struct Args {
     /// The tab to open on, and the settings page ("Rotation", "General", ...).
     pub tab: Option<String>,
     pub page: Option<String>,
+    pub install: bool,
+    pub uninstall: bool,
 }
 
 fn args() -> Result<Args> {
@@ -77,6 +81,8 @@ fn args() -> Result<Args> {
         screenshot: None,
         tab: None,
         page: None,
+        install: false,
+        uninstall: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -84,6 +90,8 @@ fn args() -> Result<Args> {
         match arg.as_str() {
             "--start" => a.start = true,
             "--dry-run" => a.dry_run = true,
+            "--install" => a.install = true,
+            "--uninstall" => a.uninstall = true,
             "--config" => a.config = path()?,
             "--state" => a.state = path()?,
             "--screenshot" => a.screenshot = Some(path()?),
@@ -97,6 +105,9 @@ fn args() -> Result<Args> {
 
 fn main() -> Result<()> {
     let a = args()?;
+    if install::handle_start(a.install, a.uninstall) {
+        return Ok(());
+    }
     let log = LogBuf::default();
     let writer = log.clone();
     let file = melvor_store::logfile::LogFile::open(&melvor_store::logfile::log_path(&melvor_store::data_dir()));

@@ -37,9 +37,14 @@ pub fn set_enabled(on: bool) -> Result<()> {
         }
         return Ok(());
     }
-    let exe = std::env::current_exe()?;
+    set_enabled_for(&std::env::current_exe()?)
+}
+
+/// The autostart shortcut, pointing at `exe` (the installed copy after an install).
+pub fn set_enabled_for(exe: &std::path::Path) -> Result<()> {
+    let link = link();
     let data = melvor_store::data_dir();
     let icon = data.join("logs").join("melvor-rust-bot.ico");
     crate::icon::write_ico(&icon)?;
-    melvor_window::desktop::create_shortcut(&link, &exe, "--start", &data, &icon, "Melvor Idle 2 helper bot (Rust)")
+    melvor_window::desktop::create_shortcut(&link, exe, "--start", &data, &icon, "Melvor Idle 2 helper bot (Rust)")
 }

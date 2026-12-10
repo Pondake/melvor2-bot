@@ -196,6 +196,41 @@ pub fn create_shortcut(
     Ok(())
 }
 
+/// The answer to `ask`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Yes,
+    No,
+    Cancel,
+}
+
+/// A Yes/No question in a topmost message box (Yes/No/Cancel with `cancel`), so it never hides behind
+/// other windows.
+pub fn ask(title: &str, text: &str, cancel: bool) -> Answer {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDNO, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MB_YESNOCANCEL, MessageBoxW,
+    };
+    use windows::core::HSTRING;
+    let kind = if cancel { MB_YESNOCANCEL } else { MB_YESNO };
+    let r = unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), kind | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) };
+    if r == IDYES {
+        Answer::Yes
+    } else if r == IDNO {
+        Answer::No
+    } else {
+        Answer::Cancel
+    }
+}
+
+/// A message box with OK, topmost.
+pub fn tell(title: &str, text: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW};
+    use windows::core::HSTRING;
+    unsafe {
+        MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
