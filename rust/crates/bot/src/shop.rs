@@ -66,6 +66,10 @@ pub struct ShopState {
     /// Goal item -> when it was bought (or left the Shop).
     #[serde(default)]
     pub goals_done: BTreeMap<String, f64>,
+    /// Goal item -> looks in a row without its Shop card. Kept over restarts: in memory a day of restarts
+    /// never reaches three, and the bot keeps saving for an item the user bought by hand.
+    #[serde(default)]
+    pub goal_misses: BTreeMap<String, u32>,
     /// Item -> GP per piece, from the bank's Sell block (prices never change).
     #[serde(default)]
     pub prices: BTreeMap<String, f64>,
@@ -90,7 +94,6 @@ pub struct ShopRun {
     saving_logged: f64,
     /// Goal item -> material -> pieces still short.
     pub goal_needs: BTreeMap<String, BTreeMap<String, i64>>,
-    goal_misses: BTreeMap<String, u32>,
     /// Purchases since the start (every fourth one ends the buying round).
     bought: usize,
     /// GP the bot got from sales since the start.
@@ -855,7 +858,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 info!("goals: no card for {name} in {category}");
                 // The user may buy it themselves (The Grain Mill was): a card that stays away for three
                 // looks in a row ends the saving, so its materials are no longer kept from sale.
-                let misses = self.shop.goal_misses.entry(name.clone()).or_default();
+                let misses = self.rs.shop.goal_misses.entry(name.clone()).or_default();
                 *misses += 1;
                 if *misses >= 3 && !self.g.dry_run {
                     self.rs.shop.goals_done.insert(name.clone(), now());
@@ -863,7 +866,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 }
                 continue;
             };
-            self.shop.goal_misses.remove(&name);
+            self.rs.shop.goal_misses.remove(&name);
             let mats = strings(goal.get("materials")).unwrap_or_default();
             let Some(short) = goal_short(&mats, &card.costs) else {
                 info!("goals: {name}: {} cost chips read for {} materials - not judged", card.costs.len(), mats.len());

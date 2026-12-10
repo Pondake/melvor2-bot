@@ -105,7 +105,14 @@ pub enum CropTip {
 /// A press-and-hold button: "Hold to Water", or just "Water" when the game's setting Disable Press and
 /// Hold is on (then a click does it). The short form must match almost exactly: "Watered" is a plot label.
 pub(crate) fn is_action_button(text: &str, label: &str) -> bool {
-    let text = text.trim();
+    // The info icon right of a plot's Water button reads as a scrap ("Water '", "Water L"): drop trailing
+    // one-character words, or the first plot of a tab was never watered.
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    while words.len() > 1 && words.last().is_some_and(|w| w.chars().count() <= 1) {
+        words.pop();
+    }
+    let joined = words.join(" ");
+    let text = joined.as_str();
     if similar(text, &format!("Hold to {label}")) >= 0.8 {
         return true;
     }
@@ -739,6 +746,9 @@ mod tests {
         assert!(is_action_button("Hold to Water", "Water"));
         assert!(is_action_button("Water", "Water"));
         assert!(!is_action_button("Watered", "Water"));
+        assert!(is_action_button("Water '", "Water"));
+        assert!(is_action_button("Water L", "Water"));
+        assert!(!is_action_button("pls water me", "Water"));
         assert!(is_action_button("Hold to Buy Plot", "Buy Plot"));
     }
 
