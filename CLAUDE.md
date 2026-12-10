@@ -596,6 +596,7 @@ into bars by rule. No game files are modified.
   holding still works, the release is the click. `_sell_rows` takes the upper "Sell Item" line as
   the header, since the button "Sell Items" otherwise won and the sell block read empty.
 - Opened with the nests: Bird Nest, Bait Box, Seaweed Clump, Eagle Nest (`open_items.names`).
+  Only names the save shows in the bank are searched (every name took a minute of bank clicks each round).
 - Food sales keep the best foods until `sell.keep_food_pieces` (500) pieces are kept: 242 Mackerel were sold
   while Combat and Thieving waited for food.
 - Selling without a gold shortage (`sell_spare`, hourly): `sell.always` (Junk) and cooked food below

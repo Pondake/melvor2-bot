@@ -3945,6 +3945,11 @@ class Bot:
                 # from an item notice (item_catalog kind "container"): new ones open without a config edit.
                 learned = [n for n, v in self.item_catalog.items() if v.get("kind") == "container"]
                 names = list(dict.fromkeys([*ocfg["names"], *ALWAYS_OPEN, *learned]))
+                # The save holds the bank: only containers with pieces need the bank page. Searching every name
+                # took a minute of bank clicks each round for Bait Box, Eagle Nest and others that were not there.
+                save = self.game_save()
+                if save is not None:
+                    names = [n for n in names if (save.bank_count(n) or 0) > 0]
                 for name in names:  # Bird Nest -> seeds, Bait Box -> bait
                     opened = self.g.open_items(name)
                     if opened and not self.g.dry_run:

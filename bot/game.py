@@ -3700,7 +3700,8 @@ class Game:
         name = list(itertools.takewhile(lambda wd: re.fullmatch(r"[A-Za-z']{1,}|2H|\([A-Za-z]+\)", wd), words))
         # The coin icon of the price can read as one letter ("Sardine e", "Pike a"): that cost the
         # match, so Sardine 334 and Pike were "not found" though they sat in the bank.
-        while len(name) > 1 and len(name[-1]) == 1:
+        # Two lowercase letters do too ("Bait Box el").
+        while len(name) > 1 and (len(name[-1]) == 1 or (len(name[-1]) == 2 and name[-1].islower())):
             name.pop()
         return " ".join(name)
 
