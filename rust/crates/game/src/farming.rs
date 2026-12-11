@@ -44,6 +44,8 @@ re!(TIMER_MINUTES, r"(\d+)\s*m\b");
 re!(TIMER_HOURS, r"(\d+)\s*[hb]");
 // The h after one digit read as 11 or 1 before the minutes: "411 21m 42s" is 4h 21m.
 re!(TIMER_H_AS_ONES, r"^(\D{0,3}\d)(?:11|1)\s+(\d{1,2}\s*m)");
+// The hour digit lost altogether ("h 10m 35" for 1h 10m): at least one hour, not 10 minutes.
+re!(TIMER_BARE_H, r"^\W{0,2}h\s*(\d{1,2}\s*m)");
 // OCR reads the 1 of "1h" as a letter ("lh 9m 10"): that timer counted as 9 minutes.
 re!(TIMER_ONE_HOUR, r"(^|[^\w])[lI|!]\s*h");
 re!(TIMER_SECONDS, r"^\D{0,3}(\d{1,2})\s*s$");
@@ -153,6 +155,7 @@ pub fn timer_seconds(text: &str) -> Option<f64> {
     }
     let fixed = TIMER_ONE_HOUR.replace_all(text.trim(), "${1}1h");
     let fixed = TIMER_H_AS_ONES.replace(&fixed, "${1}h ${2}").into_owned();
+    let fixed = TIMER_BARE_H.replace(&fixed, "1h ${1}").into_owned();
     let text = fixed.as_str();
     let secs = if let Some(m) = TIMER_MINUTES.captures(text) {
         let start = m.get(0).unwrap().start();
@@ -779,6 +782,8 @@ mod tests {
         assert_eq!(timer_seconds("lh 9m 10"), Some(3600.0 + 9.0 * 60.0 + 30.0));
         assert_eq!(timer_seconds("Ih 9m"), Some(3600.0 + 9.0 * 60.0 + 30.0));
         assert_eq!(timer_seconds("57m Is"), Some(57.0 * 60.0 + 30.0));
+        assert_eq!(timer_seconds("h 10m 35"), Some(3600.0 + 10.0 * 60.0 + 30.0));
+        assert_eq!(timer_seconds("h0h 21m 5"), Some(21.0 * 60.0 + 30.0));
         assert_eq!(timer_seconds("411 21m 42s"), Some(4.0 * 3600.0 + 21.0 * 60.0 + 30.0));
         assert_eq!(timer_seconds("211 54m Is"), Some(2.0 * 3600.0 + 54.0 * 60.0 + 30.0));
         assert_eq!(timer_seconds("41 m 8s"), Some(41.0 * 60.0 + 30.0));

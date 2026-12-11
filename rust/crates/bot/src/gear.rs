@@ -92,6 +92,20 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(());
         }
         self.gear.scarecrow_worn = false;
+        // The bank read can miss the stack (a wrong search result): the save knows. Four stacks of 100 were
+        // bought in one day with 194 in the bank.
+        let saved = self.bank_count(&name);
+        if !info.as_ref().is_some_and(|i| i.stack > 0) && saved.is_some_and(|n| n > 0) {
+            info!("scarecrow: the bank read found none but the save has {} - not buying", saved.unwrap_or(0));
+            if !self.g.open_bank()? {
+                return Ok(());
+            }
+            info = self.g.gear_panel(&name)?;
+            self.g.clear_bank_search()?;
+            if !info.as_ref().is_some_and(|i| i.stack > 0) {
+                return Ok(()); // the next check tries again; never buy what the bank has
+            }
+        }
         if !info.as_ref().is_some_and(|i| i.stack > 0) {
             let Some(card) = self.g.shop_item("Farming", &name)? else { return Ok(()) };
             let gold_need = card.costs.iter().filter(|(_, need)| *need >= 1000).map(|(_, need)| *need).max().unwrap_or(0);
