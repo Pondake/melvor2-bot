@@ -3,7 +3,7 @@
 //! Port of `bot/desktop.py`. Everything here only reads state. Audio is looked at per application
 //! (Core Audio sessions), so the game's own music does not count as "media playing".
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
@@ -124,8 +124,150 @@ const VALID: u64 = 1 << 32;
 /// Call right after the bot used the real mouse; `user_tick_before` = `user_last_tick()` from
 /// just before it started.
 pub fn note_own_input(user_tick_before: u32) {
-    OWN_TICK.store(VALID | last_input_tick() as u64, Ordering::SeqCst);
+    let own = last_input_tick();
+    OWN_TICK.store(VALID | own as u64, Ordering::SeqCst);
     USER_TICK.store(VALID | user_tick_before as u64, Ordering::SeqCst);
+    publish_own_input(false, user_tick_before, Some(own));
+}
+
+/// Where the bot tells other tools about its own real input: `%LOCALAPPDATA%\MelvorBot\last-real-input.json`.
+pub fn own_input_file() -> std::path::PathBuf {
+    let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_default();
+    local.join("MelvorBot").join("last-real-input.json")
+}
+
+fn unix_now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// Write the file other tools read (an idle script that must not take the bot's SendInput for the user):
+/// `active` while a stretch runs, `user_tick` = the user's own last-input tick (GetLastInputInfo dwTime)
+/// from before it, `own_tick` = the last-input tick right after it. Written whole and then renamed.
+pub fn publish_own_input(active: bool, user_tick: u32, own_tick: Option<u32>) {
+    if cfg!(test) {
+        return; // never tell other tools about input that did not happen
+    }
+    let path = own_input_file();
+    let now = unix_now();
+    let started = if active { now } else { f64::from_bits(STRETCH_STARTED.load(Ordering::SeqCst)) };
+    if active {
+        STRETCH_STARTED.store(now.to_bits(), Ordering::SeqCst);
+    }
+    let own = own_tick.map_or("null".to_string(), |t| t.to_string());
+    let ended = if active { "null".to_string() } else { format!("{now:.3}") };
+    let text = format!(
+        "{{\"active\": {active}, \"user_tick\": {user_tick}, \"own_tick\": {own}, \"started\": {started:.3}, \"ended\": {ended}, \"pid\": {}}}\n",
+        std::process::id()
+    );
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+static STRETCH_STARTED: AtomicU64 = AtomicU64::new(0);
+
+// --- the displays ---------------------------------------------------------------------------
+// Real input wakes the monitors (and resets the idle time an idle script or a lock rule goes by).
+// A hidden window gets GUID_CONSOLE_DISPLAY_STATE notifications, so the bot knows whether the screens
+// are on before it takes the mouse, and can turn them off again after.
+
+/// 0 off, 1 on, 2 dimmed; `UNKNOWN` until the first notification.
+static DISPLAY: AtomicU32 = AtomicU32::new(UNKNOWN);
+const UNKNOWN: u32 = u32::MAX;
+/// The hidden window that gets the notifications (0 = none).
+static DISPLAY_HWND: AtomicIsize = AtomicIsize::new(0);
+static DISPLAY_WATCH: std::sync::Once = std::sync::Once::new();
+
+/// GUID_CONSOLE_DISPLAY_STATE {6FE69556-704A-47A0-8F24-C28D936FDA47}.
+const CONSOLE_DISPLAY_STATE: windows::core::GUID = windows::core::GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
+
+unsafe extern "system" fn display_proc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wp: windows::Win32::Foundation::WPARAM,
+    lp: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::System::Power::POWERBROADCAST_SETTING;
+    use windows::Win32::UI::WindowsAndMessaging::{DefWindowProcW, PBT_POWERSETTINGCHANGE, WM_POWERBROADCAST};
+    if msg == WM_POWERBROADCAST && wp.0 as u32 == PBT_POWERSETTINGCHANGE && lp.0 != 0 {
+        let setting = unsafe { &*(lp.0 as *const POWERBROADCAST_SETTING) };
+        if setting.PowerSetting == CONSOLE_DISPLAY_STATE && setting.DataLength >= 1 {
+            DISPLAY.store(setting.Data[0] as u32, Ordering::SeqCst);
+        }
+        return windows::Win32::Foundation::LRESULT(1);
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+/// Start following the display state (once; a thread with a hidden window and its message loop).
+pub fn watch_displays() {
+    DISPLAY_WATCH.call_once(|| {
+        std::thread::spawn(|| unsafe {
+            use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+            use windows::Win32::System::Power::RegisterPowerSettingNotification;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DispatchMessageW, GetMessageW, MSG, RegisterClassW,
+                TranslateMessage, WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPED,
+            };
+            use windows::core::w;
+            let Ok(module) = GetModuleHandleW(None) else { return };
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(display_proc),
+                hInstance: module.into(),
+                lpszClassName: w!("MelvorRustBotDisplayWatch"),
+                ..Default::default()
+            };
+            RegisterClassW(&class);
+            // A top-level window that is never shown: it gets power notifications and handles SC_MONITORPOWER.
+            let Ok(hwnd) = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("MelvorRustBotDisplayWatch"),
+                w!(""),
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(module.into()),
+                None,
+            ) else {
+                return;
+            };
+            DISPLAY_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+            let handle = windows::Win32::Foundation::HANDLE(hwnd.0);
+            if RegisterPowerSettingNotification(handle, &CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE).is_err() {
+                return;
+            }
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
+    });
+}
+
+/// Are the displays on? None until the watch has heard the first state.
+pub fn displays_on() -> Option<bool> {
+    watch_displays();
+    match DISPLAY.load(Ordering::SeqCst) {
+        UNKNOWN => None,
+        state => Some(state == 1),
+    }
+}
+
+/// Put the displays to sleep (as the power plan's display timeout does). The next real input wakes them.
+pub fn displays_off() {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, SC_MONITORPOWER, WM_SYSCOMMAND};
+    let own = DISPLAY_HWND.load(Ordering::SeqCst);
+    let target = if own != 0 { HWND(own as _) } else { HWND_BROADCAST };
+    unsafe {
+        let _ = PostMessageW(Some(target), WM_SYSCOMMAND, WPARAM(SC_MONITORPOWER as usize), LPARAM(2));
+    }
 }
 
 /// Tick of the user's last real input, leaving out the bot's own real clicks.
@@ -143,14 +285,43 @@ pub fn user_idle_seconds() -> f64 {
     seconds_since(user_last_tick())
 }
 
-/// May the bot take the real mouse now? Only while the user is away and nothing is playing.
-pub fn may_use_real_mouse(game_pid: u32, idle_needed: f64) -> (bool, String) {
+/// When the bot may use real input (`real_mouse.when` in the config).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RealWhen {
+    /// Whenever the user is away, also with the displays off (they wake, and go off again after).
+    Always,
+    /// Only while the displays are on: never wakes them (the default).
+    ScreensOn,
+    /// Never on its own; only when the user asks for it (Choose crops).
+    Never,
+}
+
+impl RealWhen {
+    pub fn parse(text: &str) -> Self {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "always" => Self::Always,
+            "never" | "off" => Self::Never,
+            _ => Self::ScreensOn,
+        }
+    }
+}
+
+/// May the bot take the real mouse now? Only while the user is away and nothing is playing; with
+/// `ScreensOn` only while the displays are on (real input would wake them).
+pub fn may_use_real_mouse(game_pid: u32, idle_needed: f64, when: RealWhen) -> (bool, String) {
+    if when == RealWhen::Never {
+        return (false, "real input is off in the settings".into());
+    }
     let idle = user_idle_seconds();
     if idle < idle_needed {
         return (false, format!("user active {idle:.0}s ago"));
     }
     if screen_locked() {
         return (false, "screen locked".into());
+    }
+    if when == RealWhen::ScreensOn && displays_on() != Some(true) {
+        let state = if displays_on().is_none() { "display state unknown" } else { "displays off" };
+        return (false, format!("{state} - real input would wake them"));
     }
     if media_playing(&[game_pid]) {
         return (false, "media playing".into());
@@ -234,6 +405,14 @@ pub fn tell(title: &str, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn real_when_parses_with_screens_on_as_default() {
+        assert_eq!(RealWhen::parse("always"), RealWhen::Always);
+        assert_eq!(RealWhen::parse("Never"), RealWhen::Never);
+        assert_eq!(RealWhen::parse("screens_on"), RealWhen::ScreensOn);
+        assert_eq!(RealWhen::parse(""), RealWhen::ScreensOn);
+    }
 
     #[test]
     fn own_input_is_left_out() {

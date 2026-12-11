@@ -73,7 +73,14 @@ pub struct FarmMemory {
     pub farm_tabs: BTreeMap<String, (u32, u32)>,
     /// The real mouse failed during the last visit (SetCursorPos refused): the caller backs off.
     pub real_failed: bool,
+    /// Plot (its crop label and place) -> until when its crop picker is left closed: the last look found
+    /// nothing with enough seeds. A Trees plot without any tree seeds opened it with the real mouse on
+    /// every visit all night, waking the displays each time.
+    pub crop_rest: BTreeMap<String, std::time::Instant>,
 }
+
+/// How long a plot's crop picker stays closed after it offered nothing plantable.
+pub const CROP_REST: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 
 /// What one visit did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -498,11 +505,19 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     if picked.contains(&(head.x, head.cy())) {
                         continue;
                     }
+                    let rest_key = format!("{current}@{}", head.x);
+                    if self.farm.crop_rest.get(&rest_key).is_some_and(|until| std::time::Instant::now() < *until) {
+                        continue;
+                    }
                     if plants.iter().any(|btn| head.x <= btn.cx() && btn.cx() <= head.x + p390 && btn.cy() > head.cy()) {
                         picked.insert((head.x, head.cy()));
                         match self.choose_crop(&head, &current) {
                             Ok(Some(crop)) if crop != current => done.switched.push(crop),
-                            Ok(_) => {}
+                            Ok(Some(_)) => {}
+                            Ok(None) => {
+                                info!("crops: nothing to plant on the {current} plot - its picker stays closed for 6 h");
+                                self.farm.crop_rest.insert(rest_key, std::time::Instant::now() + CROP_REST);
+                            }
                             Err(e) if e.is::<crate::UserActive>() => return Err(e),
                             Err(e) => {
                                 // The real mouse can fail (screen just locked): plant what the plot has.

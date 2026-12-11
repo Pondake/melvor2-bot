@@ -292,6 +292,8 @@ fn send_mouse(flags: MOUSE_EVENT_FLAGS, data: i32) {
 pub struct RealMouse {
     hwnd: HWND,
     user_tick: u32,
+    /// The displays were off (or dimmed) before: turn them off again after.
+    screens_were_off: bool,
     cursor: POINT,
     front: HWND,
     /// Scaled-frame px per raw px (`ScaledWindow::factor`); 1.0 for raw coordinates.
@@ -302,8 +304,11 @@ impl RealMouse {
     fn begin(win: &mut GameWindow) -> Result<Self> {
         desktop::REAL_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
         let user_tick = desktop::user_last_tick();
+        let screens_were_off = desktop::displays_on() == Some(false);
+        desktop::publish_own_input(true, user_tick, None);
         let front = unsafe { GetForegroundWindow() };
-        let mut me = Self { hwnd: HWND::default(), user_tick, cursor: POINT::default(), front, factor: 1.0 };
+        let mut me =
+            Self { hwnd: HWND::default(), user_tick, screens_were_off, cursor: POINT::default(), front, factor: 1.0 };
         // `me` exists before anything can fail, so Drop undoes whatever half happened.
         unsafe { GetCursorPos(&mut me.cursor) }.context("GetCursorPos")?;
         me.hwnd = win.ready()?;
@@ -382,6 +387,10 @@ impl Drop for RealMouse {
             }
         }
         desktop::note_own_input(self.user_tick);
+        if self.screens_were_off {
+            // The input woke them; the power plan would keep them on for its whole timeout.
+            desktop::displays_off();
+        }
         desktop::REAL_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 }

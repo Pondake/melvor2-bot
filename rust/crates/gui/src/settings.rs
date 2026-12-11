@@ -92,6 +92,16 @@ pub const PAGES: &[Page] = &[
                      sound. Needed for menus that ignore the bot's normal clicks (crop choice).",
                 ),
                 Int { path: "real_mouse.idle_minutes", label: "Away for at least (min)", lo: 1, hi: 120, step: 1, default: 10 },
+                Choice {
+                    path: "real_mouse.when",
+                    label: "Real mouse",
+                    options: &[
+                        ("screens_on", "Only while the screens are on"),
+                        ("always", "Also with the screens off (they wake, then go off again)"),
+                        ("never", "Never on its own (only Choose crops)"),
+                    ],
+                },
+                Note("Real input wakes the screens and counts as activity for idle and lock rules."),
                 Bool { path: AUTOSTART, label: "Start the bot when I sign in to Windows", default: false },
                 Note("A shortcut in your Startup folder that opens this window and presses Start. Only one bot can start this way."),
                 Bool { path: "self_update.enabled", label: "Update automatically from GitHub releases", default: true },

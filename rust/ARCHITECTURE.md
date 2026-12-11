@@ -120,6 +120,13 @@ The game crate never knows about the rotation; the bot crate never touches pixel
   Farming > Farm Buildings > The Mill. Makes `mill.product` (Quality Grain), tops its crop up to `mill.keep` (1000)
   when under half (amount typed into the box, checked before Deposit; the text cursor reads as a trailing 1) and
   starts the mill when stopped. A product change stops and collects first. Settings > Smelting and farming.
+- Real input and the displays (Rust only; `window/src/desktop.rs`): a hidden window follows GUID_CONSOLE_DISPLAY_STATE.
+  `real_mouse.when`: "screens_on" (default: no real input while the displays are off, it would wake them and keep
+  an idle script or a lock rule from seeing the user away), "always" (a stretch that woke them turns them off
+  again with SC_MONITORPOWER), "never" (only Choose crops). Each stretch is published in
+  `%LOCALAPPDATA%\MelvorBot\last-real-input.json` (`active`, `user_tick` = the user's GetLastInputInfo tick before
+  it, `own_tick` = the tick right after it, `started`/`ended` unix seconds, `pid`) so other tools can tell it from
+  the user. A plot whose crop picker offered nothing with enough seeds is not opened again for 6 h (`crop_rest`).
 - Install (`gui/src/install.rs`): `--install` copies the exe to `%LOCALAPPDATA%\Programs\MelvorRustBot`, adds a
   Start menu shortcut "Melvor Rust Bot" and an app-list entry (`HKCU\...\Uninstall\MelvorRustBot`), and opens the
   installed copy (not started); `--uninstall` asks, removes those and the folder, keeps the shared data folder.

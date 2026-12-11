@@ -633,6 +633,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let rcfg = self.cfg.rest.get("real_mouse");
         let enabled = rcfg.and_then(|r| r.get("enabled")).and_then(Value::as_bool).unwrap_or(true);
         let idle = rcfg.and_then(|r| r.get("idle_minutes")).and_then(Value::as_f64).unwrap_or(2.0) * 60.0;
+        let when = melvor_window::desktop::RealWhen::parse(rcfg.and_then(|r| r.get("when")).and_then(Value::as_str).unwrap_or("screens_on"));
+        melvor_window::desktop::watch_displays();
         let mut note = String::new();
         let ctl = self.ctl.clone();
         Box::new(move || {
@@ -649,7 +651,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     (true, "asked for by the user".to_string())
                 }
             } else {
-                melvor_window::desktop::may_use_real_mouse(pid, idle)
+                melvor_window::desktop::may_use_real_mouse(pid, idle, when)
             };
             let key = if ok { "ok".to_string() } else { why.split(' ').next().unwrap_or("").to_string() };
             if key != note {
