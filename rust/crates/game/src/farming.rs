@@ -42,6 +42,8 @@ re!(NOT_ENOUGH_ANY, r"(?i)not enough|no product");
 re!(NOT_ENOUGH_SEED, r"(?i)not enough\s+seed|no product");
 re!(TIMER_MINUTES, r"(\d+)\s*m\b");
 re!(TIMER_HOURS, r"(\d+)\s*[hb]");
+// The h after one digit read as 11 or 1 before the minutes: "411 21m 42s" is 4h 21m.
+re!(TIMER_H_AS_ONES, r"^(\D{0,3}\d)(?:11|1)\s+(\d{1,2}\s*m)");
 // OCR reads the 1 of "1h" as a letter ("lh 9m 10"): that timer counted as 9 minutes.
 re!(TIMER_ONE_HOUR, r"(^|[^\w])[lI|!]\s*h");
 re!(TIMER_SECONDS, r"^\D{0,3}(\d{1,2})\s*s$");
@@ -149,8 +151,9 @@ pub fn timer_seconds(text: &str) -> Option<f64> {
     if text.contains("Level") {
         return None;
     }
-    let fixed = TIMER_ONE_HOUR.replace_all(text, "${1}1h");
-    let text = fixed.as_ref();
+    let fixed = TIMER_ONE_HOUR.replace_all(text.trim(), "${1}1h");
+    let fixed = TIMER_H_AS_ONES.replace(&fixed, "${1}h ${2}").into_owned();
+    let text = fixed.as_str();
     let secs = if let Some(m) = TIMER_MINUTES.captures(text) {
         let start = m.get(0).unwrap().start();
         let hours = TIMER_HOURS.captures(&text[..start]).and_then(|h| h[1].parse::<f64>().ok()).unwrap_or(0.0);
@@ -167,10 +170,16 @@ fn unix_now() -> f64 {
 
 /// (remembered ready times still ahead and not read again now, ready times read now), all in Unix seconds.
 /// A remembered time counts as read again when a timer read now lands within 3 minutes of it; a time that has
-/// passed is dropped (the plot was harvested, or this visit found it ripe).
+/// passed is dropped (the plot was harvested, or this visit found it ripe). Only as many are kept as timers
+/// went missing (fewer read than last time), the soonest first: a misread ("411 21m" for 4h 21m) is replaced by
+/// the next good read instead of living on and calling the bot back for nothing.
 pub fn keep_unread_timers(before: &[f64], read_secs: &[f64], now: f64) -> (Vec<f64>, Vec<f64>) {
     let read: Vec<f64> = read_secs.iter().map(|s| now + s).collect();
-    let kept = before.iter().copied().filter(|at| *at > now + 20.0 && !read.iter().any(|r| (r - at).abs() < 180.0)).collect();
+    let missing = before.iter().filter(|at| **at > now + 20.0).count().saturating_sub(read.len());
+    let mut kept: Vec<f64> =
+        before.iter().copied().filter(|at| *at > now + 20.0 && !read.iter().any(|r| (r - at).abs() < 180.0)).collect();
+    kept.sort_by(f64::total_cmp);
+    kept.truncate(missing);
     (kept, read)
 }
 
@@ -770,6 +779,9 @@ mod tests {
         assert_eq!(timer_seconds("lh 9m 10"), Some(3600.0 + 9.0 * 60.0 + 30.0));
         assert_eq!(timer_seconds("Ih 9m"), Some(3600.0 + 9.0 * 60.0 + 30.0));
         assert_eq!(timer_seconds("57m Is"), Some(57.0 * 60.0 + 30.0));
+        assert_eq!(timer_seconds("411 21m 42s"), Some(4.0 * 3600.0 + 21.0 * 60.0 + 30.0));
+        assert_eq!(timer_seconds("211 54m Is"), Some(2.0 * 3600.0 + 54.0 * 60.0 + 30.0));
+        assert_eq!(timer_seconds("41 m 8s"), Some(41.0 * 60.0 + 30.0));
         assert_eq!(timer_seconds("4b 58m 5s"), Some(4.0 * 3600.0 + 58.0 * 60.0 + 30.0));
         assert_eq!(timer_seconds("42s"), Some(47.0));
         assert_eq!(timer_seconds(" 9 s"), Some(14.0));
@@ -785,6 +797,9 @@ mod tests {
         let (kept, read) = keep_unread_timers(&[now + 90.0, now + 7200.0], &[7150.0], now);
         assert_eq!(kept, vec![now + 90.0]);
         assert_eq!(read, vec![now + 7150.0]);
+        // As many timers read as before: a remembered one that matches none was a misread, not kept.
+        let (kept, _) = keep_unread_timers(&[now + 1260.0, now + 7200.0], &[15_600.0, 7150.0], now);
+        assert!(kept.is_empty());
         // A time that has passed is dropped.
         let (kept, _) = keep_unread_timers(&[now - 5.0], &[], now);
         assert!(kept.is_empty());
