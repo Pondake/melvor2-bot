@@ -125,19 +125,40 @@ impl<S: FrameSource + InputTarget> Game<S> {
     }
 }
 
+/// "The Mill", alone or with its state on the same OCR line ("The Mill Running: Grain").
+fn is_mill_head(text: &str) -> bool {
+    let t = text.trim();
+    similar(t, "The Mill") >= 0.85 || t.starts_with("The Mill")
+}
+
+/// The "The Mill" part of a line read together with its state, so a click lands on the name.
+fn mill_name_part(l: &Line) -> Line {
+    let n = l.text.trim().chars().count().max(1) as i32;
+    let keep = "The Mill".len() as i32;
+    let mut out = l.clone();
+    if n > keep {
+        out.w = (l.w * keep / n).max(1);
+        out.text = "The Mill".into();
+    }
+    out
+}
+
 /// The state word right of "The Mill" in the Farm Buildings panel (right 30% of a frame `w` wide).
 fn mill_state_in(lines: &[Line], w: i32) -> Option<bool> {
-    let is_head = |l: &Line| similar(l.text.trim(), "The Mill") >= 0.85 || l.text.trim().starts_with("The Mill");
-    let head = lines.iter().filter(|l| l.x > w * 70 / 100 && is_head(l)).min_by_key(|l| l.y)?;
+    let head = lines.iter().filter(|l| l.x > w * 70 / 100 && is_mill_head(&l.text)).min_by_key(|l| l.y)?;
     let near = lines
         .iter()
         .find(|l| l.x > head.x + head.w / 2 && (l.cy() - head.cy()).abs() < 10 && !l.text.contains("Mill"));
     if let Some(word) = near {
         return Some(similar(word.text.trim(), "Stopped") < 0.75);
     }
-    // "The Mill Stopped" read as one line.
-    if head.text.to_lowercase().contains("stop") {
+    // "The Mill Stopped" / "The Mill Running: Grain" read as one line.
+    let rest = head.text.to_lowercase();
+    if rest.contains("stop") {
         return Some(false);
+    }
+    if rest.contains("running") {
+        return Some(true);
     }
     None
 }
@@ -153,9 +174,9 @@ impl<S: FrameSource + InputTarget> Game<S> {
             let w = self.frame()?.width() as i32;
             let Some(head) = lines
                 .iter()
-                .filter(|l| l.x > w * 70 / 100 && similar(l.text.trim(), "The Mill") >= 0.85)
+                .filter(|l| l.x > w * 70 / 100 && is_mill_head(&l.text))
                 .min_by_key(|l| l.y)
-                .cloned()
+                .map(mill_name_part)
             else {
                 // The Farming page can still be drawing its panels right after it opened: look once more.
                 let seen: Vec<&str> = lines.iter().map(|l| l.text.as_str()).take(8).collect();
@@ -401,6 +422,17 @@ impl<S: FrameSource + InputTarget> Game<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mill_line_with_its_state_counts_as_the_head() {
+        let l = |t: &str, x: i32| Line { text: t.into(), x, y: 300, w: 230, h: 20 };
+        let lines = vec![l("Farm Buildings", 2000), l("The Mill Running: Grain", 2000)];
+        assert_eq!(mill_state_in(&lines, 2400), Some(true));
+        assert_eq!(mill_state_in(&[l("The Mill Stopped", 2000)], 2400), Some(false));
+        assert!(is_mill_head("The Mill Running: Grain"));
+        let name = mill_name_part(&l("The Mill Running: Grain", 2000));
+        assert_eq!(name.w, 230 * 8 / 23);
+    }
 
     #[test]
     fn stored_counts_read_through_ocr_noise() {
