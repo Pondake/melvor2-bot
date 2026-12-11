@@ -4,69 +4,54 @@ Screen-reading click bot for Melvor Idle 2 (Godot 4 / C#, Steam, Windows). It ke
 character busy: follows a rotation of skills, picks the best unlocked option, smelts ore
 into bars by rule. No game files are modified.
 
+## Status
+
+**The Rust bot (`rust/`) is the bot.** Since 2026-12-11 the Python bot (`bot/`, `MelvorBot.exe`) is deprecated:
+everything it did is in the Rust port. Build, fix and test only in Rust; never port a fix back to Python and never
+start the Python bot. `bot/` stays as reference: many pitfalls below name its functions, and the Rust code keeps
+those names (`tend_farm`, `read_union`, `choose_crop`, ...). Design notes per area: `rust/ARCHITECTURE.md`.
+
 ## Run
 
-- GUI: `start_gui.cmd` (or `.venv\Scripts\pythonw -m bot.gui`)
-- CLI: `.venv\Scripts\python -m bot.main [--dry-run] [--ticks N] [-v]`
-- Read-only probe against the live game: `.venv\Scripts\python tools\probe.py`
-- Hotkeys (global): Ctrl+Alt+P pause/resume, Ctrl+Alt+Q stop.
-- Settings live in `config.json` (the GUI edits it; gitignored). `config.default.json` is the shipped
-  copy, made into `config.json` when that is missing. Refresh it from `config.json` when defaults change.
-- Release: `MelvorBot.exe` (PyInstaller onefile, `tools/build.py`, entry `melvor_bot.py`). A pushed
-  tag `v*` builds it on GitHub Actions (`.github/workflows/release.yml`) and publishes the exe and
-  `SHA256SUMS.txt`. The tag is the version (`bot/_build.py`, written by the build, not in git).
-  `--collect-all winrt` is needed: the WinRT projections are namespace packages.
-- The exe installs itself (`bot/install.py`): started from elsewhere it asks, `--install` does it
-  quietly. Program in `%LOCALAPPDATA%\Programs\MelvorBot`, data (config, logs, state) in
-  `%LOCALAPPDATA%\MelvorBot` (`bot/paths.py`: `ROOT` is the data folder, `RESOURCES` the bundled
-  files), a Start menu shortcut and an entry in Windows' app list (`--uninstall` keeps the data).
-- Self-update (`bot/update.py`, only the installed exe): a minute after start and every
-  `self_update.every_minutes` (60) it reads the latest GitHub release (public repo, no token),
-  downloads the exe, checks SHA256SUMS.txt, and the window installs it when no fight or Thieving runs
-  and the user is not playing: stop the bot, rename the running exe to `.exe.old` (allowed while it
-  runs), move the new one in, start it with `--updated-from <old> [--start]`, exit.
-  Settings > General has a button: "Check for updates" (`Updater.request_check`, also with automatic
-  updates off) or "Install <version> now" once one is downloaded (stops the bot, installs, restarts it).
-  Every start of another copy goes through `update.spawn_independent` (`PYINSTALLER_RESET_ENVIRONMENT=1`):
-  otherwise the onefile child reuses the parent's `_MEI` unpack folder, which the parent deletes on
-  exit (0.2.1 crashed on its first start with "cannot import name '_imagingtk'").
-- Processes started from the Claude desktop app (Bash, PowerShell) may see a private copy of
-  AppData; start the bot or the exe with `Invoke-CimMethod Win32_Process Create` so files and
-  shortcuts land in the real profile. Windows the exe opens can hide behind other windows: never
-  click them blind on the user's screen, use `--install` for tests.
+- GUI: `cargo build --release -p melvor-gui`, then `rust\target\release\melvor-rust-gui.exe [--start]` (window
+  title "Melvor Rust Bot"). Start it detached with `Invoke-CimMethod Win32_Process Create`, working directory
+  `%LOCALAPPDATA%\MelvorBot`. Never two bots on the game at once.
+- CLI: `cargo run --release -p melvor-bot -- [--dry-run] [--ticks N] [-v]` (exe `melvor-rust-bot`).
+- Read-only probe: `cargo run --release -p melvor-probe` reads the live status bar (`--frame <png>` reads a saved
+  frame, `--save <png>` keeps the frame it read).
+- Restart after a build: press Stop in the window (UI Automation InvokePattern on "Stop"; posted mouse clicks
+  do not reach egui) and wait for "bot stopped" in the log, end the process, build, start again.
+- Data folder `%LOCALAPPDATA%\MelvorBot` (`store::data_dir`): `config.json` (shared with the old Python bot,
+  unknown keys are kept), `logs\rust_state.json`, `logs\rust_bot.log`, `last-real-input.json`.
+  `config.default.json` is the shipped copy, made into `config.json` when that is missing.
+- Install: `melvor-rust-gui.exe --install` copies it to `%LOCALAPPDATA%\Programs\MelvorRustBot` with a Start menu
+  shortcut and an app-list entry; `--uninstall` removes them and keeps the data folder. Autostart is a checkbox
+  in Settings > General ("Melvor Rust Bot" in the Startup folder).
+- No release channel and no self-update yet. Never publish a Rust build under a `v*` tag or as `MelvorBot.exe`:
+  an installed copy of the old Python exe would install it within the hour.
+- Processes started from the Claude desktop app (Bash, PowerShell) may see a private copy of AppData; start the
+  bot with `Invoke-CimMethod Win32_Process Create` so files and shortcuts land in the real profile.
+- Never run `cargo fmt`: there is no rustfmt.toml and it rewrites whole crates.
 
-## Layout
+## Layout (Rust, `rust/crates`)
 
-- `bot/window.py`: find the window (title `Melvor2`), capture with `PrintWindow`, input with
-  `PostMessage`. The real mouse never moves; the window may be covered but not minimized.
-- `bot/ocr.py`: Windows built-in OCR (WinRT) on numpy images.
-- `bot/game.py`: game actions built on OCR text: status bar, page navigation, card grids,
-  fishing, smelting.
-- `bot/main.py`: `Bot` loop (rotation, rules), `Controls`, `Hotkeys`, CLI.
-- `bot/gui.py`: tkinter control window. Colours are tokens from `THEMES` ("game": the game's own palette,
-  the default, with a dark title bar; "light": the original white). `apply_theme` runs in `main()` before
-  the window is built, so a change in Settings > General applies at the next start. No colour literals
-  outside `THEMES`. Everything is English, the window texts too. Two columns:
-  controls and the status box left, a notebook right (journal, shop, ores, settings in sub-tabs,
-  technical log). Checkboxes, tabs and the order arrows are drawn with PIL in `_draw_images`
-  (the clam defaults looked dated, arrow characters came out as coloured emoji). Minimum size
-  1280 x 780: below that the settings tabs and fields fall off the right edge.
-  The status card is quiet (the state colour is only in the light); its facts sit in three groups
-  (Activity, Stock, Upkeep) and rows without a value are hidden (`_sync_facts`). Folded, a "Recently"
-  feed of journal lines fills the column under it (`_render_recent`).
-  The header (top right of the left column) has two icon buttons (drawn in `_draw_images`, with a `Tip`): fold the
-  right notebook away (window narrows to the left column) and a magnet: "Dock left of the
-  game" (`_dock`, every 0.7 s) keeps the window as tall as the game and against its left edge, on the
-  game's monitor; without room there it slides the game right. Docked, bringing either window to the
-  front pulls the other right behind it. Both are kept in `config.json` > `gui`.
+- `window`: find the game window (title `Melvor2`), capture with `PrintWindow`, posted input, the real mouse
+  (`RealMouse`), `desktop` (user idle time, lock screen, media, display state, the bot's own input).
+- `ocr`: Windows built-in OCR (WinRT). `game`: game actions on OCR text (status bar, pages, card grids, farm,
+  mill, bank, shop, ...). `save`: the save file, read-only (`rust/SAVE_FORMAT.md`). `store`: config, state, log.
+- `bot`: the `Bot` loop (rotation, errands, journal), one module per area. `gui`: the egui control window
+  (theme "game" with the stone look, status card, journal, settings). `probe`: read-only checks.
 
-- `rust/`: a Rust port in progress (Cargo workspace, design in `rust/ARCHITECTURE.md`). Not shipped and
-  not used by the bot. So far only read-only: `cargo run --release -p melvor-probe` reads the live status
-  bar (`--frame <png>` reads a saved frame, `--save <png>` keeps the frame it read). `cargo run --release -p
-  melvor-gui` opens its control window (`melvor-rust-gui`; never start it next to a running bot). Never publish a Rust
-  build under a `v*` tag or as `MelvorBot.exe`: the self-updater would install it.
+## Old Python bot (deprecated, reference only)
+
+- `bot/window.py`, `ocr.py`, `game.py`, `main.py`, `gui.py`: the same parts in Python; `start_gui.cmd` started it.
+  `MelvorBot.exe` came from a `v*` tag (PyInstaller, `.github/workflows/release.yml`), installed itself in
+  `%LOCALAPPDATA%\Programs\MelvorBot` and updated itself from GitHub releases.
 
 ## Pitfalls
+
+Written while the Python bot ran; the function names are Python's, the Rust code keeps them. The game
+behaviour they describe holds for the Rust bot.
 
 - The UI scale is **measured**, not derived from the window width: `Game.ui` takes it from the
   pitch of the skill rows in the sidebar (`SIDEBAR_PITCH`). At 2426 px wide the real scale is

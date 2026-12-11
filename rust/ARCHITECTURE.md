@@ -1,7 +1,7 @@
 # Rust port: architecture
 
-The Python bot in `bot/` is the production version and stays so until the Rust version does
-everything it does. This workspace grows next to it and replaces nothing until then. Every
+Since 2026-12-11 this workspace is the bot; the Python bot in `bot/` is deprecated and kept only as
+reference (it was the production version while the port grew next to it). Every
 pitfall in the top-level `CLAUDE.md` applies to the port: it is the specification. Where the
 Rust code deliberately differs from the Python code, a comment says why.
 
