@@ -42,6 +42,8 @@ re!(NOT_ENOUGH_ANY, r"(?i)not enough|no product");
 re!(NOT_ENOUGH_SEED, r"(?i)not enough\s+seed|no product");
 re!(TIMER_MINUTES, r"(\d+)\s*m\b");
 re!(TIMER_HOURS, r"(\d+)\s*h");
+// OCR reads the 1 of "1h" as a letter ("lh 9m 10"): that timer counted as 9 minutes.
+re!(TIMER_ONE_HOUR, r"(^|[^\w])[lI|!]\s*h");
 re!(TIMER_SECONDS, r"^\D{0,3}(\d{1,2})\s*s$");
 re!(TIMER_FULL, r"(?:(\d{1,2})\s*h\s*)?(\d{1,2})\s*m\s*(\d{1,2})\s*s");
 
@@ -143,6 +145,8 @@ pub fn timer_seconds(text: &str) -> Option<f64> {
     if text.contains("Level") {
         return None;
     }
+    let fixed = TIMER_ONE_HOUR.replace_all(text, "${1}1h");
+    let text = fixed.as_ref();
     let secs = if let Some(m) = TIMER_MINUTES.captures(text) {
         let start = m.get(0).unwrap().start();
         let hours = TIMER_HOURS.captures(&text[..start]).and_then(|h| h[1].parse::<f64>().ok()).unwrap_or(0.0);
@@ -740,6 +744,9 @@ mod tests {
     fn timers_anchor_on_minutes() {
         assert_eq!(timer_seconds("1h 22m 22s"), Some(3600.0 + 22.0 * 60.0 + 30.0));
         assert_eq!(timer_seconds("h0h 21m 5"), Some(21.0 * 60.0 + 30.0));
+        assert_eq!(timer_seconds("lh 9m 10"), Some(3600.0 + 9.0 * 60.0 + 30.0));
+        assert_eq!(timer_seconds("Ih 9m"), Some(3600.0 + 9.0 * 60.0 + 30.0));
+        assert_eq!(timer_seconds("57m Is"), Some(57.0 * 60.0 + 30.0));
         assert_eq!(timer_seconds("42s"), Some(47.0));
         assert_eq!(timer_seconds(" 9 s"), Some(14.0));
         assert_eq!(timer_seconds("Farming Level 15m"), None);
