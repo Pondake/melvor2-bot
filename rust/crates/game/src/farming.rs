@@ -337,22 +337,33 @@ impl<S: FrameSource> Game<S> {
 
     /// Growing plots show their time left ("1h 22m 22s"): keep the shortest in `farm.next_ready`.
     /// Only with the farm tab row on screen: the Ranching page has maintenance timers too ("19m 41s").
-    pub fn note_timers(&mut self) -> Result<()> {
+    /// Returns what was read, for the log: "clean 1h 5m" per plot, or the loose lines it fell back on.
+    pub fn note_timers(&mut self) -> Result<String> {
         if self.read_farm_tabs()?.is_empty() {
-            return Ok(());
+            return Ok(String::new());
         }
         let lines = self.read_union(0.10, 0.10, 0.95, 0.95)?;
         let mut found = self.plot_timers(&lines)?;
+        let mut seen: Vec<String> = found.iter().map(|s| format!("{}m", (s / 60.0).floor())).collect();
+        let clean = !found.is_empty();
         if found.is_empty() {
             // No clean read: the loose line reads (minutes are the anchor) are better than nothing.
-            found = lines.iter().filter_map(|ln| timer_seconds(&ln.text)).collect();
+            for ln in &lines {
+                if let Some(secs) = timer_seconds(&ln.text) {
+                    found.push(secs);
+                    seen.push(format!("{:?} at x {:.2}", ln.text.trim(), ln.cx() as f64 / self.frame()?.width().max(1) as f64));
+                }
+            }
         }
         for secs in found {
             if self.farm.next_ready.is_none_or(|n| secs < n) {
                 self.farm.next_ready = Some(secs);
             }
         }
-        Ok(())
+        if seen.is_empty() {
+            return Ok(String::new());
+        }
+        Ok(format!("{} {}", if clean { "clean" } else { "loose" }, seen.join(", ")))
     }
 
     /// Farming page: gold price of the plot that can be bought ("Purchase to Unlock"), if any.
@@ -445,7 +456,10 @@ impl<S: FrameSource + InputTarget> Game<S> {
             } else {
                 self.farm.seedless_tabs.remove(*tab);
             }
-            self.note_timers()?;
+            let timers = self.note_timers()?;
+            if !timers.is_empty() {
+                info!("farming: timers on {tab}: {timers}");
+            }
             if let Some(price) = self.plot_price()? {
                 self.farm.plot_prices.insert(tab.to_string(), price);
             }
