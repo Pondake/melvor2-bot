@@ -410,8 +410,18 @@ pub fn item_description(panel: &[Line], name: &str, cut_y: f64) -> ItemInfo {
     lines.sort_by_key(|ln| (ln.cy().div_euclid(8), ln.x));
     let stop = lines.iter().find(|ln| DESC_STOP.is_match(&ln.text)).map(|ln| ln.cy());
     let body: Vec<&str> = lines.iter().filter(|ln| stop.is_none_or(|s| ln.cy() < s)).map(|ln| ln.text.trim()).collect();
-    let title = body.iter().find(|t| similar(t, name) >= 0.8).copied().unwrap_or(name);
-    let text = body.iter().filter(|t| **t != title).copied().collect::<Vec<_>>().join(" ");
+    let title_at = body.iter().position(|t| similar(t, name) >= 0.8);
+    let title = title_at.map_or(name, |i| body[i]);
+    // Only what follows the title, and no lines of mostly dashes and dots: the panel's header row
+    // ("Bank settings") and the tab strip's scraps above the title made "ja......—.,—:—" descriptions.
+    let text = body
+        .iter()
+        .skip(title_at.unwrap_or(0))
+        .filter(|t| **t != title)
+        .filter(|t| t.chars().filter(|c| c.is_alphanumeric()).count() * 2 >= t.chars().filter(|c| !c.is_whitespace()).count())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
     let text = PANEL_TABS.replace_all(&text, " "); // the panel's tabs
     let text = SPACES.replace_all(&text, " ");
     let text = STACK_TAIL.replace(text.trim(), "").to_string(); // "[chest] 170": the stack
@@ -1041,6 +1051,19 @@ mod tests {
 
     fn id(v: f64) -> i32 {
         py_round(v) as i32
+    }
+
+    #[test]
+    fn descriptions_start_at_the_title_and_drop_dash_scraps() {
+        let panel = vec![
+            l("Bank settings", 1500, 100, 200, 20),
+            l("ja......—.,—:—....—", 1500, 140, 200, 20),
+            l("Mango Tree Seed", 1500, 200, 200, 20),
+            l("Plant in a Tree plot", 1500, 240, 200, 20),
+        ];
+        let info = item_description(&panel, "Mango Tree Seed", 1000.0);
+        assert_eq!(info.text, "Plant in a Tree plot");
+        assert_eq!(info.kind, "seed");
     }
 
     #[test]
