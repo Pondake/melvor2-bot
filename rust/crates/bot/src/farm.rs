@@ -94,6 +94,14 @@ pub fn farm_due_by_clock(now: f64, last_check: f64, check_minutes: f64, ready_at
     now - last_check >= check_minutes * 60.0 || now >= ready_at
 }
 
+/// When to come back after a visit: the first timer read now (plus margin), but never later than a plot
+/// expected before this visit that is still to come. A visit 2 min before Snape Grass was ripe did not
+/// read its timer, took another plot's 15 min, and the ripe plot waited with the badge muted.
+pub fn next_farm_visit(now: f64, expected: f64, ready_in: Option<f64>) -> f64 {
+    let read = ready_in.map_or(f64::INFINITY, |r| now + r + 45.0);
+    if expected.is_finite() && expected > now { read.min(expected) } else { read }
+}
+
 /// May the sidebar badges be looked at now? Twice a minute at most, not right after a visit, not while muted.
 pub fn badge_look_due(now: f64, last_check: f64, last_look: f64, muted_until: f64) -> bool {
     now - last_check >= 60.0 && now - last_look >= 30.0 && now >= muted_until
@@ -259,17 +267,19 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if !summary.is_empty() && !self.g.dry_run {
             self.event("farm", &summary.join(", "));
         }
-        if let Some(ready_in) = self.g.farm.next_ready {
-            // Come back when the first plot is done (its timer), not on the next hourly round: potatoes
-            // stood ready while the badge was ignored after a visit seconds too early.
-            // The timers read whole minutes: 15 s of margin came back a minute early, twice in a row.
-            self.farm.farm_ready_at = t + ready_in + 45.0;
-            info!("farming: next plot ready in {} min", (ready_in / 60.0).floor() as i64 + 1);
+        // Come back when the first plot is done (its timer), not on the next hourly round: potatoes
+        // stood ready while the badge was ignored after a visit seconds too early.
+        // The timers read whole minutes: 15 s of margin came back a minute early, twice in a row.
+        let before = self.farm.farm_ready_at;
+        self.farm.farm_ready_at = next_farm_visit(t, before, self.g.farm.next_ready);
+        if self.farm.farm_ready_at.is_finite() {
+            let kept = if self.farm.farm_ready_at == before { " (expected before; its timer was not read now)" } else { "" };
+            info!("farming: next plot ready in {} min{kept}", ((self.farm.farm_ready_at - t - 45.0) / 60.0).floor() as i64 + 1);
         }
         // The badge stays lit without work (Allotments keeps its dot): after any visit, ignore it until the next
         // timer, at most 30 min. Muting only after an idle visit gave four visits in four minutes, and 10 min cost a
         // 40 s visit every 10 min.
-        let next = if self.farm.farm_ready_at > 0.0 { self.farm.farm_ready_at } else { t + 1800.0 };
+        let next = if self.farm.farm_ready_at.is_finite() { self.farm.farm_ready_at } else { t + 1800.0 };
         self.farm.badge_muted_until = (t + 1800.0).min(next);
         if summary.is_empty() {
             info!("farming: nothing to do - the sidebar badge is ignored until the next plot is ready");
@@ -429,6 +439,18 @@ mod tests {
             animals: Some((3, 8)),
             stats: stats.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
         }
+    }
+
+    #[test]
+    fn an_expected_plot_is_not_forgotten_when_its_timer_is_missed() {
+        // 08:36 said 9 min; an early visit at 08:44 read only another plot's 15 min
+        let expected = 1000.0 + 9.0 * 60.0 + 45.0;
+        let t = 1000.0 + 7.0 * 60.0;
+        assert_eq!(next_farm_visit(t, expected, Some(15.0 * 60.0)), expected);
+        // a shorter timer read now wins; a past expectation is gone
+        assert_eq!(next_farm_visit(t, expected, Some(30.0)), t + 75.0);
+        assert_eq!(next_farm_visit(expected + 10.0, expected, Some(600.0)), expected + 655.0);
+        assert!(next_farm_visit(t, f64::INFINITY, None).is_infinite());
     }
 
     #[test]
