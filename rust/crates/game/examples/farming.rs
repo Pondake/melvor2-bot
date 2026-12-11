@@ -30,7 +30,7 @@ fn main() -> Result<()> {
     let timers: Vec<String> =
         lines.iter().filter_map(|ln| timer_seconds(&ln.text).map(|s| format!("{:?} = {s:.0} s", ln.text))).collect();
     println!("timers: {timers:?}");
-    g.note_timers()?;
+    g.note_timers("probe")?;
     println!("next ready: {:?}", g.farm.next_ready);
     println!("plot price: {:?}", g.plot_price()?);
     println!("ranch lands: {:#?}", g.ranch_lands()?);

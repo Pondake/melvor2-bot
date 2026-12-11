@@ -378,7 +378,8 @@ pub fn known_card(known: &[String], target: &str) -> Option<String> {
 /// The watchdog: the status bar shows another card than the step started ("Oak Tree" while it wants "Teak
 /// Tree"). An icon scrap after the name ("Copper Ore Ill") is no mismatch.
 pub fn card_mismatch(want: &str, detail: &str) -> bool {
-    let squash = |s: &str| s.to_lowercase().replace(' ', "");
+    // OCR reads "m" as "rn" ("Norrnal Tree"): the watchdog restarted a running Normal Tree for it.
+    let squash = |s: &str| s.to_lowercase().replace(' ', "").replace("rn", "m");
     !want.is_empty() && !detail.is_empty() && similar(detail, want) < 0.9 && !squash(detail).contains(&squash(want))
 }
 
@@ -1393,6 +1394,7 @@ mod tests {
         assert!(card_mismatch("Teak Tree", "Oak Tree"));
         assert!(!card_mismatch("Teak Tree", "Teak Tree"));
         assert!(!card_mismatch("Copper Ore", "Copper Ore Ill"));
+        assert!(!card_mismatch("Normal Tree", "Norrnal Tree"));
         assert!(!card_mismatch("", "Oak Tree"));
         assert!(!card_mismatch("Oak Tree", ""));
     }

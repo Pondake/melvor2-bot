@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn ranching_timers_are_not_farm_timers() {
         let mut g = ranching_game();
-        g.note_timers().unwrap();
+        g.note_timers("Allotments").unwrap();
         assert_eq!(g.farm.next_ready, None);
     }
 

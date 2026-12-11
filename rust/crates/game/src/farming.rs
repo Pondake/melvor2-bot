@@ -67,6 +67,10 @@ pub struct FarmMemory {
     pub plot_prices: BTreeMap<String, i64>,
     /// Seconds until the first growing plot is done.
     pub next_ready: Option<f64>,
+    /// Tab -> when its growing plots are done (Unix seconds), from the last visit. A timer OCR misses on
+    /// one visit stays from the one before: a Mill Farm plot one minute from ripe went unread and waited
+    /// half an hour.
+    pub tab_timers: BTreeMap<String, Vec<f64>>,
     /// Products of plots that stood empty for want of seeds ("Oak Tree"), from the last visit.
     pub seedless_crops: BTreeSet<String>,
     /// Tabs whose plots lacked seeds on the last visit.
@@ -155,6 +159,19 @@ pub fn timer_seconds(text: &str) -> Option<f64> {
         TIMER_SECONDS.captures(text.trim())?[1].parse::<f64>().ok()? + 5.0
     };
     (0.0 < secs && secs < 48.0 * 3600.0).then_some(secs)
+}
+
+fn unix_now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// (remembered ready times still ahead and not read again now, ready times read now), all in Unix seconds.
+/// A remembered time counts as read again when a timer read now lands within 3 minutes of it; a time that has
+/// passed is dropped (the plot was harvested, or this visit found it ripe).
+pub fn keep_unread_timers(before: &[f64], read_secs: &[f64], now: f64) -> (Vec<f64>, Vec<f64>) {
+    let read: Vec<f64> = read_secs.iter().map(|s| now + s).collect();
+    let kept = before.iter().copied().filter(|at| *at > now + 20.0 && !read.iter().any(|r| (r - at).abs() < 180.0)).collect();
+    (kept, read)
 }
 
 /// The timer of a clean crop ("11h 54m 42s", "9m 3s"): the full form, most reads agreeing. Seconds until
@@ -342,7 +359,7 @@ impl<S: FrameSource> Game<S> {
     /// Growing plots show their time left ("1h 22m 22s"): keep the shortest in `farm.next_ready`.
     /// Only with the farm tab row on screen: the Ranching page has maintenance timers too ("19m 41s").
     /// Returns what was read, for the log: "clean 1h 5m" per plot, or the loose lines it fell back on.
-    pub fn note_timers(&mut self) -> Result<String> {
+    pub fn note_timers(&mut self, tab: &str) -> Result<String> {
         if self.read_farm_tabs()?.is_empty() {
             return Ok(String::new());
         }
@@ -359,7 +376,13 @@ impl<S: FrameSource> Game<S> {
                 }
             }
         }
-        for secs in found {
+        let now = unix_now();
+        let (kept, read) = keep_unread_timers(self.farm.tab_timers.get(tab).map_or(&[][..], |v| v), &found, now);
+        for at in &kept {
+            seen.push(format!("kept {}m (not read now)", ((at - now) / 60.0).floor()));
+        }
+        self.farm.tab_timers.insert(tab.to_string(), read.iter().chain(kept.iter()).copied().collect());
+        for secs in found.into_iter().chain(kept.iter().map(|at| at - now)) {
             if self.farm.next_ready.is_none_or(|n| secs < n) {
                 self.farm.next_ready = Some(secs);
             }
@@ -460,7 +483,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
             } else {
                 self.farm.seedless_tabs.remove(*tab);
             }
-            let timers = self.note_timers()?;
+            let timers = self.note_timers(tab)?;
             if !timers.is_empty() {
                 info!("farming: timers on {tab}: {timers}");
             }
@@ -756,6 +779,18 @@ mod tests {
     }
 
     #[test]
+    fn a_timer_missed_once_is_kept_from_the_last_visit() {
+        let now = 10_000.0;
+        // Last visit: plots ready at +90 s and +2 h; now only the 2 h one is read (a little later).
+        let (kept, read) = keep_unread_timers(&[now + 90.0, now + 7200.0], &[7150.0], now);
+        assert_eq!(kept, vec![now + 90.0]);
+        assert_eq!(read, vec![now + 7150.0]);
+        // A time that has passed is dropped.
+        let (kept, _) = keep_unread_timers(&[now - 5.0], &[], now);
+        assert!(kept.is_empty());
+    }
+
+    #[test]
     fn clean_timer_reads_vote() {
         let reads = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(best_timer(&reads(&["11h 54m 42s"])), Some(11.0 * 3600.0 + 54.0 * 60.0 + 47.0));
@@ -773,7 +808,7 @@ mod tests {
         let mut timers = g.plot_timers(&lines).unwrap();
         timers.sort_by(f64::total_cmp);
         assert_eq!(timers, vec![11.0 * 3600.0 + 54.0 * 60.0 + 47.0, 21.0 * 3600.0 + 56.0 * 60.0 + 25.0]);
-        g.note_timers().unwrap();
+        g.note_timers("Compost Bins").unwrap();
         assert_eq!(g.farm.next_ready, Some(11.0 * 3600.0 + 54.0 * 60.0 + 47.0));
         assert_eq!(g.plot_price().unwrap(), Some(300_000));
     }
