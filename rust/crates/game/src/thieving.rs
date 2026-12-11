@@ -125,6 +125,22 @@ fn title_case(name: &str) -> String {
 }
 
 /// A success chance as read: "63.64", "60 91" (dot unread) or "3664" (dot lost, divided by 100).
+/// The success chance in a line of text. OCR splits the digits ("100.0 0%"): the pattern then matched only
+/// "0 0%" and read 0%, so Bandit and Thug (100%) lost to a 56% target. Spaces inside a number go first.
+pub fn chance_in(text: &str) -> Option<f64> {
+    static GAP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([\d.,])\s+(\d)").unwrap());
+    let mut t = text.to_string();
+    loop {
+        let next = GAP.replace_all(&t, "$1$2").into_owned();
+        if next == t {
+            break;
+        }
+        t = next;
+    }
+    let chance = parse_chance(&PERCENT.captures(&t)?[1])?;
+    (chance > 0.0).then_some(chance) // no target has 0%: a misread, not a chance
+}
+
 pub fn parse_chance(raw: &str) -> Option<f64> {
     let chance: f64 = raw.replace([',', ' '], ".").parse().ok()?;
     if chance > 100.0 {
@@ -292,8 +308,7 @@ impl<S: FrameSource> Game<S> {
                 .filter(|ln| {
                     (ln.cy() - btn.cy()).abs() < row_y && (ln.cx() - btn.cx()).abs() < row_x && PERCENT_ANY.is_match(&ln.text)
                 })
-                .find_map(|ln| PERCENT.captures(&ln.text))
-                .and_then(|c| parse_chance(&c[1]));
+                .find_map(|ln| chance_in(&ln.text));
             // "+13" sits under the portrait, left of "Your Stats"; "3.00s" right of "Waiting".
             let xp = lines
                 .iter()
@@ -553,6 +568,11 @@ mod tests {
         assert_eq!(parse_chance("3664"), Some(36.64));
         assert_eq!(parse_chance("100,00"), Some(100.0));
         assert_eq!(parse_chance("123456"), None);
+        assert_eq!(chance_in("Success Chance: 100.0 0%"), Some(100.0));
+        assert_eq!(chance_in("100.00%"), Some(100.0));
+        assert_eq!(chance_in("60 91%"), Some(60.91));
+        assert_eq!(chance_in("Success Chance: 56.25 %"), Some(56.25));
+        assert_eq!(chance_in("0%"), None);
     }
 
     #[test]
