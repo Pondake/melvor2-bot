@@ -157,8 +157,11 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 .min_by_key(|l| l.y)
                 .cloned()
             else {
-                warn!("mill: no 'The Mill' in the Farm Buildings panel");
-                return Ok(false);
+                // The Farming page can still be drawing its panels right after it opened: look once more.
+                let seen: Vec<&str> = lines.iter().map(|l| l.text.as_str()).take(8).collect();
+                warn!("mill: no 'The Mill' in the Farm Buildings panel (read {seen:?})");
+                pause(1.5);
+                continue;
             };
             self.click(&head, "open The Mill", 1.2, false)?;
             let page = self.read_union(0.30, 0.20, 0.80, 0.98)?;
@@ -309,9 +312,23 @@ impl<S: FrameSource + InputTarget> Game<S> {
         self.win.type_text(&amount.to_string())?;
         pause(0.4);
         // The box must show the amount before Deposit is pressed (else the default 24,000 would go in).
-        let check = self.read_union(0.05, 0.05, 0.98, 0.98)?;
-        let near: Vec<String> =
-            check.iter().filter(|l| (l.cy() - field.cy()).abs() < 12 && (l.x - field.x).abs() < 60).map(|l| l.text.clone()).collect();
+        // The blinking text cursor behind the digits reads as an extra digit ("1004"): read again, a read
+        // between blinks shows the amount alone.
+        let mut near: Vec<String> = Vec::new();
+        for attempt in 0..4 {
+            if attempt > 0 {
+                pause(0.35);
+            }
+            let check = self.read_union(0.05, 0.05, 0.98, 0.98)?;
+            near = check
+                .iter()
+                .filter(|l| (l.cy() - field.cy()).abs() < 12 && (l.x - field.x).abs() < 60)
+                .map(|l| l.text.clone())
+                .collect();
+            if near.iter().any(|t| box_shows(t, amount)) {
+                break;
+            }
+        }
         if !near.iter().any(|t| box_shows(t, amount)) {
             let shown = near.join(" | ");
             warn!(
@@ -351,8 +368,17 @@ impl<S: FrameSource + InputTarget> Game<S> {
     /// Press "Toggle Grain Mill" and read the state again.
     pub fn mill_toggle(&mut self, toggle: &Line) -> Result<Option<bool>> {
         self.click(toggle, "toggle the mill", 1.0, true)?;
-        let lines = self.read_union(0.70, 0.04, 1.0, 0.30)?;
-        self.mill_state(&lines)
+        // The state word can lag the click or be missed by one read: look up to three times.
+        for _ in 0..3 {
+            let lines = self.read_union(0.70, 0.04, 1.0, 0.30)?;
+            if let Some(state) = self.mill_state(&lines)? {
+                return Ok(Some(state));
+            }
+            let seen: Vec<&str> = lines.iter().map(|l| l.text.as_str()).take(10).collect();
+            info!("mill: state not read after the toggle (read {seen:?})");
+            pause(0.8);
+        }
+        Ok(None)
     }
 
     /// The "Collect" button the game shows before a product change, if any; pressed when found.

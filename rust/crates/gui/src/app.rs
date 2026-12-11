@@ -693,7 +693,13 @@ impl eframe::App for App {
                 ui.vertical(|ui| {
                     ui.set_width(LEFT_W);
                     self.header(ui, &snap);
-                    self.status_card(ui, &snap);
+                    // The status card grows with the facts (farm and ranch tables): below the header the column
+                    // scrolls, or the Upkeep rows ran off the bottom of a short window. Folded, the recent lines
+                    // below keep at least 40% of the height.
+                    let max = if self.folded { ui.available_height() * 0.6 } else { f32::INFINITY };
+                    ScrollArea::vertical().id_salt("left").max_height(max).auto_shrink([false, true]).show(ui, |ui| {
+                        self.status_card(ui, &snap);
+                    });
                     if self.folded {
                         self.recent(ui, &snap);
                     }
