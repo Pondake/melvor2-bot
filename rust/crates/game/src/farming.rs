@@ -41,7 +41,7 @@ re!(COMPOST_SHORT, r"(?i)no compost selected|not enough");
 re!(NOT_ENOUGH_ANY, r"(?i)not enough|no product");
 re!(NOT_ENOUGH_SEED, r"(?i)not enough\s+seed|no product");
 re!(TIMER_MINUTES, r"(\d+)\s*m\b");
-re!(TIMER_HOURS, r"(\d+)\s*h");
+re!(TIMER_HOURS, r"(\d+)\s*[hb]");
 // OCR reads the 1 of "1h" as a letter ("lh 9m 10"): that timer counted as 9 minutes.
 re!(TIMER_ONE_HOUR, r"(^|[^\w])[lI|!]\s*h");
 re!(TIMER_SECONDS, r"^\D{0,3}(\d{1,2})\s*s$");
@@ -747,6 +747,7 @@ mod tests {
         assert_eq!(timer_seconds("lh 9m 10"), Some(3600.0 + 9.0 * 60.0 + 30.0));
         assert_eq!(timer_seconds("Ih 9m"), Some(3600.0 + 9.0 * 60.0 + 30.0));
         assert_eq!(timer_seconds("57m Is"), Some(57.0 * 60.0 + 30.0));
+        assert_eq!(timer_seconds("4b 58m 5s"), Some(4.0 * 3600.0 + 58.0 * 60.0 + 30.0));
         assert_eq!(timer_seconds("42s"), Some(47.0));
         assert_eq!(timer_seconds(" 9 s"), Some(14.0));
         assert_eq!(timer_seconds("Farming Level 15m"), None);

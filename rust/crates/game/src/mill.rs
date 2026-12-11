@@ -52,11 +52,13 @@ pub fn parse_stored(text: &str) -> Option<(i64, i64)> {
 }
 
 /// Does the amount box show `amount`? The blinking text cursor after the digits reads as a 1 or a bar
-/// ("10001" for 1000).
+/// ("10001" for 1000), and the box can merge with its buttons ("744 Withdraw Deposit").
 pub fn box_shows(text: &str, amount: i64) -> bool {
     let want = amount.to_string();
-    let t = text.trim();
-    t == want || t.strip_suffix(['1', '|', 'l', 'I']).is_some_and(|rest| rest.trim() == want)
+    let Some(t) = text.split_whitespace().next() else { return false };
+    // A last 0 with the cursor on it reads as a 4: "1004" for 1000, "744" for 740.
+    let caret_on_zero = want.ends_with('0') && t.len() == want.len() && t.ends_with('4') && t[..t.len() - 1] == want[..want.len() - 1];
+    t == want || caret_on_zero || t.strip_suffix(['1', '|', 'l', 'I']).is_some_and(|rest| rest == want)
 }
 
 /// One product card.
@@ -346,6 +348,19 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 .filter(|l| (l.cy() - field.cy()).abs() < 12 && (l.x - field.x).abs() < 60)
                 .map(|l| l.text.clone())
                 .collect();
+            if near.is_empty() {
+                // The page read missed the box: read just the box (an enlarged small crop).
+                let (w, h) = self.win.size()?;
+                let (w, h) = (w as f64, h as f64);
+                let p = self.px(14.0)? as f64;
+                let crop = self.read_union(
+                    ((field.x as f64 - p) / w).max(0.0),
+                    ((field.y as f64 - p) / h).max(0.0),
+                    ((field.x + field.w) as f64 + 4.0 * p).min(w) / w,
+                    ((field.y + field.h) as f64 + p).min(h) / h,
+                )?;
+                near = crop.iter().map(|l| l.text.clone()).collect();
+            }
             if near.iter().any(|t| box_shows(t, amount)) {
                 break;
             }
@@ -448,6 +463,11 @@ mod tests {
         assert!(box_shows("1000", 1000));
         assert!(box_shows("10001", 1000));
         assert!(box_shows("1000|", 1000));
+        assert!(box_shows("1004", 1000));
+        assert!(box_shows("744 Withdraw Deposit", 740));
+        assert!(!box_shows("7400", 740));
+        assert!(!box_shows("74", 740));
+        assert!(!box_shows("", 740));
         assert!(!box_shows("24000", 1000));
         assert!(!box_shows("100", 1000));
     }
