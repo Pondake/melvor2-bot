@@ -441,10 +441,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             // Melee stances only fit the Melee loadout (Ranged has Accurate / Long-Range): leave others alone.
             let loadout = self.g.loadout()?.unwrap_or_else(|| "Melee".into());
             let stance = if similar(&loadout, "Melee") >= 0.9 { self.choose_stance(&self.combat_str("stance", "keep"))? } else { None };
-            if similar(&loadout, "Ranged") >= 0.9 {
+            // Only a Ranged step needs arrows: a Magic step on the Ranged loadout spent 4 minutes making them.
+            if style == "Ranged" && similar(&loadout, "Ranged") >= 0.9 {
                 let arrows = self.ensure_ammo(false)?;
                 self.g.open_combat()?;
-                if !arrows && self.g.combat_style()?.as_deref() != Some("Magic") {
+                if !arrows {
                     self.skip_reason = "no arrows for the bow".into();
                     return Ok(false);
                 }
