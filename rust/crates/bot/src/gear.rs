@@ -119,6 +119,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let gold = self.save_gold().unwrap_or(0);
             if gold - gold_need < self.keep_gold() {
                 info!("scarecrow: would go below the gold to keep");
+                self.gear.scarecrow_retry = now() + 3600.0; // a bank search and a Shop visit every errand round
                 return Ok(());
             }
             self.g.hold(&card.buy, &format!("buy {name}"), 4.0, true)?;
