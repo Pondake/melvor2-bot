@@ -719,10 +719,18 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 .map(|(r, c)| (start + c * px(95.0), row_y + r * px(95.0)))
                 .filter(|(cx, _)| (*cx as f64) < w as f64 * (BANK_PANEL_X - 0.03))
                 .collect();
+            let mut empty_run = 0;
             for (i, (cx, cy)) in cells.into_iter().enumerate() {
                 let std = crop_std(&img, cx - px(20.0), cy - px(20.0), cx + px(20.0), cy + px(20.0));
+                // A dark, thin icon can look empty: 452 Copper Arrows were "not found" twice behind one. A cell
+                // that looks empty is still tried; two in a row end the row.
                 if std.is_none_or(|s| s < EMPTY_CELL_STD) {
-                    break;
+                    empty_run += 1;
+                    if std.is_none() || empty_run >= 2 {
+                        break;
+                    }
+                } else {
+                    empty_run = 0;
                 }
                 let cell = Line { text: format!("bank item {}", i + 1), x: cx - px(12.0), y: cy - px(12.0), w: px(24.0), h: px(24.0) };
                 self.click(&cell, "select bank item", 0.6, false)?;
