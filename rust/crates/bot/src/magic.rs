@@ -69,12 +69,17 @@ pub fn plan_magic(
         if spell.level > level {
             continue;
         }
-        let weapon = usable
+        // An elemental staff or wand casts its own element only: with the Air Wand on, Water, Earth and Fire
+        // Strike stayed grey in the spell grid (2026-12-12).
+        let Some(weapon) = usable
             .iter()
+            .filter(|w| element_fits(w, spell))
             .max_by_key(|w| (casts(&cost_with(spell, w), have), w.level))
             .copied()
             .cloned()
-            .unwrap_or_default();
+        else {
+            continue;
+        };
         let n = casts(&cost_with(spell, &weapon), have);
         if most.as_ref().is_none_or(|(m, _)| n > *m) {
             most = Some((n, spell.name.clone()));
@@ -91,6 +96,13 @@ pub fn plan_magic(
         Some((n, name)) => format!("runes for {n} casts of {name} only (want {min_casts})"),
         None => format!("no spell unlocked at Magic {level}"),
     })
+}
+
+/// Can this weapon cast this spell? Elemental staves and wands only cast their own element; any other
+/// (Rainbow Staff) casts every one.
+pub fn element_fits(w: &MagicWeapon, spell: &SpellData) -> bool {
+    const ELEMENTS: [&str; 4] = ["Air", "Water", "Earth", "Fire"];
+    !ELEMENTS.contains(&w.element.as_str()) || w.element == spell.element
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -258,6 +270,9 @@ mod tests {
         let have = runes(&[("AirRune", 500), ("MindRune", 2169), ("WaterRune", 20)]);
         // Water Strike pays 10 casts only: Air Strike it is.
         let plan = plan_magic(&book(), &weapons, 5, &have, &|_| true, 50).unwrap();
+        assert_eq!(plan.spell.name, "Air Strike");
+        // Plenty of Water Runes but only the Air Wand: it casts air spells only.
+        let plan = plan_magic(&book(), &weapons, 10, &runes(&[("AirRune", 500), ("MindRune", 500), ("WaterRune", 900)]), &|_| true, 50).unwrap();
         assert_eq!(plan.spell.name, "Air Strike");
         let err = plan_magic(&book(), &weapons, 5, &runes(&[("AirRune", 10), ("MindRune", 5)]), &|_| true, 50).unwrap_err();
         assert!(err.contains("5 casts of Air Strike"), "{err}");
