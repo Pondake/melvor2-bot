@@ -81,6 +81,8 @@ pub struct CombatRun {
     pub magic_doing: String,
     /// No loadout named "Magic" was found: Magic is cast from the Ranged loadout until then.
     pub no_magic_loadout_until: f64,
+    /// The last page/save food disagreement logged.
+    pub food_note: (Option<i64>, i64),
 }
 
 /// The combat style a Combat step fights with: "Melee" unless it names another ("loadout": "Ranged" / "Magic",
@@ -249,7 +251,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if let Some(saved) = self.slot_food("Combat")
             && v.food_count.is_none_or(|n| n > saved + 50)
         {
-            if v.food_count.is_some() {
+            // Once per pair of readings: the same misread came every look (1,765 lines in an hour).
+            if v.food_count.is_some() && self.combat.food_note != (v.food_count, saved) {
+                self.combat.food_note = (v.food_count, saved);
                 info!("combat: page reads {:?} food, the save says {saved} - taking the save", v.food_count);
             }
             v.food_count = Some(saved);

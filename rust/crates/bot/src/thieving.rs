@@ -280,6 +280,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     if m > known && (hp_max == 0 || (m as f64) < hp_max as f64 * 0.6) {
                         self.rs.max_hits.insert(key.clone(), m);
                         self.save_state();
+                    } else if known > m {
+                        max_hit = Some(known); // a lower read (9 against Evil Plant's 11) is not the max hit
                     }
                 }
                 _ => {
