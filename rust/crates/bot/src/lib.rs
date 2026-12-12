@@ -1101,6 +1101,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             // wait until the fight is over, and a running fight is not re-checked for a better target. The farm is
             // the exception when the game's auto-eat covers the monster (`fight_may_wait`).
             self.tend_fight()?;
+            // A Ranged fight that runs without an arrow check (resumed after a restart, or 30 min on): the
+            // quiver may be empty and the bow does no damage. Arrows are made outside a fight, so leave it and
+            // start again through the step (which checks them).
+            let ranged = self.cfg.rotation.get(self.idx).is_some_and(|s| s.skill == "Combat" && combat::step_style(s) == "Ranged");
+            if ranged && self.fighting() && now() - self.ranged.ammo_at >= 1800.0 && self.fight_may_wait() {
+                info!("combat: Ranged fight without an arrow check - leaving it to check the arrows");
+                self.run_from_fight()?;
+                return self.try_start();
+            }
             if self.fighting() {
                 self.farm_errand()?;
             }
