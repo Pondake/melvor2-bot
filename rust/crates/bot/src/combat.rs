@@ -442,8 +442,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let loadout = self.g.loadout()?.unwrap_or_else(|| "Melee".into());
             let stance = if similar(&loadout, "Melee") >= 0.9 { self.choose_stance(&self.combat_str("stance", "keep"))? } else { None };
             if similar(&loadout, "Ranged") >= 0.9 {
-                self.ensure_ammo(false)?;
+                let arrows = self.ensure_ammo(false)?;
                 self.g.open_combat()?;
+                if !arrows && self.g.combat_style()?.as_deref() != Some("Magic") {
+                    self.skip_reason = "no arrows for the bow".into();
+                    return Ok(false);
+                }
             }
             if let Some(stance) = stance
                 && similar(&self.g.current_stance()?.unwrap_or_default(), &stance) < 0.9

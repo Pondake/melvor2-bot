@@ -170,7 +170,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(());
         }
         if similar(style, "Ranged") >= 0.9 {
-            self.ensure_ammo(true)?;
+            let _ = self.ensure_ammo(true)?;
             self.g.open_combat()?;
         }
         let fought = self.quest_fight_run(quest, monster, style);

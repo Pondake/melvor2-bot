@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::Result;
 use melvor_window::{FrameSource, InputTarget};
 use serde::{Deserialize, Serialize};
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::armour::RANGED_GUESS;
 use crate::{Bot, now};
@@ -119,10 +119,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     /// Ranged loadout (selected): keep arrows on. The bank's stack goes on with All; with too few, more are
     /// made first (`ammo.arrows`, "best" by default, up to `ammo.goal`). At most every 30 min unless `force`.
-    pub(crate) fn ensure_ammo(&mut self, force: bool) -> Result<()> {
+    /// False when there are no arrows to put on: a bow without arrows does no damage.
+    pub(crate) fn ensure_ammo(&mut self, force: bool) -> Result<bool> {
         let t = now();
         if !force && t - self.ranged.ammo_at < 1800.0 {
-            return Ok(());
+            return Ok(true);
         }
         self.ranged.ammo_at = t;
         let mut name = self.cfg.rest.get("ammo").and_then(|a| a.get("arrows")).and_then(|v| v.as_str()).unwrap_or("best").to_string();
@@ -131,25 +132,39 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         let (goal, min) = (self.sub_num("ammo", "goal", 200.0) as i64, self.sub_num("ammo", "min", 50.0) as i64);
         let mut have = self.stock_count(&name);
-        // Nothing in the bank after the whole stack went on is normal: only an unequipped kind is made from 0.
-        let equipped_before = self.rs.ammo.on.contains_key(&name);
+        // Also with a stack put on before: it runs out unseen (the quiver stood empty for two Ranged turns while
+        // the bank's 0 was taken for "all of it is worn"). Arrows made on top join the worn stack.
         if let Some(n) = have
             && n < min
-            && (n > 0 || !equipped_before)
             && self.make_item(&name, goal, 0, "for the Ranged loadout")?
         {
             self.read_save(0.0);
             have = self.stock_count(&name).or(Some(n + goal));
         }
         if have == Some(0) {
-            return Ok(()); // nothing to put on: no bank trip
+            // None made: a lower tier the level allows, if the bank holds some.
+            let mut other = None;
+            for tier in fletching_tiers(&self.rs.recipe_index.items, "Arrows", ARROW_GUESS).into_iter().rev() {
+                let alt = format!("{tier} Arrows");
+                if alt != name && self.ranged_allows(&tier, "Arrows", ARROW_GUESS)? && self.stock_count(&alt).unwrap_or(0) > 0 {
+                    other = Some(alt);
+                    break;
+                }
+            }
+            match other {
+                Some(alt) => name = alt,
+                None => {
+                    warn!("ranged: no {name} in the bank and none made - no arrows to put on");
+                    return Ok(false);
+                }
+            }
         }
         if self.g.equip_ammo(&name)? && !self.g.dry_run {
             self.rs.ammo.on.insert(name.clone(), now());
             self.save_state();
             self.event("gear", &format!("{name} put on the Ranged loadout (whole stack)"));
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Ranged loadout (selected): the best bow the Ranged level allows; made in Fletching when missing. A bow from
