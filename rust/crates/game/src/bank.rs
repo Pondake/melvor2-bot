@@ -712,13 +712,19 @@ impl<S: FrameSource + InputTarget> Game<S> {
             let row_y = tab.as_ref().map_or(px(205.0), |t| t.cy()) + px(116.0);
             let start = tabs.first().map_or((w as f64 * 0.125) as i32, |t| t.cx() - px(20.0));
             let img = self.snap()?;
-            for i in 0..4 {
-                let cx = start + i * px(95.0);
-                let std = crop_std(&img, cx - px(20.0), row_y - px(20.0), cx + px(20.0), row_y + px(20.0));
+            // A query matches more than names: "Copper Arrows" listed every kind of arrow and bow, and the
+            // fifth cell and on were never looked at. Two rows, up to the item panel (`BANK_PANEL_X`).
+            let cells: Vec<(i32, i32)> = (0..2)
+                .flat_map(|r| (0..10).map(move |c| (r, c)))
+                .map(|(r, c)| (start + c * px(95.0), row_y + r * px(95.0)))
+                .filter(|(cx, _)| (*cx as f64) < w as f64 * (BANK_PANEL_X - 0.03))
+                .collect();
+            for (i, (cx, cy)) in cells.into_iter().enumerate() {
+                let std = crop_std(&img, cx - px(20.0), cy - px(20.0), cx + px(20.0), cy + px(20.0));
                 if std.is_none_or(|s| s < EMPTY_CELL_STD) {
                     break;
                 }
-                let cell = Line { text: format!("bank item {}", i + 1), x: cx - px(12.0), y: row_y - px(12.0), w: px(24.0), h: px(24.0) };
+                let cell = Line { text: format!("bank item {}", i + 1), x: cx - px(12.0), y: cy - px(12.0), w: px(24.0), h: px(24.0) };
                 self.click(&cell, "select bank item", 0.6, false)?;
                 let panel = self.bank_panel()?;
                 // The title line also holds the price ("Sardine [coin] 22") and can start with the icon
