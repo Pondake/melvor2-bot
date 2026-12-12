@@ -194,12 +194,22 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.skip_reason = format!("{skill} is level {level}, goal {goal} reached");
             return Ok(false);
         }
+        // A step that makes one named recipe only ("Air Rune" with "only", or an until step) does not count
+        // another recipe of the skill as doing it: a resumed "Air Rune only" step went on making Fire Runes.
+        let wanted_only = step.target.clone().unwrap_or_default();
+        let only_named = !wanted_only.is_empty()
+            && !CHOOSING.is_match(&wanted_only)
+            && !LEVEL_TARGET.is_match(&wanted_only)
+            && (step.rest.get("only").and_then(Value::as_bool).unwrap_or(false) || step.rest.contains_key("until"));
         if let Some(st) = &self.status
             && st.skill.as_deref() == Some(skill)
         {
-            info!("{skill}: already making {}", if st.detail.is_empty() { "something" } else { &st.detail });
-            self.target_name = st.detail.clone();
-            return Ok(true);
+            if !only_named || st.detail.is_empty() || similar(&st.detail, &wanted_only) >= 0.9 {
+                info!("{skill}: already making {}", if st.detail.is_empty() { "something" } else { &st.detail });
+                self.target_name = st.detail.clone();
+                return Ok(true);
+            }
+            info!("{skill}: making {}, but this step makes {wanted_only} only - switching", st.detail);
         }
         let categories: Option<Vec<String>> = step
             .rest
@@ -234,7 +244,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let named = !wanted.is_empty() && !CHOOSING.is_match(&wanted) && !LEVEL_TARGET.is_match(&wanted);
         let only = step.rest.get("only").and_then(Value::as_bool).unwrap_or(false) || step.rest.contains_key("until");
         if (only || (skill == "Smithing" && named)) && !wanted.is_empty() {
-            order.retain(|r| similar(&r.name, &wanted) >= 0.8);
+            order = named_recipes(order, &wanted);
         }
         // A recipe that did not start lacks an ingredient the bot cannot see (only the first is read):
         // leave it alone for two hours. A named recipe gets one try per turn anyway.
@@ -273,6 +283,16 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.skip_reason = format!("nothing to make for {skill}");
         Ok(false)
     }
+}
+
+/// The recipes a named step may make: the best match only. "Fire Rune" scores 0.82 against "Air Rune", and an
+/// "Air Rune only" step made Fire Runes.
+pub(crate) fn named_recipes(order: Vec<Recipe>, wanted: &str) -> Vec<Recipe> {
+    let top = order.iter().map(|r| similar(&r.name, wanted)).fold(0.0, f64::max);
+    if top < 0.8 {
+        return Vec::new();
+    }
+    order.into_iter().filter(|r| similar(&r.name, wanted) >= top - 1e-9).collect()
 }
 
 /// May this Smithing step run with the Sacrificial Anvil on? Only when it asks for it, has no until goal and
@@ -342,5 +362,13 @@ mod tests {
         assert_eq!(recipe_order(&list, &BTreeMap::new(), 100, "Normal Bow")[0].name, "Normal Bow");
         let step: Step = serde_json::from_str(r#"{"skill": "Fletching", "target": "level 5"}"#).unwrap();
         assert_eq!(goal_level(&step), Some(5));
+    }
+
+    #[test]
+    fn a_named_step_makes_only_its_recipe() {
+        let order = vec![r("Fire Rune", "Standard Runes", 643, 1, 7), r("Air Rune", "Standard Runes", 643, 1, 5)];
+        let names: Vec<String> = named_recipes(order.clone(), "Air Rune").into_iter().map(|r| r.name).collect();
+        assert_eq!(names, ["Air Rune"]);
+        assert!(named_recipes(order, "Nature Rune").is_empty());
     }
 }
