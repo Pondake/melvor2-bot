@@ -285,6 +285,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// Remember the Slayer task; a new monster is a line in the journal.
     fn note_task(&mut self, task: &(String, i64, i64)) {
         let old = self.rs.slayer.clone();
+        // "Rainbow Slirne" for "Rainbow Slime" at the same 100 / 128 is the same task misread: keep the old name.
+        if let Some(o) = &old
+            && o.0 != task.0
+            && similar(&o.0, &task.0) >= 0.8
+            && (o.1, o.2) == (task.1, task.2)
+        {
+            return;
+        }
         if old.as_ref().is_none_or(|o| o.0 != task.0) {
             if let Some(o) = &old {
                 self.event("slayer", &format!("Task done: {} ({} kills)", o.0, o.2));
