@@ -126,19 +126,26 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 in_bank.insert(w.name.clone(), n);
             }
         }
-        // A worn staff or wand leaves a placeholder with 0 in the bank: that counts too (the bank panel tells
-        // whether it is worn on this loadout when it is put on).
-        // A 0 entry can also be a wand that is gone (a Water Wand the bank search never found): one that could
-        // not be put on is passed over for a day, and the plan is made again without it.
+        // Only a stack counts, or the staff or wand the bot put on this loadout itself: the save keeps 0 entries
+        // for wands that are gone (Water, Fire and Earth Wand were planned one after another, never found). One
+        // that could not be put on, or a spell that would not stay selected, is passed over for a day.
         let t = now();
         let failed: Vec<String> =
             self.combat.magic_failed.iter().filter(|(_, at)| t - **at < 86400.0).map(|(n, _)| n.clone()).collect();
         let owned = |w: &MagicWeapon| {
-            !failed.contains(&w.name) && (in_bank.contains_key(&w.name) || worn.as_deref() == Some(w.name.as_str()))
+            !failed.contains(&w.name) && (in_bank.get(&w.name).is_some_and(|n| *n > 0) || worn.as_deref() == Some(w.name.as_str()))
         };
+        let spells: Vec<SpellData> =
+            data.spells.iter().filter(|sp| !failed.contains(&format!("spell:{}", sp.name))).cloned().collect();
         let min_casts = self.sub_num("magic", "min_casts", 50.0) as i64;
-        let plan = match plan_magic(&data.spells, &data.magic_weapons, level, &have, &owned, min_casts) {
-            Ok(p) => p,
+        let plan = match plan_magic(&spells, &data.magic_weapons, level, &have, &owned, min_casts) {
+            // The grid index counts every standard spell, also the ones passed over.
+            Ok(mut p) => {
+                if let Some(i) = data.spells.iter().filter(|sp| sp.book == "StandardSpells").position(|sp| sp.name == p.spell.name) {
+                    p.index = i;
+                }
+                p
+            }
             Err(why) => {
                 self.skip_reason = format!("Magic: {why}");
                 return Ok(false);
@@ -146,18 +153,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         };
         let casts = if plan.casts == i64::MAX { "no runes needed".to_string() } else { format!("runes for {} casts", plan.casts) };
         info!("magic: {} with {} on {loadout} ({casts})", plan.spell.name, plan.weapon.name);
-        for attempt in 0..2 {
-            if self.rs.magic_weapons.get(loadout) != Some(&plan.weapon.name) || attempt > 0 {
-                if !self.put_on_magic_weapon(loadout, &plan.weapon.name)? {
-                    if self.combat.magic_failed.insert(plan.weapon.name.clone(), now()).is_none() {
-                        info!("magic: {} could not be put on - planning without it", plan.weapon.name);
-                        return self.prepare_magic(loadout);
-                    }
-                    self.skip_reason = format!("Magic: {} could not be put on", plan.weapon.name);
-                    return Ok(false);
-                }
-                self.g.open_combat()?;
+        if self.rs.magic_weapons.get(loadout) != Some(&plan.weapon.name) {
+            if !self.put_on_magic_weapon(loadout, &plan.weapon.name)? {
+                self.combat.magic_failed.insert(plan.weapon.name.clone(), now());
+                info!("magic: {} could not be put on - planning without it", plan.weapon.name);
+                return self.prepare_magic(loadout);
             }
+            self.g.open_combat()?;
+        }
+        for _ in 0..2 {
             if self.g.select_spell(plan.index, &plan.spell.name)? {
                 let doing = format!("{} with {}", plan.spell.name, plan.weapon.name);
                 if self.combat.magic_doing != doing {
@@ -166,11 +170,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 }
                 return Ok(true);
             }
-            warn!("magic: {} did not stick with {} remembered on {loadout}", plan.spell.name, plan.weapon.name);
-            self.rs.magic_weapons.remove(loadout);
         }
-        self.skip_reason = format!("Magic: the spell {} could not be selected", plan.spell.name);
-        Ok(false)
+        // Water Strike would not stay selected with the Air Wand on (2026-12-12): take the next best spell.
+        warn!("magic: {} did not stay selected with {} on {loadout} - planning without it", plan.spell.name, plan.weapon.name);
+        self.combat.magic_failed.insert(format!("spell:{}", plan.spell.name), now());
+        self.prepare_magic(loadout)
     }
 
     /// Put a staff or wand on the selected loadout from the bank, unless the bank says it is worn there.
