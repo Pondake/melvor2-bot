@@ -81,6 +81,8 @@ pub struct CombatRun {
     pub magic_doing: String,
     /// No loadout named "Magic" was found: Magic is cast from the Ranged loadout until then.
     pub no_magic_loadout_until: f64,
+    /// Staves and wands that could not be put on, and when.
+    pub magic_failed: BTreeMap<String, f64>,
     /// The last page/save food disagreement logged.
     pub food_note: (Option<i64>, i64),
 }

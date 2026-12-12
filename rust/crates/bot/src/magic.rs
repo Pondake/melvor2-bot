@@ -128,7 +128,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         // A worn staff or wand leaves a placeholder with 0 in the bank: that counts too (the bank panel tells
         // whether it is worn on this loadout when it is put on).
-        let owned = |w: &MagicWeapon| in_bank.contains_key(&w.name) || worn.as_deref() == Some(w.name.as_str());
+        // A 0 entry can also be a wand that is gone (a Water Wand the bank search never found): one that could
+        // not be put on is passed over for a day, and the plan is made again without it.
+        let t = now();
+        let failed: Vec<String> =
+            self.combat.magic_failed.iter().filter(|(_, at)| t - **at < 86400.0).map(|(n, _)| n.clone()).collect();
+        let owned = |w: &MagicWeapon| {
+            !failed.contains(&w.name) && (in_bank.contains_key(&w.name) || worn.as_deref() == Some(w.name.as_str()))
+        };
         let min_casts = self.sub_num("magic", "min_casts", 50.0) as i64;
         let plan = match plan_magic(&data.spells, &data.magic_weapons, level, &have, &owned, min_casts) {
             Ok(p) => p,
@@ -142,6 +149,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         for attempt in 0..2 {
             if self.rs.magic_weapons.get(loadout) != Some(&plan.weapon.name) || attempt > 0 {
                 if !self.put_on_magic_weapon(loadout, &plan.weapon.name)? {
+                    if self.combat.magic_failed.insert(plan.weapon.name.clone(), now()).is_none() {
+                        info!("magic: {} could not be put on - planning without it", plan.weapon.name);
+                        return self.prepare_magic(loadout);
+                    }
                     self.skip_reason = format!("Magic: {} could not be put on", plan.weapon.name);
                     return Ok(false);
                 }
