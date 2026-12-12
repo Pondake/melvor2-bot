@@ -138,6 +138,56 @@ pub fn loadout_head<'a>(lines: &'a [Line], px: &dyn Fn(f64) -> i32) -> Option<&'
     lines.iter().filter(named).min_by_key(|ln| ln.cy())
 }
 
+/// The stats tab (first of the row right of the loadout header), reference px from the header's centre.
+const STATS_TAB_DX: f64 = 252.0;
+
+/// "Combat Style  Ranged": the style the weapon on the selected loadout fights with.
+pub fn style_from_lines(lines: &[Line], px: &dyn Fn(f64) -> i32) -> Option<String> {
+    let label = lines.iter().find(|l| similar(l.text.trim(), "Combat Style") >= 0.85)?;
+    lines
+        .iter()
+        .filter(|l| (l.cy() - label.cy()).abs() < px(10.0) && l.x > label.x + label.w)
+        .find_map(|l| {
+            let word = l.text.split_whitespace().next().unwrap_or("");
+            ["Melee", "Ranged", "Magic"].iter().find(|s| similar(word, s) >= 0.8).map(|s| s.to_string())
+        })
+}
+
+/// The Magic Spells tab sits right of the loadout header, at its height (reference px, measured at UI 0.866).
+const MAGIC_TAB_DX: f64 = 450.0;
+/// The spell grid (4 wide, in the book's order) from the centre of the "Standard Spells" button.
+const SPELL_GRID_DX: f64 = -120.0;
+const SPELL_GRID_DY: f64 = 122.0;
+const SPELL_PITCH: f64 = 71.6;
+
+/// Centre of spell cell `index` (book order, 4 per row) given the "Standard Spells" button.
+pub fn spell_cell(std: &Line, index: usize, px: &dyn Fn(f64) -> i32) -> (i32, i32) {
+    let (col, row) = ((index % 4) as f64, (index / 4) as f64);
+    (std.cx() + px(SPELL_GRID_DX + col * SPELL_PITCH), std.cy() + px(SPELL_GRID_DY + row * SPELL_PITCH))
+}
+
+/// The selected spell's cell has a green background; the others are near black (23,66,20 against 24,23,21).
+/// Two patches in opposite corners of the cell, clear of the icon.
+pub fn spell_cell_green(img: &image::RgbImage, cx: i32, cy: i32, px: &dyn Fn(f64) -> i32) -> bool {
+    let d = px(22.0);
+    let patch = |x0: i32, y0: i32| -> Option<(f64, f64, f64)> {
+        let (mut r, mut g, mut b, mut n) = (0.0, 0.0, 0.0, 0.0);
+        for y in y0 - 2..=y0 + 2 {
+            for x in x0 - 2..=x0 + 2 {
+                if x < 0 || y < 0 || x >= img.width() as i32 || y >= img.height() as i32 {
+                    continue;
+                }
+                let p = img.get_pixel(x as u32, y as u32);
+                (r, g, b, n) = (r + p[0] as f64, g + p[1] as f64, b + p[2] as f64, n + 1.0);
+            }
+        }
+        (n > 0.0).then(|| (r / n, g / n, b / n))
+    };
+    [patch(cx - d, cy - d), patch(cx + d, cy + d)]
+        .into_iter()
+        .all(|p| p.is_some_and(|(r, g, b)| g > r + 25.0 && g > b + 25.0))
+}
+
 fn progress_number(group: &str) -> i64 {
     let digits: String = group.replace(['O', 'o'], "0").chars().filter(|c| c.is_ascii_digit()).collect();
     digits.parse().unwrap_or(0)
@@ -414,6 +464,61 @@ impl<S: FrameSource + InputTarget> Game<S> {
         self.click(opt, &format!("loadout {name}"), 0.8, false)?;
         let ok = similar(&self.loadout()?.unwrap_or_default(), name) >= 0.9;
         info!("combat: loadout {name} {}", if ok { "selected" } else { "did not stick" });
+        Ok(ok)
+    }
+
+    /// Combat page: the style the selected loadout fights with ("Combat Style" in the stats tab, which is
+    /// opened when another tab shows). None when it is not read.
+    pub fn combat_style(&mut self) -> Result<Option<String>> {
+        let px = self.px_fn()?;
+        if let Some(style) = style_from_lines(&self.read_union(0.24, 0.18, 0.40, 0.32)?, &px) {
+            return Ok(Some(style));
+        }
+        let lines = self.read_union(0.10, 0.10, 0.26, 0.40)?;
+        let Some(head) = loadout_head(&lines, &px).cloned() else { return Ok(None) };
+        let tab = Line { text: "stats tab".into(), x: head.cx() + px(STATS_TAB_DX - 8.0), y: head.cy() - px(8.0), w: px(16.0), h: px(16.0) };
+        self.click(&tab, "combat stats tab", 0.8, false)?;
+        Ok(style_from_lines(&self.read_union(0.24, 0.18, 0.40, 0.32)?, &px))
+    }
+
+    /// The "Standard Spells" button of the Magic Spells tab, when that tab shows.
+    fn standard_spells(&mut self) -> Result<Option<Line>> {
+        let lines = self.read_union(0.22, 0.16, 0.42, 0.34)?;
+        Ok(lines.into_iter().find(|ln| similar(ln.text.trim(), "Standard Spells") >= 0.8))
+    }
+
+    /// Combat page, the loadout selected: make spell `index` of the standard book (its place in the grid) the
+    /// spell. Opens the Magic Spells tab right of the loadout header when it does not show. A spell can only be
+    /// picked with a staff or wand on (with another weapon the grid stays grey). True when its cell is green.
+    pub fn select_spell(&mut self, index: usize, name: &str) -> Result<bool> {
+        let px = self.px_fn()?;
+        let mut std = self.standard_spells()?;
+        if std.is_none() {
+            let lines = self.read_union(0.10, 0.10, 0.26, 0.40)?;
+            let Some(head) = loadout_head(&lines, &px).cloned() else {
+                warn!("combat: loadout header not found - no spell tab");
+                return Ok(false);
+            };
+            let tab = Line { text: "Magic Spells tab".into(), x: head.cx() + px(MAGIC_TAB_DX - 8.0), y: head.cy() - px(8.0), w: px(16.0), h: px(16.0) };
+            self.click(&tab, "Magic Spells tab", 0.8, false)?;
+            std = self.standard_spells()?;
+        }
+        let Some(std) = std else {
+            warn!("combat: no Standard Spells button after opening the Magic Spells tab");
+            return Ok(false);
+        };
+        self.click(&std, "Standard Spells", 0.6, false)?;
+        let (cx, cy) = spell_cell(&std, index, &px);
+        let img = self.snap()?;
+        if spell_cell_green(&img, cx, cy, &px) {
+            info!("combat: {name} is the spell already");
+            return Ok(true);
+        }
+        let cell = Line { text: name.into(), x: cx - px(12.0), y: cy - px(12.0), w: px(24.0), h: px(24.0) };
+        self.click(&cell, &format!("spell {name}"), 0.8, false)?;
+        let img = self.snap()?;
+        let ok = spell_cell_green(&img, cx, cy, &px);
+        info!("combat: spell {name} {}", if ok { "selected" } else { "did not stick (no staff or wand on?)" });
         Ok(ok)
     }
 

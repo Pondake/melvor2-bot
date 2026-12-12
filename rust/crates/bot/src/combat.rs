@@ -30,6 +30,7 @@ use serde_json::Value;
 use tracing::{debug, info, warn};
 
 use crate::thieving::HpPage;
+use melvor_store::Step;
 use crate::{Bot, now};
 
 static ATE_FOOD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"ate (\d+) food").unwrap());
@@ -76,6 +77,24 @@ pub struct CombatRun {
     pub slayer_read_at: f64,
     pub vitals: Option<Vitals>,
     pub last_emergency: f64,
+    /// "Air Strike with Air Wand": the journal names a Magic setup once.
+    pub magic_doing: String,
+    /// No loadout named "Magic" was found: Magic is cast from the Ranged loadout until then.
+    pub no_magic_loadout_until: f64,
+}
+
+/// The combat style a Combat step fights with: "Melee" unless it names another ("loadout": "Ranged" / "Magic",
+/// or the target).
+pub fn step_style(step: &Step) -> &'static str {
+    let loadout = step.rest.get("loadout").and_then(Value::as_str).unwrap_or("");
+    let named = format!("{loadout} {}", step.target.as_deref().unwrap_or("")).to_lowercase();
+    if named.contains("ranged") {
+        "Ranged"
+    } else if named.contains("mag") {
+        "Magic"
+    } else {
+        "Melee"
+    }
 }
 
 /// Leave a fight before the food runs out: when it eats more than `max_per_min` pieces a minute (the game's
@@ -166,8 +185,57 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.cfg.rest.get("combat").cloned().unwrap_or(Value::Object(Default::default()))
     }
 
+    /// A combat setting: the current Combat step's own ("mode", "area", "monster", "stance") first, then the
+    /// "combat" section of the config.
     fn combat_str(&self, key: &str, default: &str) -> String {
+        if let Some(v) = self.cfg.rotation.get(self.idx).filter(|s| s.skill == "Combat").and_then(|s| s.rest.get(key)).and_then(Value::as_str) {
+            return v.to_string();
+        }
         self.combat_cfg().get(key).and_then(Value::as_str).unwrap_or(default).to_string()
+    }
+
+    /// "slayer" (follow the task) or "fixed" (the configured area and monster). A Ranged or Magic step fights
+    /// the fixed monster unless it says otherwise: the Slayer task is set for the melee level.
+    fn combat_mode(&self) -> String {
+        let step = self.cfg.rotation.get(self.idx).filter(|s| s.skill == "Combat");
+        if let Some(m) = step.and_then(|s| s.rest.get("mode")).and_then(Value::as_str) {
+            return m.to_string();
+        }
+        if step.is_some_and(|s| step_style(s) != "Melee") {
+            return "fixed".into();
+        }
+        self.combat_str("mode", "slayer")
+    }
+
+    /// Select the loadout a step's style fights with: Melee, Ranged, or Magic (the Ranged loadout hosts Magic
+    /// until a loadout named "Magic" exists). The loadout that is selected, None when none could be.
+    fn select_style_loadout(&mut self, style: &str) -> Result<Option<String>> {
+        let current = self.g.loadout()?.unwrap_or_default();
+        let mut wanted = vec![style.to_string()];
+        if style == "Magic" {
+            if now() < self.combat.no_magic_loadout_until {
+                wanted = vec!["Ranged".into()];
+            } else {
+                wanted.push("Ranged".into());
+            }
+        }
+        for name in wanted {
+            if similar(&current, &name) >= 0.9 {
+                return Ok(Some(name));
+            }
+            if self.fighting() {
+                self.run_from_fight()?; // the loadout changes between fights only
+                self.g.open_combat()?;
+            }
+            if self.g.set_loadout(&name)? {
+                return Ok(Some(name));
+            }
+            if name == "Magic" {
+                info!("combat: no Magic loadout (a Shop purchase) - Magic is cast from the Ranged loadout");
+                self.combat.no_magic_loadout_until = now() + 6.0 * 3600.0;
+            }
+        }
+        Ok(None)
     }
 
     fn combat_hard(&self, monster: &str) -> Option<String> {
@@ -248,7 +316,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     /// Fight the Slayer task's monster (or the configured one), with enough food in the Combat slot.
-    pub(crate) fn start_combat(&mut self) -> Result<bool> {
+    pub(crate) fn start_combat(&mut self, step: &Step) -> Result<bool> {
+        let style = step_style(step);
         let area = self.combat_str("area", "Corrupted Farmlands");
         let fallback = self.combat_str("monster", "Evil Plant");
         let need = self.sub_num("combat", "min_food", 20.0) as i64;
@@ -258,6 +327,33 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         };
         if !self.g.open_combat()? {
             return Ok(false);
+        }
+        let Some(loadout) = self.select_style_loadout(style)? else {
+            self.skip_reason = format!("the loadout for {style} could not be selected");
+            return Ok(false);
+        };
+        let fighting = fighting && self.status.as_ref().is_some_and(|st| st.skill.as_deref() == Some("Combat"));
+        let worn_style = self.g.combat_style()?;
+        info!("combat: {style} step, loadout {loadout}, weapon style {}", worn_style.as_deref().unwrap_or("?"));
+        if style == "Ranged" && (self.rs.magic_weapons.remove("Ranged").is_some() || worn_style.as_deref().is_some_and(|w| w != "Ranged")) {
+            // Magic was cast from this loadout: the bow goes back on.
+            let mut changed = Vec::new();
+            self.check_bow(&mut changed)?;
+            self.save_state();
+            if !changed.is_empty() {
+                self.event("gear", &changed.join(", "));
+            }
+            self.g.open_combat()?;
+        }
+        if style == "Magic" && !self.prepare_magic(&loadout)? {
+            return Ok(false);
+        }
+        if style != "Melee" {
+            let now_style = self.g.combat_style()?;
+            if now_style.as_deref().is_some_and(|w| w != style) {
+                self.skip_reason = format!("the {loadout} loadout fights with {} instead of {style}", now_style.unwrap_or_default());
+                return Ok(false);
+            }
         }
         let mut v = self.fight_vitals()?;
         if v.food_count.unwrap_or(0) < need {
@@ -296,7 +392,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         // Slayer mode: the task names the monster and "Jump To Enemy" finds it. Without a readable task the
         // configured area and monster are the fallback.
-        let mut task = if self.combat_str("mode", "slayer") == "slayer" { self.g.slayer_task()? } else { None };
+        let mut task = if self.combat_mode() == "slayer" { self.g.slayer_task()? } else { None };
         let mut monster = fallback.clone();
         if let Some(t) = &task {
             self.note_task(t);
@@ -452,7 +548,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             return Ok(true);
         }
-        if self.combat_str("mode", "slayer") == "slayer" && now() - self.combat.slayer_read_at > 45.0 {
+        if self.combat_mode() == "slayer" && now() - self.combat.slayer_read_at > 45.0 {
             self.combat.slayer_read_at = now(); // not every look: reading costs time the fight does not wait for
             if let Some(task) = self.g.slayer_task()? {
                 self.note_task(&task);

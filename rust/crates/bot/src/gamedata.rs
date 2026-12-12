@@ -16,7 +16,7 @@ use tracing::{info, warn};
 
 const APP_ID: u32 = 3218350;
 const GAME_EXE: &str = "Melvor2.exe";
-const CACHE_VERSION: u64 = 1;
+const CACHE_VERSION: u64 = 2;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// A Thieving NPC or stall as the game defines it.
@@ -42,11 +42,58 @@ pub struct ThiefData {
     pub uniques: Vec<String>,
 }
 
+/// A combat spell as the game defines it, in book order (the order of the spell grid).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SpellData {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// "StandardSpells", "AdvancedSpells", ...
+    #[serde(default)]
+    pub book: String,
+    /// The Magic level that unlocks it.
+    #[serde(default)]
+    pub level: u32,
+    /// "Air", "Water", ...
+    #[serde(default)]
+    pub element: String,
+    /// (rune item id without prefix, e.g. "AirRune", per cast).
+    #[serde(default)]
+    pub runes: Vec<(String, i64)>,
+    #[serde(default)]
+    pub max_hit: f64,
+}
+
+/// A staff or wand.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MagicWeapon {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// Magic level needed; 0 when another skill is also required (Slayer weapons are left out).
+    #[serde(default)]
+    pub level: u32,
+    #[serde(default)]
+    pub element: String,
+    /// Takes the offhand too (staves).
+    #[serde(default)]
+    pub two_handed: bool,
+    /// Flat change of a rune's cost per cast (an Air Wand: ("AirRune", -1)).
+    #[serde(default)]
+    pub rune_bonus: Vec<(String, i64)>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GameData {
     /// Display name -> data.
     #[serde(default)]
     pub thieving: BTreeMap<String, ThiefData>,
+    #[serde(default)]
+    pub spells: Vec<SpellData>,
+    #[serde(default)]
+    pub magic_weapons: Vec<MagicWeapon>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -150,7 +197,12 @@ pub fn load() -> Option<GameData> {
     if let Ok(text) = serde_json::to_string(&Cache { key, data: data.clone() }) {
         let _ = std::fs::write(&cache, text);
     }
-    info!("gamedata: {} thieving targets read from the game", data.thieving.len());
+    info!(
+        "gamedata: {} thieving targets, {} spells, {} staves and wands read from the game",
+        data.thieving.len(),
+        data.spells.len(),
+        data.magic_weapons.len()
+    );
     Some(data)
 }
 
@@ -208,6 +260,7 @@ fn display(obj: &Value) -> String {
     let name = match obj.get("DisplayName") {
         Some(Value::Object(map)) => map
             .get("en")
+            .or_else(|| map.get("Singular"))
             .or_else(|| map.get("En"))
             .and_then(Value::as_str)
             .or_else(|| map.values().find_map(Value::as_str))
@@ -287,7 +340,105 @@ pub fn parse(m: &[u8]) -> GameData {
             },
         );
     }
-    GameData { thieving }
+    let (spells, magic_weapons) = parse_magic(m);
+    GameData { thieving, spells, magic_weapons }
+}
+
+/// The level a requirement list asks of `skill` ("Magic"); None when it names none.
+fn level_of(reqs: Option<&Value>, skill: &str) -> Option<u32> {
+    reqs?.as_array()?.iter().find_map(|r| {
+        let data = r.get("Data")?;
+        let entity = data.get("Component")?.get("Entity")?.as_str()?;
+        (bare(entity) == skill).then(|| data.get("Level").and_then(Value::as_u64).unwrap_or(0) as u32)
+    })
+}
+
+fn other_skill(reqs: Option<&Value>, skill: &str) -> bool {
+    reqs.and_then(Value::as_array).is_some_and(|a| {
+        a.iter().any(|r| {
+            r.pointer("/Data/Component/Entity").and_then(Value::as_str).is_some_and(|e| bare(e) != skill)
+        })
+    })
+}
+
+/// Every spell of every book (in the order the game lists them) and every staff and wand.
+fn parse_magic(m: &[u8]) -> (Vec<SpellData>, Vec<MagicWeapon>) {
+    let mut spells = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let book_re = regex::bytes::Regex::new(r#""Book": "MelvorBase:(\w+)""#).unwrap();
+    for c in book_re.captures_iter(m) {
+        let at = c.get(0).map_or(0, |g| g.start());
+        let Some(obj) = enclosing(m, at) else { continue };
+        let id = obj.get("Id").and_then(Value::as_str).unwrap_or("").to_string();
+        if id.is_empty() || obj.get("RuneCosts").is_none() || !seen.insert(id.clone()) {
+            continue;
+        }
+        let runes = obj
+            .get("RuneCosts")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|r| Some((bare(r.get("Item")?.as_str()?).to_string(), r.get("Quantity")?.as_i64()?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let max_hit = obj
+            .pointer("/Stats/Stats")
+            .and_then(Value::as_array)
+            .and_then(|a| a.iter().find(|s| s.get("Stat").and_then(Value::as_str) == Some("MelvorBase:SpellMaxHit")))
+            .and_then(|s| s.get("Value").and_then(Value::as_f64))
+            .unwrap_or(0.0);
+        spells.push(SpellData {
+            name: display(&obj),
+            book: bare(&String::from_utf8_lossy(&c[1])).to_string(),
+            level: level_of(obj.get("UnlockRequirements"), "Magic").unwrap_or(1),
+            element: bare(obj.get("Element").and_then(Value::as_str).unwrap_or("")).to_string(),
+            runes,
+            max_hit,
+            id,
+        });
+    }
+    let mut weapons = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let type_re = regex::bytes::Regex::new(r#""Type": "MelvorBase:(Staff|Wand)""#).unwrap();
+    for c in type_re.captures_iter(m) {
+        let at = c.get(0).map_or(0, |g| g.start());
+        let Some(obj) = enclosing(m, at) else { continue };
+        let id = obj.get("Id").and_then(Value::as_str).unwrap_or("").to_string();
+        let Some(eq) = obj.pointer("/Capabilities/MelvorBase:Equipment") else { continue };
+        if id.is_empty() || !seen.insert(id.clone()) {
+            continue;
+        }
+        let reqs = eq.get("Requirements");
+        let level = if other_skill(reqs, "Magic") { 0 } else { level_of(reqs, "Magic").unwrap_or(1) };
+        let element = obj
+            .pointer("/Capabilities/MelvorBase:Weapon/Elements/0")
+            .and_then(Value::as_str)
+            .map(|e| bare(e).to_string())
+            .unwrap_or_default();
+        let rune_bonus = eq
+            .pointer("/Bonuses/Component")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter(|b| b.pointer("/Stat/Name").and_then(Value::as_str) == Some("FlatRuneCost"))
+                    .filter_map(|b| {
+                        let rune = b.pointer("/LocalContext/Rune")?.as_str()?;
+                        Some((bare(rune).to_string(), b.get("Value")?.as_f64()? as i64))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        weapons.push(MagicWeapon {
+            name: display(&obj),
+            level,
+            element,
+            two_handed: eq.get("OccupiesSlots").and_then(Value::as_array).is_some_and(|a| !a.is_empty()),
+            rune_bonus,
+            id,
+        });
+    }
+    (spells, weapons)
 }
 
 #[cfg(test)]
@@ -309,6 +460,35 @@ mod tests {
         assert_eq!(npc.location, "TestTown");
         assert_eq!((npc.xp, npc.interval, npc.damage), (Some(12.0), Some(3000.0), Some(40.0)));
         assert_eq!(npc.uniques, vec!["MelvorBase:TestHat".to_string()]);
+    }
+
+    #[test]
+    fn reads_spells_and_magic_weapons() {
+        // Made-up names: the shape of the game's embedded data, none of its content.
+        let blob = br#"{"Id": "MelvorBase:TestBolt", "DisplayName": "Test Bolt", "Book": "MelvorBase:StandardSpells",
+              "Element": "MelvorBase:Air", "Stats": {"Stats": [{"Stat": "MelvorBase:SpellMaxHit", "Value": 25}]},
+              "RuneCosts": [{"Item": "MelvorBase:AirRune", "Quantity": 2}, {"Item": "MelvorBase:MindRune", "Quantity": 1}],
+              "UnlockRequirements": [{"Type": "MelvorBase:Level", "Data": {"Component": {"Entity": "MelvorBase:Magic"}, "Level": 5}}]}
+            {"Id": "TestWand", "DisplayName": {"Singular": "Test Wand", "Plural": "Test Wands"}, "Capabilities": {
+              "MelvorBase:Equipment": {"Type": "MelvorBase:Weapon", "OccupiesSlots": null,
+                "Requirements": [{"Type": "MelvorBase:Level", "Data": {"Component": {"Entity": "MelvorBase:Magic"}, "Level": 1}}],
+                "Bonuses": {"Component": [{"Stat": {"Name": "FlatRuneCost"}, "Value": -1, "LocalContext": {"Rune": "MelvorBase:AirRune"}}]}},
+              "MelvorBase:Weapon": {"Type": "MelvorBase:Wand", "Elements": ["MelvorBase:Air"]}}}
+            {"Id": "TestStaff", "DisplayName": {"Singular": "Test Staff"}, "Capabilities": {
+              "MelvorBase:Equipment": {"Type": "MelvorBase:Weapon", "OccupiesSlots": ["MelvorBase:Offhand"],
+                "Requirements": [{"Type": "MelvorBase:Level", "Data": {"Component": {"Entity": "MelvorBase:Magic"}, "Level": 75}},
+                                 {"Type": "MelvorBase:Level", "Data": {"Component": {"Entity": "MelvorBase:Slayer"}, "Level": 65}}]},
+              "MelvorBase:Weapon": {"Type": "MelvorBase:Staff", "Elements": ["MelvorBase:Fire"]}}}"#;
+        let (spells, weapons) = parse_magic(blob);
+        assert_eq!(spells.len(), 1);
+        let s = &spells[0];
+        assert_eq!((s.name.as_str(), s.book.as_str(), s.level, s.element.as_str()), ("Test Bolt", "StandardSpells", 5, "Air"));
+        assert_eq!(s.runes, vec![("AirRune".to_string(), 2), ("MindRune".to_string(), 1)]);
+        assert_eq!(s.max_hit, 25.0);
+        assert_eq!(weapons.len(), 2);
+        assert_eq!((weapons[0].name.as_str(), weapons[0].level, weapons[0].two_handed), ("Test Wand", 1, false));
+        assert_eq!(weapons[0].rune_bonus, vec![("AirRune".to_string(), -1)]);
+        assert_eq!((weapons[1].level, weapons[1].two_handed, weapons[1].element.as_str()), (0, true, "Fire"));
     }
 
     #[test]

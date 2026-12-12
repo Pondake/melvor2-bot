@@ -1,0 +1,255 @@
+//! Magic: which spell to cast and which staff or wand to hold for it. The spells, their rune costs and level,
+//! and every staff and wand come from the game's own data (`gamedata`); the runes and weapons owned come from
+//! the save's bank. The spell grid on the Combat page follows the book's order, so a spell's place in the
+//! standard book is its cell.
+//!
+//! The game has two loadouts at the start (Melee, Ranged); a third ("Battle Loadout") is a Shop purchase that
+//! needs Attack, Ranged and Magic 10. Until a loadout named "Magic" exists, Magic is cast from the Ranged
+//! loadout with the staff or wand in place of the bow; the next Ranged turn puts the bow back (`check_bow`).
+
+use std::collections::BTreeMap;
+
+use anyhow::Result;
+use tracing::{info, warn};
+
+use melvor_window::{FrameSource, InputTarget};
+
+use crate::gamedata::{MagicWeapon, SpellData};
+use crate::{Bot, now};
+
+/// What a Magic turn casts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MagicPlan {
+    pub spell: SpellData,
+    /// The spell's cell in the standard book's grid.
+    pub index: usize,
+    pub weapon: MagicWeapon,
+    /// Casts the runes in the bank pay for (i64::MAX when the weapon pays every rune).
+    pub casts: i64,
+}
+
+/// Runes per cast with this weapon (a wand takes one of its element's rune off).
+fn cost_with(spell: &SpellData, weapon: &MagicWeapon) -> Vec<(String, i64)> {
+    spell
+        .runes
+        .iter()
+        .map(|(rune, n)| {
+            let bonus: i64 = weapon.rune_bonus.iter().filter(|(r, _)| r == rune).map(|(_, b)| *b).sum();
+            (rune.clone(), (n + bonus).max(0))
+        })
+        .collect()
+}
+
+fn casts(cost: &[(String, i64)], have: &BTreeMap<String, i64>) -> i64 {
+    cost.iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(rune, n)| have.get(rune).copied().unwrap_or(0) / n)
+        .min()
+        .unwrap_or(i64::MAX)
+}
+
+/// The best standard spell the Magic level allows with runes for at least `min_casts`, and the weapon for it:
+/// among the owned staves and wands the level allows, the one that saves the most runes, then the highest.
+/// Err says why nothing can be cast.
+pub fn plan_magic(
+    spells: &[SpellData],
+    weapons: &[MagicWeapon],
+    level: u32,
+    have: &BTreeMap<String, i64>,
+    owned: &dyn Fn(&MagicWeapon) -> bool,
+    min_casts: i64,
+) -> Result<MagicPlan, String> {
+    let usable: Vec<&MagicWeapon> = weapons.iter().filter(|w| w.level > 0 && w.level <= level && owned(w)).collect();
+    if usable.is_empty() {
+        return Err(format!("no staff or wand for Magic {level} in the bank"));
+    }
+    let mut best: Option<MagicPlan> = None;
+    let mut most: Option<(i64, String)> = None;
+    for (index, spell) in spells.iter().filter(|s| s.book == "StandardSpells").enumerate() {
+        if spell.level > level {
+            continue;
+        }
+        let weapon = usable
+            .iter()
+            .max_by_key(|w| (casts(&cost_with(spell, w), have), w.level))
+            .copied()
+            .cloned()
+            .unwrap_or_default();
+        let n = casts(&cost_with(spell, &weapon), have);
+        if most.as_ref().is_none_or(|(m, _)| n > *m) {
+            most = Some((n, spell.name.clone()));
+        }
+        if n < min_casts {
+            continue;
+        }
+        let better = best.as_ref().is_none_or(|b| (spell.level, spell.max_hit as i64) > (b.spell.level, b.spell.max_hit as i64));
+        if better {
+            best = Some(MagicPlan { spell: spell.clone(), index, weapon, casts: n });
+        }
+    }
+    best.ok_or_else(|| match most {
+        Some((n, name)) => format!("runes for {n} casts of {name} only (want {min_casts})"),
+        None => format!("no spell unlocked at Magic {level}"),
+    })
+}
+
+impl<S: FrameSource + InputTarget> Bot<S> {
+    /// Pieces of an item in the bank by its game id without prefix ("AirRune"), from the save.
+    fn bank_by_id(&mut self, id: &str) -> Option<i64> {
+        self.read_save(30.0);
+        let save = self.save.as_ref()?;
+        save.bank_count(&format!("MelvorBase:{id}")).ok()
+    }
+
+    /// Combat page, the loadout for Magic selected (`loadout`): put the staff or wand on and pick the spell.
+    /// False with `skip_reason` set when nothing can be cast.
+    pub(crate) fn prepare_magic(&mut self, loadout: &str) -> Result<bool> {
+        let data = self.thief.game.get();
+        if data.spells.is_empty() {
+            self.skip_reason = "the game's spell list is still being read".into();
+            return Ok(false);
+        }
+        let level = self.levels.get("Magic").copied().unwrap_or(1);
+        let mut have = BTreeMap::new();
+        for spell in &data.spells {
+            for (rune, _) in &spell.runes {
+                if !have.contains_key(rune) {
+                    let n = self.bank_by_id(rune).unwrap_or(0);
+                    have.insert(rune.clone(), n);
+                }
+            }
+        }
+        let worn = self.rs.magic_weapons.get(loadout).cloned();
+        let mut in_bank = BTreeMap::new();
+        for w in data.magic_weapons.iter().filter(|w| w.level > 0 && w.level <= level) {
+            if let Some(n) = self.bank_by_id(&w.id) {
+                in_bank.insert(w.name.clone(), n);
+            }
+        }
+        // A worn staff or wand leaves a placeholder with 0 in the bank: that counts too (the bank panel tells
+        // whether it is worn on this loadout when it is put on).
+        let owned = |w: &MagicWeapon| in_bank.contains_key(&w.name) || worn.as_deref() == Some(w.name.as_str());
+        let min_casts = self.sub_num("magic", "min_casts", 50.0) as i64;
+        let plan = match plan_magic(&data.spells, &data.magic_weapons, level, &have, &owned, min_casts) {
+            Ok(p) => p,
+            Err(why) => {
+                self.skip_reason = format!("Magic: {why}");
+                return Ok(false);
+            }
+        };
+        let casts = if plan.casts == i64::MAX { "no runes needed".to_string() } else { format!("runes for {} casts", plan.casts) };
+        info!("magic: {} with {} on {loadout} ({casts})", plan.spell.name, plan.weapon.name);
+        for attempt in 0..2 {
+            if self.rs.magic_weapons.get(loadout) != Some(&plan.weapon.name) || attempt > 0 {
+                if !self.put_on_magic_weapon(loadout, &plan.weapon.name)? {
+                    self.skip_reason = format!("Magic: {} could not be put on", plan.weapon.name);
+                    return Ok(false);
+                }
+                self.g.open_combat()?;
+            }
+            if self.g.select_spell(plan.index, &plan.spell.name)? {
+                let doing = format!("{} with {}", plan.spell.name, plan.weapon.name);
+                if self.combat.magic_doing != doing {
+                    self.event("activity", &format!("Magic: casting {doing} ({casts})"));
+                    self.combat.magic_doing = doing;
+                }
+                return Ok(true);
+            }
+            warn!("magic: {} did not stick with {} remembered on {loadout}", plan.spell.name, plan.weapon.name);
+            self.rs.magic_weapons.remove(loadout);
+        }
+        self.skip_reason = format!("Magic: the spell {} could not be selected", plan.spell.name);
+        Ok(false)
+    }
+
+    /// Put a staff or wand on the selected loadout from the bank, unless the bank says it is worn there.
+    fn put_on_magic_weapon(&mut self, loadout: &str, name: &str) -> Result<bool> {
+        if !self.g.open_bank()? {
+            return Ok(false);
+        }
+        let info = self.g.gear_panel(name)?;
+        self.g.clear_bank_search()?;
+        let done = if info.as_ref().is_some_and(|i| i.worn) {
+            true
+        } else {
+            let put = self.g.equip_gear(name, None)?;
+            if put {
+                self.event("gear", &format!("{name} put on the {loadout} loadout"));
+            }
+            put
+        };
+        if done {
+            self.rs.magic_weapons.insert(loadout.to_string(), name.to_string());
+            self.rs.magic_weapon_at = now();
+            self.save_state();
+        }
+        Ok(done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spell(name: &str, level: u32, element: &str, runes: &[(&str, i64)], max_hit: f64) -> SpellData {
+        SpellData {
+            id: name.replace(' ', ""),
+            name: name.into(),
+            book: "StandardSpells".into(),
+            level,
+            element: element.into(),
+            runes: runes.iter().map(|(r, n)| (r.to_string(), *n)).collect(),
+            max_hit,
+        }
+    }
+
+    fn weapon(name: &str, level: u32, bonus: &[(&str, i64)]) -> MagicWeapon {
+        MagicWeapon {
+            id: name.replace(' ', ""),
+            name: name.into(),
+            level,
+            element: name.split(' ').next().unwrap_or("").into(),
+            two_handed: name.ends_with("Staff"),
+            rune_bonus: bonus.iter().map(|(r, n)| (r.to_string(), *n)).collect(),
+        }
+    }
+
+    fn book() -> Vec<SpellData> {
+        vec![
+            spell("Air Strike", 1, "Air", &[("AirRune", 2), ("MindRune", 1)], 25.0),
+            spell("Water Strike", 5, "Water", &[("WaterRune", 2), ("MindRune", 1)], 25.0),
+            spell("Earth Strike", 10, "Earth", &[("EarthRune", 2), ("MindRune", 1)], 25.0),
+        ]
+    }
+
+    fn runes(list: &[(&str, i64)]) -> BTreeMap<String, i64> {
+        list.iter().map(|(r, n)| (r.to_string(), *n)).collect()
+    }
+
+    #[test]
+    fn the_wand_of_the_spells_element_saves_runes() {
+        let weapons = vec![weapon("Air Wand", 1, &[("AirRune", -1)]), weapon("Water Wand", 1, &[("WaterRune", -1)])];
+        let have = runes(&[("AirRune", 105), ("MindRune", 2169), ("WaterRune", 175)]);
+        let plan = plan_magic(&book(), &weapons, 1, &have, &|_| true, 50).unwrap();
+        assert_eq!((plan.spell.name.as_str(), plan.index, plan.weapon.name.as_str(), plan.casts), ("Air Strike", 0, "Air Wand", 105));
+        // Magic 5: Water Strike is higher; with the Water Wand 175 Water Runes pay 175 casts.
+        let plan = plan_magic(&book(), &weapons, 5, &have, &|_| true, 50).unwrap();
+        assert_eq!((plan.spell.name.as_str(), plan.index, plan.weapon.name.as_str(), plan.casts), ("Water Strike", 1, "Water Wand", 175));
+    }
+
+    #[test]
+    fn too_few_runes_falls_back_or_says_why() {
+        let weapons = vec![weapon("Air Wand", 1, &[("AirRune", -1)])];
+        let have = runes(&[("AirRune", 500), ("MindRune", 2169), ("WaterRune", 20)]);
+        // Water Strike pays 10 casts only: Air Strike it is.
+        let plan = plan_magic(&book(), &weapons, 5, &have, &|_| true, 50).unwrap();
+        assert_eq!(plan.spell.name, "Air Strike");
+        let err = plan_magic(&book(), &weapons, 5, &runes(&[("AirRune", 10), ("MindRune", 5)]), &|_| true, 50).unwrap_err();
+        assert!(err.contains("5 casts of Air Strike"), "{err}");
+        let err = plan_magic(&book(), &weapons, 5, &have, &|_| false, 50).unwrap_err();
+        assert!(err.contains("no staff or wand"), "{err}");
+        // A staff above the level is no use.
+        let err = plan_magic(&book(), &[weapon("Air Staff", 20, &[])], 5, &have, &|_| true, 50).unwrap_err();
+        assert!(err.contains("no staff or wand"), "{err}");
+    }
+}

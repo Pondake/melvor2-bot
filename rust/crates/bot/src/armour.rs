@@ -79,21 +79,7 @@ pub fn tier_bar(tier: &str) -> String {
 /// Which combat styles the rotation fights with: gear is only made and put on for those. An enabled Combat
 /// step is melee unless it names another loadout ("loadout": "Ranged" / "Magic", or the target).
 pub fn combat_styles(rotation: &[Step]) -> BTreeSet<&'static str> {
-    rotation
-        .iter()
-        .filter(|a| a.skill == "Combat" && a.is_enabled())
-        .map(|a| {
-            let loadout = a.rest.get("loadout").and_then(Value::as_str).unwrap_or("");
-            let named = format!("{loadout} {}", a.target.as_deref().unwrap_or("")).to_lowercase();
-            if named.contains("ranged") {
-                "Ranged"
-            } else if named.contains("mag") {
-                "Magic"
-            } else {
-                "Melee"
-            }
-        })
-        .collect()
+    rotation.iter().filter(|a| a.skill == "Combat" && a.is_enabled()).map(crate::combat::step_style).collect()
 }
 
 /// Is the bar of this tier what a rotation step gathers ("Smithing: Mithril Bar", or an "until" step on it)?
@@ -224,6 +210,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             {
                 self.check_ranged_armour(&mut changed)?;
                 self.check_bow(&mut changed)?;
+                self.rs.magic_weapons.remove("Ranged"); // the bow is back on
             }
             Ok(())
         })();

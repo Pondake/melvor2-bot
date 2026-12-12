@@ -546,7 +546,32 @@ impl SettingsView {
                     });
                     let skill = row.skill.as_str();
                     let own = FIXED_AUTO.contains(&skill);
-                    let target = if own {
+                    let target = if skill == "Combat" {
+                        // The style decides the loadout, the weapon and (Magic) the spell.
+                        row.target.clear();
+                        let style = row.extra.get("loadout").and_then(Value::as_str).unwrap_or("Melee").to_string();
+                        let mut pick = style.clone();
+                        let r = ComboBox::from_id_salt(("style", row.uid))
+                            .selected_text(combat_style_label(&style))
+                            .width(220.0)
+                            .show_ui(ui, |ui| {
+                                for s in ["Melee", "Ranged", "Magic"] {
+                                    ui.selectable_value(&mut pick, s.to_string(), combat_style_label(s));
+                                }
+                            })
+                            .response
+                            .on_hover_text(
+                                "Combat style: Melee follows the Slayer task; Ranged and Magic fight the fixed monster                                  (Settings > Combat). Magic picks the best spell it has runes for and puts on a staff or wand.",
+                            );
+                        if pick != style {
+                            if pick == "Melee" {
+                                row.extra.remove("loadout");
+                            } else {
+                                row.extra.insert("loadout".into(), json!(pick));
+                            }
+                        }
+                        r
+                    } else if own {
                         // These choose by their own rules: say so, an empty grey box looked broken.
                         row.target.clear();
                         let mut shown = auto_target(skill).to_string();
@@ -651,7 +676,8 @@ impl SettingsView {
 
 /// The bot's note for a row: the step of the bot's rotation with the same skill and target.
 fn find_note(snap: &Snapshot, row: &RotRow) -> Option<StepNote> {
-    let target = row.target.trim();
+    let style = row.extra.get("loadout").and_then(Value::as_str).filter(|s| row.skill == "Combat" && *s != "Melee");
+    let target = style.unwrap_or(row.target.trim());
     let j = snap.steps.iter().position(|(s, tg, _)| *s == row.skill && (tg == target || (tg.is_empty() && target.starts_with("auto"))))?;
     snap.notes.get(j).cloned().flatten()
 }
@@ -752,4 +778,13 @@ fn card(ui: &mut Ui, t: &Theme, add: impl FnOnce(&mut Ui)) {
 
 fn read_json(path: &Path) -> Value {
     melvor_store::load(path).unwrap_or_else(|_| Value::Object(Default::default()))
+}
+
+/// What a Combat row's style box shows.
+fn combat_style_label(style: &str) -> &'static str {
+    match style {
+        "Ranged" => "Ranged: fixed monster",
+        "Magic" => "Magic: best spell, fixed monster",
+        _ => "Melee: Slayer task",
+    }
 }

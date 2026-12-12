@@ -32,6 +32,7 @@ mod fishing;
 pub mod gamedata;
 mod gear;
 mod learn;
+mod magic;
 mod makes;
 mod money;
 mod quest;
@@ -311,6 +312,12 @@ pub struct RustState {
     /// Monster -> when and why it was left (ate the food too fast, HP within one hit).
     #[serde(default)]
     pub too_hard: BTreeMap<String, TooHard>,
+    /// Loadout -> the staff or wand the bot put on it for Magic ("Ranged" hosts Magic until a "Magic" loadout
+    /// exists; the next Ranged turn puts the bow back).
+    #[serde(default)]
+    pub magic_weapons: BTreeMap<String, String>,
+    #[serde(default)]
+    pub magic_weapon_at: f64,
     /// Weapon type -> stance -> the melee skills it trains, from the stance tooltips.
     #[serde(default)]
     pub stance_map: BTreeMap<String, BTreeMap<String, Vec<String>>>,
@@ -385,7 +392,15 @@ pub fn card_mismatch(want: &str, detail: &str) -> bool {
 
 /// "Mining best": a step's skill and target, as the window and the skip notes name it.
 pub fn step_key(step: &Step) -> String {
-    format!("{} {}", step.skill, step.target.as_deref().unwrap_or("")).trim().to_string()
+    format!("{} {}", step.skill, step_target(step)).trim().to_string()
+}
+
+/// A step's target as the window names it: a Ranged or Magic Combat step by its style.
+pub fn step_target(step: &Step) -> String {
+    match combat::step_style(step) {
+        style @ ("Ranged" | "Magic") if step.skill == "Combat" => style.to_string(),
+        _ => step.target.clone().unwrap_or_default(),
+    }
 }
 
 /// The item an "until" step counts: `item`, else its target. A tree card gives logs ("Teak Tree" counts "Teak Log").
@@ -688,13 +703,22 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.levels.get(skill).copied()
     }
 
-    /// How much longer (or shorter) a turn of `skill` is than its configured minutes: compared with the
+    /// The level a step trains: a Ranged or Magic Combat step goes by that skill, other Combat steps by the
+    /// lowest melee skill.
+    fn step_rank(&self, step: &Step) -> Option<u32> {
+        match (step.skill.as_str(), combat::step_style(step)) {
+            ("Combat", "Ranged") => self.levels.get("Ranged").copied(),
+            ("Combat", "Magic") => self.levels.get("Magic").copied(),
+            _ => self.skill_rank(&step.skill),
+        }
+    }
+
+    /// How much longer (or shorter) a turn of `step` is than its configured minutes: compared with the
     /// middle level of the rotation, as the square root of the ratio and within 0.6 to 1.6 times.
-    pub fn level_factor(&self, skill: &str) -> (f64, Option<u32>) {
-        let level = self.skill_rank(skill);
+    pub fn level_factor(&self, step: &Step) -> (f64, Option<u32>) {
+        let level = self.step_rank(step);
         let Some(level) = level.filter(|_| self.flag("level_scaling", true)) else { return (1.0, level) };
-        let mut ranks: Vec<u32> =
-            self.cfg.rotation.iter().filter(|a| a.is_enabled()).filter_map(|a| self.skill_rank(&a.skill)).collect();
+        let mut ranks: Vec<u32> = self.cfg.rotation.iter().filter(|a| a.is_enabled()).filter_map(|a| self.step_rank(a)).collect();
         ranks.sort_unstable();
         if ranks.len() < 3 {
             return (1.0, Some(level));
@@ -714,7 +738,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         let (mut factor, mut level) = (1.0, None);
         if hi > 0.0 && self.cfg.rotation.len() > 1 {
-            (factor, level) = self.level_factor(&self.current().skill.clone());
+            (factor, level) = self.level_factor(&self.current().clone());
             let floor = self.num("min_turn_minutes", 8.0).min(lo);
             let money = self.turn_money_factor();
             self.duration = ((lo + (hi - lo) * fastrand::f64()) * factor * money).max(floor) * 60.0;
@@ -895,7 +919,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         } else if skill == "Hunting" {
             self.start_hunting(&step)?
         } else if skill == "Combat" {
-            self.start_combat()?
+            self.start_combat(&step)?
         } else if RECIPE_SKILLS.contains(&skill) {
             self.start_recipe_skill(&step)?
         } else {
@@ -1189,7 +1213,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 .cfg
                 .rotation
                 .iter()
-                .map(|s| (s.skill.clone(), s.target.clone().unwrap_or_default(), s.is_enabled()))
+                .map(|s| (s.skill.clone(), step_target(s), s.is_enabled()))
                 .collect(),
             idx: self.idx,
             started_at: self.started_at,

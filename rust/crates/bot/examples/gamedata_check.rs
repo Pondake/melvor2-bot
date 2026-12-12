@@ -4,10 +4,17 @@ fn main() -> anyhow::Result<()> {
     let t = std::time::Instant::now();
     let rust = melvor_bot::gamedata::parse(&std::fs::read(&exe)?);
     println!("parsed {} targets in {:.1} s", rust.thieving.len(), t.elapsed().as_secs_f64());
+    for s in rust.spells.iter().take(8) {
+        println!("spell {} {} lvl {} {} {:?} max {}", s.book, s.name, s.level, s.element, s.runes, s.max_hit);
+    }
+    for w in rust.magic_weapons.iter().take(14) {
+        println!("weapon {} lvl {} {} 2h {} {:?}", w.name, w.level, w.element, w.two_handed, w.rune_bonus);
+    }
+    println!("{} spells, {} weapons", rust.spells.len(), rust.magic_weapons.len());
     let cache = melvor_store::data_dir().join("logs").join("gamedata.json");
     let py: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(cache)?)?;
     let py: melvor_bot::gamedata::GameData = serde_json::from_value(py["data"].clone())?;
-    println!("python cache {} targets, equal: {}", py.thieving.len(), py == rust);
+    println!("cached {} targets, equal: {}", py.thieving.len(), py.thieving == rust.thieving);
     for (k, v) in &rust.thieving {
         if py.thieving.get(k) != Some(v) {
             println!("differs: {k}");
