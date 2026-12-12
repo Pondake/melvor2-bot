@@ -158,6 +158,17 @@ behaviour they describe holds for the Rust bot.
   allows (tiers from the Fletching recipe index, levels from the recipe or `BOW_GUESS`), fletched when missing;
   a bow from elsewhere stays on. `ammo.arrows` "best" (default) follows the Ranged level (`best_arrows`).
   A Shop item with bow/arrow/quiver/ranged in its name gets one journal note (`ranged_shop_seen`).
+- Combat styles (2026-12-12): a Combat step names its style with `"loadout": "Ranged"` / `"Magic"` (the GUI row has a
+  style box; Melee is the default). The game has only the loadouts Melee and Ranged; a third ("Battle Loadout", Shop >
+  Combat Upgrades, Attack/Ranged/Magic 10 and 10K GP) is bought by the user and named "Magic". Until then Magic is cast
+  from the Ranged loadout: `prepare_magic` puts on the staff or wand of the best standard spell the Magic level and the
+  runes in the save allow (`plan_magic`, spells and weapons from the game exe, `magic.min_casts` 50) and selects it in
+  the Magic Spells tab (`select_spell`: the cell turns green; spells can only be picked with a staff or wand on). The
+  next Ranged turn sees "Combat Style Magic" in the stats tab (`combat_style`) and puts the bow back (`check_bow`).
+  A worn wand leaves a 0 placeholder in the bank: that counts as owned. Ranged and Magic steps fight the fixed monster
+  (`combat.area` / `combat.monster`), not the Slayer task, and their turn length follows their own level.
+- Named recipe steps ("only" or until): the best match only. "Fire Rune" scores 0.82 against "Air Rune", and an "Air
+  Rune only" step made Fire Runes; a running other recipe of the skill no longer counts as doing the step.
 - Gear only for the styles the rotation fights with (`combat_styles`): an enabled Combat step means melee
   ("loadout": "Ranged"/"Magic" or the target names another style); without one the armour check does not run.
 - Sacrificial Anvil (a Smithing step with "anvil": true, the Anvil tick in its row): outputs are destroyed
