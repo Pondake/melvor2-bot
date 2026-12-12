@@ -381,11 +381,19 @@ impl<S: FrameSource> Game<S> {
         let clean = !found.is_empty();
         if found.is_empty() {
             // No clean read: the loose line reads (minutes are the anchor) are better than nothing.
-            for ln in &lines {
-                if let Some(secs) = timer_seconds(&ln.text) {
-                    found.push(secs);
-                    seen.push(format!("{:?} at x {:.2}", ln.text.trim(), ln.cx() as f64 / self.frame()?.width().max(1) as f64));
+            let width = self.frame()?.width().max(1) as f64;
+            let loose: Vec<(&Line, f64)> = lines.iter().filter_map(|ln| timer_seconds(&ln.text).map(|s| (ln, s))).collect();
+            for (ln, secs) in &loose {
+                let x = ln.cx() as f64 / width;
+                // "17s" at x 0.32 beside "4h 58m 17s" at x 0.31: the tail of a longer timer, read on its own. It
+                // called the bot back within a minute for nothing.
+                let fragment = !ln.text.contains('m')
+                    && loose.iter().any(|(o, _)| o.text.contains('m') && (o.cx() as f64 / width - x).abs() < 0.04);
+                if fragment {
+                    continue;
                 }
+                found.push(*secs);
+                seen.push(format!("{:?} at x {:.2}", ln.text.trim(), x));
             }
         }
         let now = unix_now();
