@@ -256,10 +256,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// HP under which the bot eats itself, next to the game's own auto-eat.
     pub(crate) fn backup_eat_limit(&mut self, v: &Vitals, eat_below_pct: f64) -> Result<f64> {
         let hp_max = v.hp_max.unwrap_or(0);
-        let (auto, mut max_hit) = self.g.hp_markers(v.hp, hp_max)?;
+        let (mut auto, mut max_hit) = self.g.hp_markers(v.hp, hp_max)?;
         self.sync_bar_extent();
         if auto.is_some_and(|a| a > 0) {
             self.thief.auto_line = auto;
+        } else if self.thief.auto_line.is_some_and(|a| hp_max == 0 || a < hp_max) {
+            // The white auto-eat line is missed every other look (Evil Plant, 2026-12-12): the limit then fell
+            // from 104 to 12 HP and the log flipped every second. The line follows the food, not the look.
+            auto = self.thief.auto_line;
         }
         // The max-hit marker is not always read: at a Crafting Stall it came back as None, the limit fell to
         // the auto-eat line (97 of 400), and a hit of up to 109 killed the character (2026-12-06 09:42). A
