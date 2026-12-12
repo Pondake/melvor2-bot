@@ -175,7 +175,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let t = now();
         let skill = self.current().skill.clone();
         let fighting = skill == "Combat" && self.status.as_ref().is_some_and(|st| st.skill.as_deref() == Some("Combat"));
-        if fighting {
+        if fighting && !self.fight_may_wait() {
             return Ok(false);
         }
         let mut farm_due = false;

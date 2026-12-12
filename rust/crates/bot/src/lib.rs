@@ -1098,8 +1098,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if skill == "Combat" {
             // A fight is never left alone: a trip to the farm, the bank or the smithy takes longer than a strong
             // monster needs (a Scarecrow took HP from 125 to 58 of 170 during the start-up errands). The errands
-            // wait until the fight is over, and a running fight is not re-checked for a better target.
+            // wait until the fight is over, and a running fight is not re-checked for a better target. The farm is
+            // the exception when the game's auto-eat covers the monster (`fight_may_wait`).
             self.tend_fight()?;
+            if self.fighting() {
+                self.farm_errand()?;
+            }
             return Ok(());
         }
         // The errands come after the activity: smithy, farm and ranch, shop.

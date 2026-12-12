@@ -240,6 +240,25 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         Ok(None)
     }
 
+    /// May the farm be tended during this fight? Only when the game's own auto-eat covers it: the monster's
+    /// highest hit seen is at most half the auto-eat line, HP is at 60% or more and the Combat slot holds 20 or
+    /// more food. A rotation of Magic, Ranged and Melee turns (Evil Plant, max hit 11, auto-eat at 103) left the
+    /// ripe plots waiting for two hours.
+    pub(crate) fn fight_may_wait(&mut self) -> bool {
+        let Some(auto) = self.thief.auto_line.filter(|a| *a > 0) else { return false };
+        let names = [self.status.as_ref().map(|s| s.detail.clone()).unwrap_or_default(), self.target_name.clone()];
+        let Some(hit) = names
+            .iter()
+            .filter(|n| !n.is_empty())
+            .find_map(|n| self.rs.max_hits.iter().find(|(k, _)| similar(k, n) >= 0.85).map(|(_, m)| *m))
+        else {
+            return false;
+        };
+        let hp_ok = matches!((self.combat.last_hp, self.combat.last_hp_max), (Some(h), Some(m)) if m > 0 && h * 10 >= m * 6);
+        let food_ok = self.slot_food("Combat").is_some_and(|f| f >= 20);
+        hit * 2 <= auto && hp_ok && food_ok
+    }
+
     fn combat_hard(&self, monster: &str) -> Option<String> {
         too_hard_now(&self.rs.too_hard, monster, now(), self.sub_num("combat", "too_hard_hours", 24.0))
     }
