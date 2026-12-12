@@ -188,6 +188,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let mut missing = Vec::new();
         for skill in skills {
             let name = jar_name(&skill);
+            // Put on within the last day, or its slot still locked: no bank search (four searches of about 13 s
+            // each found "not found" every round for a jar sitting on the Toolbelt).
+            let t = now();
+            if t - self.rs.jars_on.get(&skill).copied().unwrap_or(0.0) < assume_worn
+                || t - self.rs.jars_locked.get(&skill).copied().unwrap_or(0.0) < 24.0 * 3600.0
+            {
+                continue;
+            }
             if !self.g.open_bank()? {
                 return Ok(());
             }
@@ -207,13 +215,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 continue;
             }
             // Not in the bank: on the Toolbelt (no placeholder, so the bank shows nothing), or used up. A jar
-            // put on in the last day counts as worn; after that a new one is made.
-            let t = now();
-            if t - self.rs.jars_on.get(&skill).copied().unwrap_or(0.0) < assume_worn
-                || t - self.rs.jars_locked.get(&skill).copied().unwrap_or(0.0) < 24.0 * 3600.0
-            {
-                continue;
-            }
+            // put on in the last day counts as worn (above); after that a new one is made.
             missing.push(skill);
         }
         self.save_state();
