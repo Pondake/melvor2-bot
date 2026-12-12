@@ -479,8 +479,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         let attack = self.levels.get("Attack").copied().unwrap_or(1);
         let tiers: Vec<&str> = ARMOUR_TIERS.iter().filter(|(t, l)| *l <= attack + 10 && *t != "Stone").map(|(t, _)| *t).collect();
+        // A worn weapon leaves a 0 stack in the bank: a name the save has no stack for at all was never owned
+        // and is not looked up (25 bank searches took six minutes, every armour check).
+        let stacks = self.bank_stacks();
         for tier in tiers.iter().rev() {
             for kind in WEAPON_TYPES {
+                let name = format!("{tier} {kind}");
+                if stacks.as_ref().is_some_and(|st| !st.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name))) {
+                    continue;
+                }
                 if !self.g.open_bank()? {
                     return Ok(None);
                 }
