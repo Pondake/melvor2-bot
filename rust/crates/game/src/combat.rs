@@ -519,6 +519,10 @@ impl<S: FrameSource + InputTarget> Game<S> {
         let img = self.snap()?;
         let ok = spell_cell_green(&img, cx, cy, &px);
         info!("combat: spell {name} {}", if ok { "selected" } else { "did not stick (no staff or wand on?)" });
+        if !ok {
+            // Water and Earth Strike never stuck at Magic 8 to 17 while Air Strike does: keep the grid to see why.
+            self.keep_picture("spell_not_selected.png");
+        }
         Ok(ok)
     }
 
