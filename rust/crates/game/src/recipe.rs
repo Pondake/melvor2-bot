@@ -51,6 +51,16 @@ re!(FIREMAKING_LEVEL, r"(?i)Firemaking Level\s*(\d+)");
 re!(NOT_A_LOG, r"(?i)choose|recipe|firemaking|level|^logs$|lanterns");
 re!(INTERVAL, r"(\d+)[.,](\d{2})\s*s\b");
 
+/// The recipe named `name`: the best match, with the same first and last word. "Studded Leather Boots" scores
+/// 0.86 against "Studded Leather Body": the first match above the cut made Boots for the Body slot, twice.
+pub fn best_recipe(recipes: Vec<Recipe>, name: &str) -> Option<Recipe> {
+    let last = |s: &str| s.split_whitespace().last().unwrap_or("").to_lowercase();
+    recipes
+        .into_iter()
+        .filter(|r| crate::text::same_item(&r.name, name, 0.85) && crate::text::similar(&last(&r.name), &last(name)) >= 0.75)
+        .max_by(|a, b| crate::text::similar(&a.name, name).total_cmp(&crate::text::similar(&b.name, name)))
+}
+
 /// One recipe card.
 #[derive(Debug, Clone)]
 pub struct Recipe {
@@ -623,7 +633,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         if !self.open_skill(skill)? {
             return Ok(0);
         }
-        let Some(r) = self.category_recipes(skill, category)?.into_iter().find(|r| similar(&r.name, recipe_name) >= 0.85) else {
+        let Some(r) = best_recipe(self.category_recipes(skill, category)?, recipe_name) else {
             info!("{skill}: no recipe {recipe_name} in {category}");
             return Ok(0);
         };
@@ -837,6 +847,16 @@ impl<S: FrameSource + InputTarget> Game<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn body_is_not_boots() {
+        let line = Line { text: String::new(), x: 0, y: 0, w: 1, h: 1 };
+        let cards = |names: &[&str]| names.iter().map(|n| Recipe::new(n, "Leather Armour", line.clone(), 1)).collect::<Vec<_>>();
+        let pick = best_recipe(cards(&["Studded Leather Boots", "Studded Leather Body"]), "Studded Leather Body");
+        assert_eq!(pick.map(|r| r.name), Some("Studded Leather Body".to_string()));
+        // Body not read: no Boots instead.
+        assert!(best_recipe(cards(&["Studded Leather Boots"]), "Studded Leather Body").is_none());
+    }
 
     #[test]
     fn components_like_opencv() {

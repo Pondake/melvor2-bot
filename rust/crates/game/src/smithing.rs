@@ -15,7 +15,7 @@ use tracing::{debug, warn};
 use crate::nav::PAGE_SETTLE;
 use crate::recipe::Recipe;
 use crate::small::parse_amount;
-use crate::text::{find, norm, same_item, similar};
+use crate::text::{find, norm, similar};
 use crate::Game;
 
 static ENDS_IN_BAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bbar$").unwrap());
@@ -184,15 +184,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         if !self.open_skill(skill)? {
             return Ok(None);
         }
-        // The best match, and the last word must agree too: "Studded Leather Boots" scores 0.86 against "Studded
-        // Leather Body", and the first match above the cut made Boots for the Body slot.
-        let last = |s: &str| s.split_whitespace().last().unwrap_or("").to_lowercase();
-        let Some(recipe) = self
-            .category_recipes(skill, category)?
-            .into_iter()
-            .filter(|r| same_item(&r.name, name, 0.85) && similar(&last(&r.name), &last(name)) >= 0.75)
-            .max_by(|a, b| similar(&a.name, name).total_cmp(&similar(&b.name, name)))
-        else {
+        let Some(recipe) = crate::recipe::best_recipe(self.category_recipes(skill, category)?, name) else {
             return Ok(None);
         };
         let mut card = self.find_named_card(&recipe.name)?;
