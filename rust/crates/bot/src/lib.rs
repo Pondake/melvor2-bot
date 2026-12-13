@@ -486,6 +486,8 @@ pub struct Bot<S: FrameSource + InputTarget> {
     yielded_at: f64,
     /// When vials were last made for Herblore (at most hourly).
     vials_tried: f64,
+    /// The all-potions step looked at its stock then.
+    potions_look: f64,
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -548,6 +550,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             pick_seen: (String::new(), 0.0),
             yielded_at: 0.0,
             vials_tried: 0.0,
+            potions_look: 0.0,
         }
     }
 
@@ -823,6 +826,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     /// The goal of an "until" step, when the bank holds it: (pieces, goal).
     fn until_reached(&mut self, step: &Step) -> Option<(i64, i64)> {
+        if recipes::all_potions_step(step) {
+            return None; // the step itself picks the short potions and ends when none is left (`tend_potions`)
+        }
         let goal = step.rest.get("until").and_then(Value::as_i64)?;
         let item = until_item(step);
         if goal <= 0 || item.is_empty() {
@@ -1058,6 +1064,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             if !saved {
                 self.levels.insert(skill.clone(), level);
             }
+        }
+        if recipes::all_potions_step(self.current())
+            && self.tend_potions(&self.current().clone())?
+        {
+            return Ok(());
         }
         if self.current().rest.contains_key("until")
             && self.cfg.rotation.len() > 1

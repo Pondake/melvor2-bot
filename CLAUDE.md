@@ -529,6 +529,11 @@ behaviour they describe holds for the Rust bot.
   purchase rests 4 h (`shop_failed`). The journal names the currency (GP or coins).
 - Status bar: the first word that reads as a skill is the skill ("Herblore | Fishing Potion P1-A");
   the best match anywhere let "Fishing" win and Herblore was restarted every minute.
+- Herblore target "all potions" (2026-12-13): one step keeps every potion stocked. Per potion (name without the tier
+  code, `potion_base`) the highest recipe with its first ingredient, shortest stock first; `until` is the pieces per
+  potion (`POTION_GOAL` 50 without it), counted from the save: bank plus every Toolbelt slot (`Save::toolbelt`).
+  `tend_potions` moves to the next short potion every 2 min once the running one is stocked and ends the step when
+  none is left; each new potion resets the gear clock, so the next errand round puts it on the skill's Potion slot.
 - Potions are Toolbelt items (slot "<Skill> Potion"): "Potion" is in `TOOLBELT_WORDS`, and
   "Toolbelt" in a description makes the item kind gear. Their panel names no slot up top: the skill
   comes from "Equip To: <Skill> Potion". A potion is used up, so when its slot holds the same potion

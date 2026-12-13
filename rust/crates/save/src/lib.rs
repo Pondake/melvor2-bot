@@ -302,6 +302,25 @@ impl Save {
         Ok(out)
     }
 
+    /// Every filled Toolbelt slot of every skill: (skill, slot, item id, quantity). Per skill: a count, then per
+    /// slot its name and a region (quantity, has item, item id when it has one).
+    pub fn toolbelt(&self) -> Vec<(String, String, String, i32)> {
+        let mut out = Vec::new();
+        for (id, comps) in &self.entities {
+            let Some(data) = comps.get("Toolbelt") else { continue };
+            let mut r = Reader::new(data);
+            let Ok(n) = r.count() else { continue };
+            for _ in 0..n {
+                let (Ok(slot), Ok(mut body)) = (r.string(), r.region()) else { break };
+                let (Ok(quantity), Ok(has)) = (body.i32(), body.bool()) else { break };
+                if has && let Ok(item) = body.string() {
+                    out.push((id.trim_start_matches(NS).to_string(), slot.trim_start_matches(NS).to_string(), item, quantity));
+                }
+            }
+        }
+        out
+    }
+
     /// The player's current hitpoints (one pool for every activity). The maximum is a computed stat and
     /// is not in the save.
     pub fn hp(&self) -> Result<i32> {
@@ -407,6 +426,31 @@ mod tests {
         let eq = save.equipped().unwrap();
         assert_eq!(eq.len(), 2);
         assert_eq!(eq[0], ("Ammo".to_string(), "MelvorBase:SteelArrows".to_string(), 597));
+    }
+
+    #[test]
+    fn toolbelt_slots() {
+        // As the game writes it (Fishing, 2026-12-13): count, then per slot its name and a region (quantity, has
+        // item, item).
+        let mut data = 2i32.to_le_bytes().to_vec();
+        data.push(24);
+        data.extend_from_slice(b"MelvorBase:FishingPotion");
+        data.extend_from_slice(&5i32.to_le_bytes());
+        data.extend_from_slice(&(-1i32).to_le_bytes());
+        data.push(0);
+        let item = b"MelvorBase:FishingPotionPIA";
+        let mut body = 168i32.to_le_bytes().to_vec();
+        body.push(1);
+        body.push(item.len() as u8);
+        body.extend_from_slice(item);
+        data.push(22);
+        data.extend_from_slice(b"MelvorBase:FishingTool");
+        data.extend_from_slice(&(body.len() as i32).to_le_bytes());
+        data.extend(body);
+        let mut save = Save::default();
+        save.entities.entry(format!("{NS}Fishing")).or_default().insert("Toolbelt".into(), data);
+        let tb = save.toolbelt();
+        assert_eq!(tb, vec![("Fishing".to_string(), "FishingTool".to_string(), "MelvorBase:FishingPotionPIA".to_string(), 168)]);
     }
 
     #[test]

@@ -834,6 +834,24 @@ impl<S: FrameSource + InputTarget> Game<S> {
         Ok(true)
     }
 
+    /// A recipe page with a running Create: press its Stop (looked for wide, a few tries). True when `skill`
+    /// no longer runs.
+    pub fn stop_creating(&mut self, skill: &str) -> Result<bool> {
+        if !self.open_skill(skill)? {
+            return Ok(false);
+        }
+        for _ in 0..3 {
+            if let Some(stop) = find(&self.read_union(0.57, 0.55, 1.0, 0.99)?, "Stop", 0.85).cloned() {
+                self.click(&stop, &format!("stop {skill}"), PAGE_SETTLE, true)?;
+            }
+            if self.status()?.skill.as_deref() != Some(skill) {
+                return Ok(true);
+            }
+            pause(1.0);
+        }
+        Ok(false)
+    }
+
     /// Firemaking page open: press Stop Burning.
     pub fn stop_burning(&mut self) -> Result<bool> {
         let Some(stop) = find_vs(&self.read(0.40, 0.70, 0.85, 0.97, 1.0)?, "Stop Burning", "Start Burning", 0.8).cloned() else {

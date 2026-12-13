@@ -389,6 +389,7 @@ pub fn target_help(skill: &str) -> &'static str {
         "Fishing" => "auto: most xp, food fish while good food runs low. food: always the fish that heals most. xp: most xp only. Or pick a spot by name, or a fish (Raw Lobster): the spot that gives it; with until, the bank count of that raw fish.",
         "Thieving" => "auto: most xp at your minimum success chance. uniques: the NPC whose unique item you do not have yet (most xp first), then auto. safest: the highest chance. min 70%: your own minimum for this step. Or pick an NPC by name (Herbalist).",
         "Cooking" => "auto: the best-healing food there is fish for. Or pick a recipe by name (Lobster).",
+        "Herblore" => "all potions: keeps every potion in stock, the shortest first, at its highest tier with ingredients; until is the pieces per potion (50 when empty), bank and Toolbelt together. New potions go on every skill's Potion slot at the next gear check. Skipped when no short potion has its ingredients. Or pick a potion by name.",
         _ => "",
     }
 }
@@ -403,6 +404,7 @@ pub fn keywords(skill: &str) -> &'static [&'static str] {
         "Fishing" => &["auto", "food", "xp"],
         "Thieving" => &["auto", "uniques", "safest", "min 70%", "min 90%"],
         "Cooking" => &["auto"],
+        "Herblore" => &["all potions"],
         _ => &[],
     }
 }

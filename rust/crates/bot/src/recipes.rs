@@ -8,6 +8,9 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::Result;
+use std::collections::BTreeMap;
+
+use melvor_game::bank::potion_base;
 use melvor_game::{Recipe, similar};
 use melvor_store::Step;
 use melvor_window::{FrameSource, InputTarget};
@@ -22,6 +25,33 @@ pub const RECIPE_SKILLS: &[&str] = &["Fletching", "Runecrafting", "Crafting", "H
 
 static LEVEL_GOAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)level\s*(\d+)").unwrap());
 static LEVEL_TARGET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^level\s*\d").unwrap());
+/// Herblore target that keeps a stock of every potion: `until` is the pieces per potion (default
+/// `POTION_GOAL`), bank and Toolbelt together.
+pub const ALL_POTIONS: &str = "all potions";
+pub const POTION_GOAL: i64 = 50;
+
+/// Is this the Herblore step that keeps every potion in stock?
+pub fn all_potions_step(step: &Step) -> bool {
+    step.skill == "Herblore" && step.target.as_deref().is_some_and(|t| t.trim().eq_ignore_ascii_case(ALL_POTIONS))
+}
+
+/// The potions to make, most short first: per potion (its name without the tier code) the highest recipe in
+/// reading order that has its first ingredient, while the stock is under `goal`. `stock` is keyed by the same
+/// base name. Returns (stock, recipe).
+pub fn potions_to_make(recipes: &[Recipe], stock: &BTreeMap<String, i64>, goal: i64) -> Vec<(i64, Recipe)> {
+    let mut best: BTreeMap<String, Recipe> = BTreeMap::new();
+    for r in recipes.iter().filter(|r| r.name.contains("Potion") && r.raw >= r.need.max(1)) {
+        best.insert(potion_base(&r.name), r.clone()); // later = higher tier
+    }
+    let mut out: Vec<(i64, Recipe)> = best
+        .into_iter()
+        .map(|(base, r)| (stock.get(&base).copied().unwrap_or(0), r))
+        .filter(|(have, _)| *have < goal)
+        .collect();
+    out.sort_by_key(|(have, _)| *have);
+    out
+}
+
 static CHOOSING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(best|least|random|level\s*\d)").unwrap());
 
 /// Level at which an activity is done: `until_level`, or a target like "level 5".
@@ -210,14 +240,22 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         // A step that makes one named recipe only ("Air Rune" with "only", or an until step) does not count
         // another recipe of the skill as doing it: a resumed "Air Rune only" step went on making Fire Runes.
         let wanted_only = step.target.clone().unwrap_or_default();
-        let only_named = !wanted_only.is_empty()
+        let all_potions = all_potions_step(step);
+        let only_named = !all_potions
+            && !wanted_only.is_empty()
             && !CHOOSING.is_match(&wanted_only)
             && !LEVEL_TARGET.is_match(&wanted_only)
             && (step.rest.get("only").and_then(Value::as_bool).unwrap_or(false) || step.rest.contains_key("until"));
-        if let Some(st) = &self.status
+        if let Some(st) = self.status.clone()
             && st.skill.as_deref() == Some(skill)
         {
-            if !only_named || st.detail.is_empty() || similar(&st.detail, &wanted_only) >= 0.9 {
+            let stocked = all_potions && {
+                let goal = step.rest.get("until").and_then(Value::as_i64).filter(|g| *g > 0).unwrap_or(POTION_GOAL);
+                self.potion_stock().get(&potion_base(&st.detail)).is_some_and(|n| *n >= goal)
+            };
+            if stocked {
+                info!("{skill}: making {}, which is stocked - next potion", st.detail);
+            } else if !only_named || st.detail.is_empty() || similar(&st.detail, &wanted_only) >= 0.9 {
                 info!("{skill}: already making {}", if st.detail.is_empty() { "something" } else { &st.detail });
                 self.target_name = st.detail.clone();
                 return Ok(true);
@@ -231,6 +269,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect());
         let wanted = step.target.clone().unwrap_or_default();
         let categories = match categories {
+            None if all_potions => None, // every category
             // Smithing has 15 categories: a named target reads only the one that makes it.
             None if !wanted.is_empty() && goal_level(step).is_none() => self
                 .recipe_location(&wanted, false)?
@@ -253,10 +292,22 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let enough = self.sub_num("recipes", "min_makes", 100.0) as i64;
         let made = self.rs.recipes_made.get(skill).cloned().unwrap_or_default();
         let mut order = recipe_order(&recipes, &made, enough, &wanted);
+        if all_potions {
+            let goal = step.rest.get("until").and_then(Value::as_i64).filter(|g| *g > 0).unwrap_or(POTION_GOAL);
+            let stock = self.potion_stock();
+            let todo = potions_to_make(&recipes, &stock, goal);
+            let shown: Vec<String> = todo.iter().map(|(n, r)| format!("{} {n}/{goal}", r.name)).collect();
+            info!("Herblore: potions under {goal}: {}", if shown.is_empty() { "none that can be made".into() } else { shown.join(", ") });
+            order = todo.into_iter().map(|(_, r)| r).collect();
+            if order.is_empty() {
+                self.skip_reason = format!("no potion under {goal} with ingredients");
+                return Ok(false);
+            }
+        }
         // A supply or until step, or a Smithing step that names its recipe: that recipe or nothing.
         let named = !wanted.is_empty() && !CHOOSING.is_match(&wanted) && !LEVEL_TARGET.is_match(&wanted);
         let only = step.rest.get("only").and_then(Value::as_bool).unwrap_or(false) || step.rest.contains_key("until");
-        if (only || (skill == "Smithing" && named)) && !wanted.is_empty() {
+        if !all_potions && (only || (skill == "Smithing" && named)) && !wanted.is_empty() {
             order = named_recipes(order, &wanted);
         }
         // A recipe that did not start lacks an ingredient the bot cannot see (only the first is read):
@@ -287,6 +338,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.rs.failed_recipes.remove(&key);
                 self.rs.recipes_made.entry(skill.to_string()).or_default().insert(r.name.clone(), now());
                 self.save_state();
+                if all_potions {
+                    self.gear.gear_at = 0.0; // the next errand round puts the new potions on
+                }
                 return Ok(true);
             }
             self.rs.failed_recipes.insert(key, now());
@@ -295,6 +349,50 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         self.skip_reason = format!("nothing to make for {skill}");
         Ok(false)
+    }
+
+    /// Pieces of every potion (name without the tier code) in the bank and on the Toolbelt, from the save.
+    pub(crate) fn potion_stock(&mut self) -> BTreeMap<String, i64> {
+        self.read_save(30.0);
+        let mut stock: BTreeMap<String, i64> = BTreeMap::new();
+        let Some(save) = self.save.as_ref() else { return stock };
+        let mut add = |item: &str, n: i64| {
+            let name = melvor_save::display_name(item);
+            if name.contains("Potion") && n > 0 {
+                *stock.entry(potion_base(&name)).or_default() += n;
+            }
+        };
+        for s in save.bank().unwrap_or_default() {
+            add(&s.item, s.quantity as i64);
+        }
+        for (_, _, item, n) in save.toolbelt() {
+            add(&item, n as i64);
+        }
+        stock
+    }
+
+    /// The all-potions step while it runs: the potion being made reached the goal -> the next short one, or the
+    /// step ends. True when it acted.
+    pub(crate) fn tend_potions(&mut self, step: &Step) -> Result<bool> {
+        if now() - self.potions_look < 120.0 {
+            return Ok(false);
+        }
+        self.potions_look = now();
+        let goal = step.rest.get("until").and_then(Value::as_i64).filter(|g| *g > 0).unwrap_or(POTION_GOAL);
+        let making = self.status.as_ref().filter(|s| s.skill.as_deref() == Some("Herblore")).map(|s| s.detail.clone());
+        let Some(making) = making.filter(|d| !d.is_empty()) else { return Ok(false) };
+        let have = self.potion_stock().get(&potion_base(&making)).copied().unwrap_or(0);
+        if have < goal {
+            return Ok(false);
+        }
+        info!("Herblore: {have} {} - goal {goal} reached, next potion", potion_base(&making));
+        self.gear.gear_at = 0.0;
+        if !self.start_recipe_skill(step)? {
+            self.g.stop_creating("Herblore")?;
+            let reason = if self.skip_reason.is_empty() { "every potion stocked".to_string() } else { self.skip_reason.clone() };
+            self.next_activity(&reason)?;
+        }
+        Ok(true)
     }
 }
 
@@ -331,6 +429,22 @@ mod tests {
     use super::*;
     use melvor_ocr::Line;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn all_potions_tops_up_the_shortest() {
+        let line = Line { text: String::new(), x: 0, y: 0, w: 1, h: 1 };
+        let r = |n: &str, raw: i64| Recipe::new(n, "Skilling Potions", line.clone(), raw);
+        let recipes = vec![
+            r("Fishing Potion PI-A", 5),
+            r("Fishing Potion P2-A", 3), // higher tier, has ingredients: wins over P1
+            r("Mining Potion PI-A", 0),  // no ingredients: skipped
+            r("Cooking Potion PI-A", 9),
+            r("Fletching Potion PI-A", 9),
+        ];
+        let stock = BTreeMap::from([("Fishing Potion".to_string(), 30), ("Fletching Potion".to_string(), 50)]);
+        let todo: Vec<String> = potions_to_make(&recipes, &stock, 50).into_iter().map(|(_, r)| r.name).collect();
+        assert_eq!(todo, vec!["Cooking Potion PI-A", "Fishing Potion P2-A"]);
+    }
 
     #[test]
     fn anvil_only_for_pure_xp_steps() {
