@@ -247,7 +247,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// more food. A rotation of Magic, Ranged and Melee turns (Evil Plant, max hit 11, auto-eat at 103) left the
     /// ripe plots waiting for two hours.
     pub(crate) fn fight_may_wait(&mut self) -> bool {
-        let Some(auto) = self.thief.auto_line.filter(|a| *a > 0) else { return false };
+        // The auto-eat marker is not read on every bar (after a restart it stayed unread for hours and the farm
+        // waited through two fights): a fifth of max HP is below where the game's auto-eat fires (~23% seen).
+        let Some(auto) = self.thief.auto_line.filter(|a| *a > 0).or_else(|| self.combat.last_hp_max.filter(|m| *m > 0).map(|m| m / 5))
+        else {
+            return false;
+        };
         let names = [self.status.as_ref().map(|s| s.detail.clone()).unwrap_or_default(), self.target_name.clone()];
         let Some(hit) = names
             .iter()
