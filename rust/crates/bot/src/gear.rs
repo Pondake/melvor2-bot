@@ -209,9 +209,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 if !i.can_equip() {
                     // e.g. Combat: its Toolbelt slot is still a Shop purchase
                     self.rs.jars_locked.insert(skill.clone(), now());
-                } else if self.g.equip_gear(&name, None)? && !self.g.dry_run {
+                } else if self.g.equip_gear(&name, Some(&keep_non_jar))? && !self.g.dry_run {
                     self.rs.jars_on.insert(skill.clone(), now());
                     self.event("gear", &format!("Put {name} on the Toolbelt"));
+                } else if i.replaces.is_empty() || keep_non_jar(&i.replaces) {
+                    // The slot holds other gear (a Scarecrow): no jar for this skill, and none made, for a day.
+                    info!("fireflies: {skill}'s Utility slot holds {} - no jar", i.replaces);
+                    self.rs.jars_locked.insert(skill.clone(), now());
                 }
                 continue;
             }
@@ -242,7 +246,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 failed.push(skill);
                 continue;
             }
-            if self.g.equip_gear(&name, None)? {
+            if self.g.equip_gear(&name, Some(&keep_non_jar))? {
                 self.rs.jars_on.insert(skill.clone(), now());
                 made.push(format!("{skill} (put on)"));
             } else {
@@ -266,4 +270,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
 fn jar_name(skill: &str) -> String {
     format!("Fireflies in a Jar ({skill})")
+}
+
+/// A Fireflies jar only goes into a free Utility slot or over a used jar, never over other gear: the Farming jar
+/// took the one Farming Utility slot from the Normal Scarecrow, and the plots lost their pest protection.
+fn keep_non_jar(worn: &str) -> bool {
+    !worn.trim().is_empty() && !worn.to_lowercase().contains("firefl")
 }
