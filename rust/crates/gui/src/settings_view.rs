@@ -585,7 +585,7 @@ impl SettingsView {
                         let help = target_help(skill);
                         if help.is_empty() { r } else { r.on_hover_text(help) }
                     };
-                    let own_rules = OWN_RULES.contains(&skill);
+                    let own_rules = !settings::until_allowed(skill, &row.target);
                     let mode_text = if row.until_mode && !own_rules { "until" } else { "for" };
                     let mode = ui
                         .add_enabled(!own_rules, egui::Button::new(mode_text).min_size(Vec2::new(56.0, 0.0)))
@@ -736,21 +736,29 @@ fn suggest_box(ui: &mut Ui, id: Id, text: &mut String, options: &[String], rules
             ui.set_min_width(width - 16.0);
             ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 let is_rule = |o: &str| rules.contains(&o);
-                let (choose, fixed): (Vec<&String>, Vec<&String>) = shown.into_iter().partition(|o| is_rule(o));
+                let (choose, rest): (Vec<&String>, Vec<&String>) = shown.into_iter().partition(|o| is_rule(o));
+                // Fish (Fishing: "Raw Shrimp") under a heading of their own, below the spots.
+                let (fish, fixed): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|o| o.starts_with("Raw "));
                 let grouped = !rules.is_empty();
                 let head = |ui: &mut Ui, text: &str| {
                     ui.add_space(4.0);
                     ui.label(RichText::new(text).size(12.5).color(ui.visuals().weak_text_color()));
                 };
-                for (n, o) in choose.iter().chain(fixed.iter()).enumerate() {
+                for (n, o) in choose.iter().chain(fixed.iter()).chain(fish.iter()).enumerate() {
                     if grouped && n == 0 && !choose.is_empty() {
                         head(ui, "The bot chooses");
                     }
-                    if grouped && n == choose.len() {
+                    if grouped && n == choose.len() && !fixed.is_empty() {
                         if n > 0 {
                             ui.separator();
                         }
                         head(ui, "A fixed target");
+                    }
+                    if grouped && !fish.is_empty() && n == choose.len() + fixed.len() {
+                        if n > 0 {
+                            ui.separator();
+                        }
+                        head(ui, "A fish (until counts the raw fish)");
                     }
                     let o: &String = o;
                     let item = ui.add(egui::Button::selectable(o == text, o.as_str()).min_size(Vec2::new(width - 28.0, 0.0)));

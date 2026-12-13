@@ -362,6 +362,12 @@ pub const NO_TARGET: &[&str] = &[
 ];
 /// These pick their own target (and have no "until").
 pub const OWN_RULES: &[&str] = &["Fishing", "Cooking", "Firemaking", "Thieving", "Combat"];
+/// Can a row of this skill run "until" a bank count? Not for the skills with their own rules, except a Fishing
+/// row that names a fish ("Raw Shrimp"): it counts that raw fish.
+pub fn until_allowed(skill: &str, target: &str) -> bool {
+    !OWN_RULES.contains(&skill) || (skill == "Fishing" && target.trim().starts_with("Raw "))
+}
+
 /// Of those, the ones without target options in the window.
 pub const FIXED_AUTO: &[&str] = &["Firemaking", "Combat"];
 pub const KNOWN_BARS: &[&str] = &["Copper Bar", "Bronze Bar", "Iron Bar", "Silver Bar", "Steel Bar", "Gold Bar"];
@@ -521,7 +527,7 @@ impl RotRow {
         } else if !target.is_empty() && !["best", "auto"].contains(&target.to_lowercase().as_str()) && !target.to_lowercase().starts_with("auto:") {
             act.insert("target".into(), json!(target)); // "level 5" for a recipe skill, "food" for Fishing, "Herbalist"
         }
-        if self.until_mode && !OWN_RULES.contains(&skill) {
+        if self.until_mode && until_allowed(skill, target) {
             let first = act.get("target").and_then(Value::as_str).and_then(|t| t.split_whitespace().next()).map(str::to_lowercase);
             if first.as_deref().is_none_or(|w| ["best", "least", "random", "smeltable"].contains(&w)) {
                 return Err(format!("Rotation {i}: 'until' needs an item as target (e.g. Coal, Ironsteel Bar)."));
