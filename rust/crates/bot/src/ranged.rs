@@ -75,7 +75,13 @@ pub fn bow_rank(name: &str, tiers: &[String]) -> f64 {
     {
         return i as f64;
     }
-    if name.to_lowercase().contains("bow") { 1000.0 } else { -1.0 }
+    // A bow word ("Longbow", "Crossbow"), not "bow" anywhere: the Rainbow Staff ranked as the best bow and the
+    // Ranged step was skipped for a staff on the Ranged loadout.
+    let bow = words.iter().any(|w| {
+        let w = w.to_lowercase();
+        w.ends_with("bow") && w != "rainbow" && w != "elbow"
+    });
+    if bow { 1000.0 } else { -1.0 }
 }
 
 /// What the Ranged part keeps between runs.
@@ -307,5 +313,13 @@ mod tests {
         assert!(bow_rank("Oak Bow", &tiers) > bow_rank("Normal Bow", &tiers));
         assert_eq!(bow_rank("Shortbow of the Sun", &tiers), 1000.0);
         assert_eq!(bow_rank("Bronze Dagger", &tiers), -1.0);
+    }
+
+    #[test]
+    fn a_rainbow_staff_is_no_bow() {
+        let tiers = vec!["Normal".to_string(), "Oak".to_string(), "Willow".to_string()];
+        assert_eq!(bow_rank("Willow Bow", &tiers), 2.0);
+        assert!(bow_rank("Rainbow Staff", &tiers) < 0.0);
+        assert_eq!(bow_rank("Magic Longbow", &tiers), 1000.0);
     }
 }
