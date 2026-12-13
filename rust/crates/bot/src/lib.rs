@@ -230,6 +230,10 @@ pub struct RustState {
     /// Stall -> when it was last stolen from.
     #[serde(default)]
     pub stall_runs: BTreeMap<String, f64>,
+    /// When the journal last named the plots waiting for seeds (at most every 3 h, also across restarts: four
+    /// restarts in half an hour wrote the same warning four times).
+    #[serde(default)]
+    pub seed_warned: f64,
     /// Own HP bar ends per page (combat, thieving): (left, right, frame width, row y).
     #[serde(default)]
     pub bar_extent: BTreeMap<String, (i32, i32, u32, i32)>,

@@ -49,7 +49,6 @@ pub struct FarmRun {
     badge_look: f64,
     badge_muted_until: f64,
     seed_fix_at: f64,
-    seed_warned: f64,
     ranch_due: bool,
     pub ranch_badge_muted_until: f64,
     last_ranch: f64,
@@ -79,7 +78,6 @@ impl Default for FarmRun {
             badge_look: 0.0,
             badge_muted_until: 0.0,
             seed_fix_at: 0.0,
-            seed_warned: 0.0,
             ranch_due: false,
             ranch_badge_muted_until: 0.0,
             last_ranch: 0.0,
@@ -248,9 +246,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         self.rs.plot_prices = self.g.farm.plot_prices.clone();
         let waiting: Vec<String> = self.g.farm.seedless_crops.iter().cloned().collect();
-        if !waiting.is_empty() && !self.g.dry_run && t - self.farm.seed_warned >= 3.0 * 3600.0 {
+        if !waiting.is_empty() && !self.g.dry_run && t - self.rs.seed_warned >= 3.0 * 3600.0 {
             // Say which plots wait and which seeds the bank has, so a stuck plot is never silent.
-            self.farm.seed_warned = t;
+            self.rs.seed_warned = t;
             let seeds = self.seeds_in_bank();
             let have = if seeds.is_empty() {
                 "no seeds seen".to_string()
