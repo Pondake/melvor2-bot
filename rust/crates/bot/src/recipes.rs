@@ -93,9 +93,17 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.save_state();
         }
         let full = self.bank_full();
+        // A fish an until step keeps a stock of is not cooked ("Fishing Raw Shrimp until 150"): the game cooks
+        // until the fish is gone.
+        let reserved: Vec<String> = recipes.iter().filter(|r| self.until_gathering(&format!("Raw {}", r.name))).map(|r| r.name.clone()).collect();
+        if !reserved.is_empty() {
+            info!("Cooking: not cooking {} (an until step keeps that raw fish)", reserved.join(", "));
+        }
         // With a full bank only food already in stock: a food never made is a new item, and would be lost.
-        let ready: Vec<&Recipe> =
-            recipes.iter().filter(|r| r.raw >= min_raw && (!full || r.stock.unwrap_or(0) > 0)).collect();
+        let ready: Vec<&Recipe> = recipes
+            .iter()
+            .filter(|r| r.raw >= min_raw && (!full || r.stock.unwrap_or(0) > 0) && !reserved.contains(&r.name))
+            .collect();
         if ready.is_empty() {
             self.skip_reason = "nothing to cook".into();
             return Ok(false);
@@ -134,12 +142,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     pub(crate) fn start_firemaking(&mut self) -> Result<bool> {
         let logs = self.g.survey_firemaking()?;
         self.fire_logs = logs.iter().map(|r| (r.name.clone(), r.raw)).collect();
-        let keep = self.sub_num("firemaking", "keep", 200.0) as i64;
+        let base_keep = self.sub_num("firemaking", "keep", 200.0) as i64;
         let min_logs = self.sub_num("firemaking", "min_logs", 10.0) as i64;
-        let Some(best) = logs.iter().rfind(|r| r.raw - keep >= min_logs).cloned() else {
-            self.skip_reason = format!("no logs to burn above the reserve of {keep}");
+        // An until step on a log ("Maple Tree until 1000") raises its reserve to that goal.
+        let keeps: Vec<i64> = logs.iter().map(|r| self.until_goal(&r.name).unwrap_or(0).max(base_keep)).collect();
+        let Some(i) = (0..logs.len()).rev().find(|&i| logs[i].raw - keeps[i] >= min_logs) else {
+            self.skip_reason = format!("no logs to burn above the reserve of {base_keep}");
             return Ok(false);
         };
+        let (best, keep) = (logs[i].clone(), keeps[i]);
         if self.doing("Firemaking", &best.name) {
             info!("Firemaking: {} already burning", best.name);
         } else if !self.g.burn(&best)? {
@@ -163,7 +174,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(false);
         }
         self.fire_look = now();
-        let keep = self.sub_num("firemaking", "keep", 200.0) as i64;
+        let base_keep = self.sub_num("firemaking", "keep", 200.0) as i64;
         let logs = self.g.survey_firemaking()?;
         self.fire_logs = logs.iter().map(|r| (r.name.clone(), r.raw)).collect();
         let name = if self.target_name.is_empty() {
@@ -171,7 +182,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         } else {
             self.target_name.clone()
         };
-        if let Some(burning) = logs.iter().find(|r| similar(&r.name, &name) >= 0.8)
+        let burning = logs.iter().find(|r| similar(&r.name, &name) >= 0.8);
+        let keep = burning.and_then(|b| self.until_goal(&b.name)).unwrap_or(0).max(base_keep);
+        if let Some(burning) = burning
             && burning.raw <= keep
         {
             info!("Firemaking: {} {} left, the reserve is {keep} -> stop", burning.raw, burning.name);

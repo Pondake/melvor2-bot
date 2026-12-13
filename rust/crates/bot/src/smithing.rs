@@ -108,6 +108,16 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.cfg.rotation.iter().any(|a| a.is_enabled() && a.rest.contains_key("until") && same_item(&until_item(a), item, 0.85))
     }
 
+    /// The goal of the enabled until step on this item, if any (the largest when several).
+    pub fn until_goal(&self, item: &str) -> Option<i64> {
+        self.cfg
+            .rotation
+            .iter()
+            .filter(|a| a.is_enabled() && same_item(&until_item(a), item, 0.85))
+            .filter_map(|a| a.rest.get("until").and_then(serde_json::Value::as_i64))
+            .max()
+    }
+
     /// A Smithing step makes this bar: the errand must leave its ore and Coal to it.
     fn smithing_step_makes(&self, bar: &str) -> bool {
         self.cfg
