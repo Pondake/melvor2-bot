@@ -599,6 +599,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 let first = task.0.split_whitespace().next().unwrap_or("").to_lowercase();
                 if let Some(detail) = detail.filter(|d| !d.is_empty())
                     && !detail.to_lowercase().contains(&first)
+                    // A cut status read ("Slime", "IL") is no other monster: it made a jump every 45 s.
+                    && detail.trim().len() >= 4
+                    && !task.0.to_lowercase().contains(&detail.trim().to_lowercase())
                     && similar(&detail, &task.0) < 0.6
                     && self.combat_hard(&task.0).is_none()
                 {
