@@ -215,10 +215,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
         }
         info!("ranged: bows {tiers:?}, wearable {wearable:?}");
+        let worn_now = self.worn_items();
         for tier in wearable.iter().rev() {
             let name = format!("{tier} Bow");
             let rank = bow_rank(&name, &tiers);
             let keep = |worn: &str| bow_rank(worn, &tiers) >= rank;
+            if let Some(w) = worn_now.iter().find(|w| bow_rank(w, &tiers) >= rank && w.to_lowercase().ends_with("bow")) {
+                info!("ranged: {w} is worn (save)");
+                return Ok(());
+            }
             if !self.g.open_bank()? {
                 return Ok(());
             }
@@ -275,7 +280,20 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         Ok(())
     }
 
+    /// Display names of what the selected loadout wears, from the save (empty when it cannot be read). A worn
+    /// piece leaves no bank stack: the check took a worn Studded Leather Cowl, Chaps and Maple Bow for missing
+    /// and crafted spares of all three.
+    pub(crate) fn worn_items(&mut self) -> Vec<String> {
+        self.read_save(30.0);
+        self.save
+            .as_ref()
+            .and_then(|s| s.equipped().ok())
+            .map(|e| e.into_iter().map(|(_, item, _)| melvor_save::display_name(&item)).collect())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn check_ranged_armour(&mut self, changed: &mut Vec<String>) -> Result<()> {
+        let worn = self.worn_items();
         let tiers = ranged_tiers(&self.rs.recipe_index.items);
         for piece in RANGED_PIECES {
             let mut wearable = Vec::new();
@@ -294,6 +312,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             for tier in wearable.iter().rev() {
                 // best wearable first
                 let name = format!("{tier} {piece}");
+                if worn.iter().any(|w| w.eq_ignore_ascii_case(&name)) {
+                    info!("ranged: {name} is worn (save)");
+                    break;
+                }
                 if !self.g.open_bank()? {
                     return Ok(());
                 }

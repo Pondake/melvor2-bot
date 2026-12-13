@@ -208,6 +208,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 && self.g.open_combat()?
                 && self.g.set_loadout("Ranged")?
             {
+                self.await_loadout_save(); // what the Ranged loadout wears comes from the save
                 self.check_ranged_armour(&mut changed)?;
                 self.check_bow(&mut changed)?;
                 self.rs.magic_weapons.remove("Ranged"); // the bow is back on

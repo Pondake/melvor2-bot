@@ -250,7 +250,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// Every loadout has its own food: the save read before a switch counts the old loadout's (the Ranged
     /// loadout's stack let a Melee fight start with an empty Salmon slot, and it ran 9 seconds later). Mark the
     /// food as changed and wait up to 30 s for the game to write a save after the switch.
-    fn await_loadout_save(&mut self) {
+    pub(crate) fn await_loadout_save(&mut self) {
         let t = now();
         self.g.bank.food_changed_at = t;
         while now() - t < 30.0 {

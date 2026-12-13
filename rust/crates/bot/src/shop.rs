@@ -191,7 +191,10 @@ pub fn shop_rank(e: &ShopEntry, auto_eat_wanted: bool) -> u8 {
 
 /// Prices never change, single reads do ("15,000" came back as "15"): every read is a vote per upgrade
 /// and the value seen most often is used. Only the amounts owned come from this read.
-pub fn learn_prices(catalog: &mut BTreeMap<String, PriceVotes>, entries: &mut [ShopEntry], gold: i64) {
+/// `coins`: the Slayer Coins the save holds. A chip whose "have" is the coins, or a big need with nothing in
+/// hand, is not gold: Desert Plains (700,000 coins and 12,500 of an item) had both needs voted as gold, the lower
+/// one won, the card looked affordable and the Shop was visited for it every day.
+pub fn learn_prices(catalog: &mut BTreeMap<String, PriceVotes>, entries: &mut [ShopEntry], gold: i64, coins: Option<i64>) {
     for e in entries.iter_mut() {
         let opt = |v: Option<String>| v.unwrap_or_else(|| "None".into());
         let key = format!("{}|{}|{}|{}", e.category, e.name, opt(e.skill.clone()), opt(e.level.map(|l| l.to_string())));
@@ -199,11 +202,14 @@ pub fn learn_prices(catalog: &mut BTreeMap<String, PriceVotes>, entries: &mut [S
         let mut now: BTreeSet<String> = BTreeSet::new();
         let mut nth: BTreeMap<i64, usize> = BTreeMap::new();
         for (at, &(have, need)) in e.costs.iter().enumerate() {
-            if need >= 5000 || (have != 0 && within(have, gold, 0.05, 100.0)) {
+            let is_gold_have = have != 0 && within(have, gold, 0.05, 100.0);
+            let is_coins = !is_gold_have && have != 0 && coins.is_some_and(|c| c > 0 && within(have, c, 0.05, 100.0));
+            if is_gold_have || (need >= 5000 && have != 0 && !is_coins) {
                 if need >= 1000 {
                     *known.gold.entry(need.to_string()).or_default() += 1; // the gold cost
                 }
             } else {
+                known.gold.remove(&need.to_string()); // an old vote that took it for gold
                 let n = nth.entry(need).or_default();
                 *n += 1;
                 let k = if *n == 1 { need.to_string() } else { format!("{need}#{n}") };
@@ -585,7 +591,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         });
         if let Some(g) = gold {
             self.shop.gold = Some(g);
-            learn_prices(&mut self.rs.shop.catalog, &mut entries, g);
+            let coins = self.save.as_ref().map(|s| s.header.slayer_coins);
+            learn_prices(&mut self.rs.shop.catalog, &mut entries, g, coins);
         }
         self.rs.shop.read_at = now();
         let gold = self.shop.gold;
@@ -1067,13 +1074,27 @@ mod tests {
         // Three reads: the gold need once lost its thousands, the material was read twice.
         for costs in [[(50_000, 15_000), (3, 750)], [(50_000, 15_000), (4, 750)], [(50_000, 15), (5, 750)]] {
             let mut e = vec![entry("Mining", "Pickaxe", &costs)];
-            learn_prices(&mut catalog, &mut e, 50_000);
+            learn_prices(&mut catalog, &mut e, 50_000, None);
             assert_eq!(e[0].costs, vec![(50_000, 15_000), (costs[1].0, 750)]);
         }
         // Three materials of 750 each stay three (The Grain Mill), in the card's order.
         let mut e = vec![entry("Farming", "The Grain Mill", &[(50_000, 40_000), (1, 750), (0, 750), (2, 750)])];
-        learn_prices(&mut catalog, &mut e, 50_000);
+        learn_prices(&mut catalog, &mut e, 50_000, None);
         assert_eq!(e[0].costs, vec![(50_000, 40_000), (1, 750), (0, 750), (2, 750)]);
+    }
+
+    #[test]
+    fn coins_and_items_are_not_gold() {
+        let mut catalog = BTreeMap::new();
+        // Old votes took both needs for gold.
+        let key = "Slayer|Desert Plains - Area Effect Removal|None|None".to_string();
+        let votes = catalog.entry(key).or_insert_with(PriceVotes::default);
+        votes.gold.insert("12500".into(), 17);
+        votes.gold.insert("700000".into(), 17);
+        let mut e = vec![entry("Slayer", "Desert Plains - Area Effect Removal", &[(13_120, 700_000), (0, 12_500)])];
+        learn_prices(&mut catalog, &mut e, 59_000, Some(13_120));
+        assert_eq!(e[0].costs, vec![(13_120, 700_000), (0, 12_500)]);
+        assert!(!upgrade_missing(&e[0], &BTreeMap::new(), Some(59_000), 0).is_empty());
     }
 
     #[test]
