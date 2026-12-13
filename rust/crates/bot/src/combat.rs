@@ -394,6 +394,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
         }
         let mut v = self.fight_vitals()?;
+        // Eating that does not heal means the slot is empty whatever the page read ("815" with the chest icon
+        // read as a digit while the save was stale): equip food and eat again, once.
+        for round in 0..2 {
+        if round == 1 {
+            v.food_count = Some(0);
+        }
         if v.food_count.unwrap_or(0) < need {
             // Best food first; a failed bank visit or a stack sitting in another skill's slot moves on to the
             // next food instead of skipping the fight.
@@ -416,9 +422,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(false);
         }
         v = self.eat_up(v, HpPage::Combat)?;
-        if v.food_count == Some(0) {
+        if v.food_count != Some(0) {
+            break;
+        }
+        if round == 1 {
             self.skip_reason = "no food left (eating did not heal)".into();
             return Ok(false);
+        }
+        info!("combat: eating did not heal - equipping food");
         }
         // Markers from a Thieving target or the last monster are not this fight's.
         self.thief.last_markers = None;

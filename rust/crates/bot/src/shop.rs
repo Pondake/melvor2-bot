@@ -653,7 +653,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(());
         }
         if !bought {
-            self.rs.shop.failed.insert(pick.name.clone(), now()); // leave it a few hours, not every look
+            // Leave it a few hours, not every look. A second failure within 12 h waits a day: Desert Plains - Area
+            // Effect Removal (Slayer) failed every 4 h, each try a trip to the Shop.
+            let t = now();
+            let again = self.rs.shop.failed.get(&pick.name).is_some_and(|f| t - f < 12.0 * 3600.0);
+            self.rs.shop.failed.insert(pick.name.clone(), if again { t + 20.0 * 3600.0 } else { t });
             self.save_state();
             return Ok(());
         }
