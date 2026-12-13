@@ -1097,6 +1097,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.event("warn", &format!("The fight with {who} ended on its own (last HP read: {hp})"));
             }
             self.verify = false;
+            // Less than 3 minutes of the turn left: the next step instead. With 2 minutes left the Ranged step
+            // started again, made arrows for 8 minutes, started a fight and ran from it 7 seconds later.
+            if self.duration > 0.0 && self.cfg.rotation.len() > 1 && self.started_at + self.duration - t < 180.0 {
+                return self.next_activity("under 3 min of the turn left");
+            }
             return self.try_start();
         }
         if skill == "Thieving" && self.tend_thief()? {

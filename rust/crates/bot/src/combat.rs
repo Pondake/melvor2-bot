@@ -87,6 +87,8 @@ pub struct CombatRun {
     pub food_note: (Option<i64>, i64),
     /// The loadout of a running fight was compared with the step's once since the start.
     pub loadout_checked: bool,
+    /// Activity -> the last food count the save gave, and when (the save is not readable on every look).
+    pub slot_food_seen: BTreeMap<String, (i64, f64)>,
 }
 
 /// The combat style a Combat step fights with: "Melee" unless it names another ("loadout": "Ranged" / "Magic",

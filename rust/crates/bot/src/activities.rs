@@ -75,14 +75,22 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if changed > 0.0 && self.save.as_ref().is_some_and(|s| s.header.written_unix < changed) {
             self.read_save(0.0); // the game may have written a newer one since
         }
-        let save = self.save.as_ref()?;
+        // The save is not readable on every look (stale header): then the last count it gave, up to 30 min old
+        // and only when no food went on since. An empty Melee slot was read as "80" off the page twice and the
+        // fight started without food.
+        let seen = self.combat.slot_food_seen.get(activity).copied().filter(|(_, at)| now() - at < 1800.0 && *at > changed);
+        let Some(save) = self.save.as_ref() else { return seen.map(|(n, _)| n) };
         if save.header.written_unix < changed {
             return None;
         }
-        match save.selected_food(activity).ok()? {
+        let n = match save.selected_food(activity).ok()? {
             Some(item) => save.bank_count(&item).ok(),
             None => Some(0),
+        };
+        if let Some(n) = n {
+            self.combat.slot_food_seen.insert(activity.to_string(), (n, now()));
         }
+        n
     }
 
     /// Run the course with the most xp per second among the safe ones.
