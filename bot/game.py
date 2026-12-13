@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from . import ocr
+from . import ocr, paths
 from .ocr import Line
 from .window import GameWindow, ScaledWindow
 
@@ -1054,7 +1054,8 @@ class Game:
     @staticmethod
     def choose_spot(spots: list[FishSpot], fcfg: dict, bait_needed: bool,
                     fish: dict[str, dict[str, int | None]] | None = None,
-                    cookable: set[str] | None = None, heals: dict[str, int] | None = None) -> FishSpot | None:
+                    cookable: set[str] | None = None, heals: dict[str, int] | None = None,
+                    wants: dict[str, float] | None = None) -> FishSpot | None:
         """Mostly the highest-xp spot; locations whose rares are all found count for less.
 
         With `fish` (per spot) and `cookable` (unlocked recipes) it also looks at Cooking: a fish
@@ -1063,6 +1064,8 @@ class Game:
         Cooking level that unlocks the rest. A mixed spot counts the pile in part: Windy Bay
         (Mackerel and Cod) won on its Mackerel while it mostly added to 537 Cod nobody could cook.
         With `heals` (food -> HP, given while good food runs low) spots whose fish heals more win.
+        `wants` (spot -> pieces per catch of supplies that run short, Raw Salmon and Seaweed for the
+        Thieving sushi) multiplies a spot that brings them by `supply_boost` (3).
         """
         if not spots:
             return None
@@ -1088,12 +1091,14 @@ class Game:
                 if heals and can:
                     best = max((h for n in can for f, h in heals.items() if similar(n, f) >= 0.85), default=0)
                     value *= 1 + best / fcfg.get("heal_scale", 150)
+            if wants and wants.get(s.name):
+                value *= fcfg.get("supply_boost", 3.0)
             return value
 
         ranked = sorted(spots, key=score, reverse=True)
         log.info("fishing scores: %s", ", ".join(f"{s.name} {score(s):.0f}" for s in ranked[:4]))
         # No variety while food is needed: a random pick sent the bot to Windy Bay (Cod) instead of Lobster.
-        if len(ranked) > 1 and not heals and random.random() < fcfg.get("variety", 0.25):
+        if len(ranked) > 1 and not heals and not wants and random.random() < fcfg.get("variety", 0.25):
             return random.choice(ranked[1:4])
         return ranked[0]
 
@@ -3613,7 +3618,7 @@ class Game:
                 time.sleep(1.5)
         log.warning("bank: page did not open")
         try:  # keep what the screen looked like, to find out what was in the way
-            Image.fromarray(self.img).save(pathlib.Path(__file__).resolve().parent.parent / "logs" / "bank_not_open.png")
+            Image.fromarray(self.img).save(paths.ROOT / "logs" / "bank_not_open.png")
         except OSError:
             pass
         return False
@@ -3641,20 +3646,30 @@ class Game:
     def _bank_tabs(self) -> list[Line]:
         """All bank tab labels; tabs OCR missed are filled in from the even spacing of the others."""
         seen = {}
-        for ln in self.read_union(0.05, 0.08, 0.60, 0.19):  # wide: at UI scale 0.68 the tabs sit at y 0.12
+        # Down to 0.30: with nine tabs they wrap into a second row (Tab 9 at y 0.22), and the items sit below it.
+        for ln in self.read_union(0.05, 0.08, 0.60, 0.30):  # wide: at UI scale 0.68 the tabs sit at y 0.12
             m = re.fullmatch(r"Tab\s*(\d+)", ln.text.strip())
-            if m:
+            # One pass read "Tab 9" 22 px below where it is (the other passes had it right): keep the highest.
+            if m and (int(m.group(1)) not in seen or ln.cy < seen[int(m.group(1))].cy):
                 seen[int(m.group(1))] = ln
+        if not seen:
+            self.bank_tab_bottom = None
+            return []
+        top_cy = min(ln.cy for ln in seen.values())
+        top_row = [ln for ln in seen.values() if ln.cy - top_cy < self.px(25)]
+        lower = sorted((ln for ln in seen.values() if ln.cy - top_cy >= self.px(25)), key=lambda ln: (ln.cy, ln.cx))
+        # The item grid starts under the lowest row of tabs (`_bank_row_y`).
+        self.bank_tab_bottom = max(ln.cy for ln in seen.values())
         # Left to right by position, not by number: the user can reorder the tabs ("Tab 1, Tab 3,
         # Tab 2 ...") and placing them by number put "Tab 1" in the sidebar (a click opened Combat).
-        found = sorted(seen.values(), key=lambda ln: ln.cx)
+        found = sorted(top_row, key=lambda ln: ln.cx)
         if len(found) < 2:
-            return found
+            return found + lower
         # The smallest real gap is one tab. Two readings of one tab sit a few px apart: taken as the step, that
         # filled the row with ~300 "Tab ?" guesses and one food lookup clicked them for 12 minutes (1364 px window).
         gaps = sorted(g for g in (b.cx - a.cx for a, b in zip(found, found[1:])) if g >= self.px(50))
         if not gaps:
-            return found
+            return found + lower
         step = gaps[0]
         out = [found[0]]
         left = self.px(320)  # right of the sidebar (fixed size in the resized frame, any UI scale)
@@ -3667,7 +3682,14 @@ class Game:
                 prev = out[-1]
                 out.append(Line("Tab ?", int(prev.x + step), prev.y, prev.w, prev.h))
             out.append(ln)
-        return out[:16]  # the game has a handful of tabs: more means the spacing guess went wrong
+        return out[:16] + lower  # the game has a handful of tabs: more means the spacing guess went wrong
+
+    def _bank_row_y(self, tab: Line | None) -> int:
+        """Centre height of the first row of item cells: under the lowest row of tab labels. With Tab 9 on
+        a second row the grid moved ~55 px down and every click landed above the item (Salmon Sushi and
+        Mithril gear were "not found", the panel kept the item clicked before)."""
+        bottom = getattr(self, "bank_tab_bottom", None) or (tab.cy if tab else self.px(205))
+        return bottom + self.px(116)
 
     @staticmethod
     def item_title(text: str) -> str:
@@ -3678,7 +3700,8 @@ class Game:
         name = list(itertools.takewhile(lambda wd: re.fullmatch(r"[A-Za-z']{1,}|2H|\([A-Za-z]+\)", wd), words))
         # The coin icon of the price can read as one letter ("Sardine e", "Pike a"): that cost the
         # match, so Sardine 334 and Pike were "not found" though they sat in the bank.
-        while len(name) > 1 and len(name[-1]) == 1:
+        # Two lowercase letters do too ("Bait Box el").
+        while len(name) > 1 and (len(name[-1]) == 1 or (len(name[-1]) == 2 and name[-1].islower())):
             name.pop()
         return " ".join(name)
 
@@ -3715,6 +3738,10 @@ class Game:
         if panel is None:
             # Mackerel x371 on the Cooking page was "not found" in three results: log what they were.
             log.info("bank: %s not found (results: %s)", name, "; ".join(dict.fromkeys(self.bank_seen)) or "none")
+            try:  # keep the screen: Salmon Sushi in Tab 1 kept reading as the Salmon of Tab 5
+                Image.fromarray(self.img).save(paths.ROOT / "logs" / "bank_not_found.png")
+            except OSError:
+                pass
             self.bank_missing = name  # the search found nothing (not a bank that failed to open)
         return panel
 
@@ -3743,7 +3770,7 @@ class Game:
                 self.click(tab, f"bank {tab.text}", settle=0.5)
             # Item cells hang under the tab labels: first cell just left of "Tab 1", 95 px apart.
             first = tabs[0] if tabs else None
-            row_y = (tab.cy if tab else self.px(205)) + self.px(116)
+            row_y = self._bank_row_y(tab)
             img = self.snap()
             for i in range(4):
                 cx = (first.cx - self.px(20) if first else int(w * 0.125)) + i * self.px(95)
@@ -3752,14 +3779,38 @@ class Game:
                     break
                 cell = Line(f"bank item {i + 1}", cx - self.px(12), row_y - self.px(12), self.px(24), self.px(24))
                 self.click(cell, "select bank item", settle=0.6)
-                panel = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)
-                # The title line also holds the price ("Sardine [coin] 22") and can start with the
-                # icon read as letters ("o Trout 66"): compare the bare name.
-                titles = [self.item_title(ln.text) for ln in panel if ln.cy < self.px(200) and ln.h >= self.px(15)]
+                for look in range(2):
+                    if look:  # the click did not take (the panel still showed the item before): click again
+                        self.click(cell, "select bank item (again)", settle=0.9)
+                    panel = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)
+                    # The title line also holds the price ("Sardine [coin] 22") and can start with the
+                    # icon read as letters ("o Trout 66"): compare the bare name.
+                    titles = self._panel_titles(panel)
+                    seen = " / ".join(t for t in titles if t)[:60] or "?"
+                    # The panel can still show the item clicked before (Salmon Sushi in Tab 1 read as the
+                    # Shrapnel Repellent Gloves of Tab 5): look again once.
+                    before, self.panel_seen = getattr(self, "panel_seen", ""), seen
+                    if seen != before or any(same_gear(t, name, 0.9) for t in titles):
+                        break
                 if any(same_gear(t, name, 0.9) for t in titles):
                     return panel
-                self.bank_seen.append(" / ".join(t for t in titles if t)[:60] or "?")
+                self.bank_seen.append(seen)
         return None
+
+    def _panel_titles(self, panel: list[Line]) -> list[str]:
+        """Candidate item names from the top of a bank panel. OCR can split a two-word title into two boxes
+        on one row, or the panel wraps it onto a second line: "Salmon Sushi" came back as "Salmon" and the
+        bank search never found it. Neighbouring title pieces are joined as extra candidates."""
+        top = sorted((ln for ln in panel if ln.cy < self.px(200) and ln.h >= self.px(15)), key=lambda ln: (ln.cy, ln.x))
+        titles = [self.item_title(ln.text) for ln in top]
+        for a, b in zip(top, top[1:]):
+            same_row = abs(a.cy - b.cy) < self.px(10) and b.x > a.x
+            wrapped = 0 < b.cy - a.cy < self.px(45) and abs(b.x - a.x) < self.px(60)
+            if same_row or wrapped:
+                joined = self.item_title(f"{self.item_title(a.text)} {b.text}")
+                if joined and joined not in titles:
+                    titles.append(joined)
+        return titles
 
     def equip_food(self, name: str, slot: str) -> bool:
         """Bank: equip the food `name` in the food slot of `slot` (e.g. "Thieving")."""
@@ -3777,16 +3828,26 @@ class Game:
             if not heads:
                 log.warning("bank: no %s food slot shown for %s", slot, name)
                 return False
-            head_line = min(heads, key=lambda ln: ln.cy)
-            below = [ln for ln in panel if 0 < ln.cy - head_line.cy < self.px(120)
-                     and (not sell or ln.cy < sell.cy - self.px(20))]
-            if any(similar(ln.text, "Already Equipped") >= 0.8 for ln in below):
-                log.info("bank: %s already equipped for %s", name, slot)
-                self.food_already_equipped = True
-                return True
-            equip = [ln for ln in below if norm(ln.text) == "equip"]
+            # The slot header is the line with an Equip button under it: a food with a skill bonus has a stat
+            # line that ends in the skill too ("+20 Stealth in Thieving" on Salmon Sushi), higher up.
+            equip = []
+            for head_line in sorted(heads, key=lambda ln: ln.cy):
+                below = [ln for ln in panel if 0 < ln.cy - head_line.cy < self.px(120)
+                         and (not sell or ln.cy < sell.cy - self.px(20))]
+                if any(similar(ln.text, "Already Equipped") >= 0.8 for ln in below):
+                    log.info("bank: %s already equipped for %s", name, slot)
+                    self.food_already_equipped = True
+                    return True
+                equip = [ln for ln in below if norm(ln.text) == "equip"]
+                if equip:
+                    break
             if not equip:
-                log.warning("bank: no Equip button under %s for %s", slot, name)
+                log.warning("bank: no Equip button under %s for %s (headers: %s)", slot, name,
+                            "; ".join(ln.text for ln in heads))
+                try:
+                    Image.fromarray(self.img).save(paths.ROOT / "logs" / "bank_no_equip.png")
+                except OSError:
+                    pass
                 return False
             self.click(min(equip, key=lambda ln: ln.cy), f"equip {name} for {slot}", action=True)
             return True
@@ -3934,7 +3995,7 @@ class Game:
         seen = set()
         for tab in self._result_tabs(tabs):
             self.click(tab, f"bank {tab.text}", settle=0.5)
-            row_y = tab.cy + self.px(116)
+            row_y = self._bank_row_y(tab)
             img = self.snap()
             for i in range(8):
                 cx = tabs[0].cx - self.px(20) + i * self.px(95)

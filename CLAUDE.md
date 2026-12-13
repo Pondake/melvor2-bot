@@ -139,6 +139,8 @@ behaviour they describe holds for the Rust bot.
   card name found nothing, and an unknown count restarted the stall timer every tick, so "Teak until 5000" never
   ended. The running card is the best match over all grid pages, and a re-scrolled card counts as running only
   with a Stop button: with Oak running, Teak (0.82 alike) was marked as running and the bot cut Oak for 10 hours.
+- Coal of an until step is never smelted either: Steel and better bars are skipped while "Coal until N" is in the
+  rotation (every errand round turned the Coal mined since into Mithril Bars, the goal of 6000 never came closer).
 - An until step's item is never smelted (`until_gathering`), also after its goal is reached (3,000 Iron Ore went into bars right after), and its 30-minute stall clock runs only while the
   step's skill runs: "Iron Ore until 3250" lost 304 ore to Steel Bars, spent 33 of 47 minutes smelting, and
   ended "for no ore".
@@ -203,12 +205,27 @@ behaviour they describe holds for the Rust bot.
   the best-healing fish) / "xp" (food ignored) / a spot name; Thieving "auto" / "uniques" (below) / "safest" (highest chance) /
   "min 70%" (own minimum for that step) / an NPC name (location from `thief_survey`, `npc_min_success` 30);
   Cooking "auto" / a recipe name. "auto" is never saved. Firemaking and Combat stay "auto" (`FIXED_AUTO`).
-- Thieving target "uniques" (`Bot.unique_target`): the target with at least `min_success` and a max hit under 0.9x
-  the auto-eat line whose Toolbelt unique the save has never seen (`Save.ever_had`: bank stacks, Toolbelt slots,
+- Thieving target "uniques" (`Bot.unique_target`): the target with at least `uniques_min_success` (40) and a max hit
+  under 0.9x the auto-eat line (never past it: the Miner, max hit 174 at auto-eat 99 of 400, took HP from 253 to 154
+  between two looks; a Thieving tick takes 5-20 s) with a rare drop the save has never seen (every rare drop, as the game's collection tick counts them: with Toolbelt items only, nothing was left under the line and it fell back to the Farmer, all found, while the Citizen had Lemon open) (`Save.ever_had`: bank stacks, Toolbelt slots,
   bank statistics; a worn Balaclava has no stack), most xp per second first; none left -> "auto". On "auto" the
   bot collected 28 Craftsman's Monocles. Uniques, xp and max hits come from the game's own exe
   (`bot/gamedata.py`, read-only, cached in `logs/gamedata.json` per exe size and mtime, ~15 s in a thread on a
   new build). That data stays out of the repository.
+- A Thieving target whose max hit reaches 0.9x the auto-eat line (`Bot.thief_risky`, max hit from the game's data via
+  `target_damage`; the Herbalist's herb-seed turns) is watched with short waits and stopped before the smelt check and
+  the errands (`leave_risky_thief`); the next tick starts it again. That is not enough for a target far past the line.
+  Backup eating also takes the game's max hit when the marker is not read.
+- Thieving food (`thieving.food`, Salmon Sushi: +85 HP and +20 Stealth in Thieving): equipped instead of another food
+  when the bank has `min_food` of it (at most hourly), and first in `food_choices`. The Cooking step first makes it up
+  to `thieving.food_goal` (300) through `make_item` (Sushi Base from Grain + Seaweed, then 4 sushi per Raw Salmon);
+  `Bot.can_make` counts what the bank's ingredients allow from the recipes in the game's data (`gamedata` "recipes").
+- Fishing for the Thieving food (`Bot.supply_short`, `supply_spots`): the bank should hold the raw inputs for
+  `fishing.supply_batches` (2) x `thieving.food_goal` sushi (150 Raw Salmon, 150 Seaweed; Sushi Base in the bank
+  counts). A spot that brings a short supply scores `supply_boost` (3) times more in `choose_spot`, without the random
+  variety pick. What a catch brings comes from the game's data (`gamedata` "fishing": fish shares and special items,
+  containers opened: Rapid Runs 0.54 Raw Salmon, Sea Edge 3 Seaweed via Seaweed Clump). The OCR fish table had Rapid
+  Runs as Herring and no Salmon or Seaweed at all.
 - A target the user picks by hand (Thieving, Woodcutting, Mining: the status bar shows another card than the step started, within 10 min of the user playing, seen twice 20 s apart) is kept until the next activity (`user_pick`): the periodic target check skips. The user took Fisherman over Craftsman, whose unique drop was already found.
 - Rotation steps can be switched off (`"enabled": false`, a checkbox per row in the GUI).
 - Firemaking leaves `firemaking.keep` logs of every kind: the game burns until the logs are gone,
@@ -475,6 +492,9 @@ behaviour they describe holds for the Rust bot.
   (comfort 75%): `Game.tend_ranch` presses "Repair all" (costs a few Normal Logs) and "Pet All" when
   animals want pets. Land and animals are never bought (the user does that). A badge visit that
   does nothing mutes the Ranching badge for 30 min (`ranch_badge_muted_until`).
+- Fireflies in a Jar: only for Farming, Ranching (they run beside every rotation) and skills an enabled rotation
+  step trains; a Mining-only rotation looked up the Firemaking and Combat jars every 4 h. Worn and in-bank come
+  from the save (`Save.on_toolbelt`, `bank_count`); the bank page opens only to put a jar from the bank on.
 - Fireflies in a Jar: Toolbelt items (slot "<Skill> Utility", consumable, e.g. +5% Prayer Points
   in Firemaking, +8 Light for Combat). `Bot.check_fireflies` every 4 h: for each skill in
   `fireflies.skills` whose jar is neither worn nor in the bank, Molten Glass (Smithing > Smelting,
@@ -583,6 +603,7 @@ behaviour they describe holds for the Rust bot.
   holding still works, the release is the click. `_sell_rows` takes the upper "Sell Item" line as
   the header, since the button "Sell Items" otherwise won and the sell block read empty.
 - Opened with the nests: Bird Nest, Bait Box, Seaweed Clump, Eagle Nest (`open_items.names`).
+  Only names the save shows in the bank are searched (every name took a minute of bank clicks each round).
 - Food sales keep the best foods until `sell.keep_food_pieces` (500) pieces are kept: 242 Mackerel were sold
   while Combat and Thieving waited for food.
 - Selling without a gold shortage (`sell_spare`, hourly): `sell.always` (Junk) and cooked food below
@@ -871,6 +892,10 @@ behaviour they describe holds for the Rust bot.
 - Bank tab spacing (`_bank_tabs`) ignores gaps under px(50) and returns at most 16 tabs: two readings of one tab a
   few px apart became the step, ~300 "Tab ?" guesses followed, and one food lookup clicked them for 12 minutes
   while Thieving ran unwatched (game window 1364 px wide).
+- Bank tabs wrap into a second row (Tab 9 under Tab 1): the item grid starts under the lowest row
+  (`_bank_row_y`, from `bank_tab_bottom`). With the old "first tab row + 116" every cell click landed above
+  the item, the panel kept the item clicked before, and Salmon Sushi and Mithril gear were "not found".
+  A search that finds nothing saves `logs/bank_not_found.png`.
 - Bank tabs are placed by position, never by number: the user reordered them ("Tab 1, Tab 3, Tab 2")
   and the number-based spacing put "Tab 1" in the sidebar, so a cell click opened Combat.
 - Recipe categories are found with `read_union`: a single read missed "Arrows" at UI scale 0.81, so

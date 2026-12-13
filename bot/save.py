@@ -305,6 +305,14 @@ class Save:
                         return True
         return False
 
+    def on_toolbelt(self, item_id: str) -> bool:
+        """Whether the item sits in a skill's Toolbelt slot (Fireflies in a Jar, a Straw Hat)."""
+        full = item_id if item_id.startswith(NS) else NS + item_id
+        raw = full.encode("utf-8")
+        needle = bytes([len(raw)]) + raw
+        return any(needle in bytes(r.data[r.pos:r.end])
+                   for comps in self.components.values() for key, r in comps.items() if key == "Toolbelt")
+
     def selected_food(self, activity: str) -> str | None:
         """The food item id selected for "Combat", "Thieving" or "Agility" (eaten straight from the bank)."""
         r = self.component(activity, "Food")
