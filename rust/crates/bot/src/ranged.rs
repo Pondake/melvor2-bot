@@ -157,6 +157,17 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             name = self.best_arrows()?.unwrap_or_else(|| "Stone Arrows".into());
         }
         let (goal, min) = (self.sub_num("ammo", "goal", 200.0) as i64, self.sub_num("ammo", "min", 50.0) as i64);
+        // The quiver of the selected loadout, from the save: with enough on, nothing is made or equipped. Every
+        // Ranged turn made ~500 arrows (8 minutes) while 597 sat in the quiver, unseen.
+        self.read_save(30.0);
+        let worn = self.save.as_ref().and_then(|s| s.equipped().ok()).and_then(|e| e.into_iter().find(|(slot, _, _)| slot == "Ammo"));
+        if let Some((_, item, n)) = &worn
+            && melvor_save::display_name(item).eq_ignore_ascii_case(&name)
+            && *n as i64 >= min
+        {
+            info!("ranged: {n} {name} in the quiver");
+            return Ok(true);
+        }
         let mut have = self.stock_count(&name);
         // Also with a stack put on before: it runs out unseen (the quiver stood empty for two Ranged turns while
         // the bank's 0 was taken for "all of it is worn"). Arrows made on top join the worn stack.

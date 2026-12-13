@@ -285,6 +285,23 @@ impl Save {
         Ok(if r.bool()? { Some(r.string()?) } else { None })
     }
 
+    /// What the selected Combat loadout wears, as (slot, item id, quantity), slot without the namespace
+    /// ("Ammo", "Weapon"). Empty slots are left out; a two-handed weapon also fills "Offhand".
+    pub fn equipped(&self) -> Result<Vec<(String, String, i32)>> {
+        let mut r = Reader::new(self.component("Combat", "Equipment").context("save: no equipment")?);
+        let mut out = Vec::new();
+        for _ in 0..r.count()? {
+            let slot = r.string()?;
+            let mut body = r.region()?;
+            let quantity = body.i32()?;
+            body.bool()?; // filled by another slot's item (a 2H weapon in Offhand)
+            if body.bool()? {
+                out.push((slot.trim_start_matches(NS).to_string(), body.string()?, quantity));
+            }
+        }
+        Ok(out)
+    }
+
     /// The player's current hitpoints (one pool for every activity). The maximum is a computed stat and
     /// is not in the save.
     pub fn hp(&self) -> Result<i32> {
@@ -360,6 +377,36 @@ mod tests {
         assert_eq!(level_for_xp(82.9, 99), 1);
         assert_eq!(level_for_xp(83.0, 99), 2);
         assert_eq!(level_for_xp(2e8, 99), 99);
+    }
+
+    #[test]
+    fn equipment_slots() {
+        fn s(out: &mut Vec<u8>, t: &str) {
+            out.push(t.len() as u8);
+            out.extend_from_slice(t.as_bytes());
+        }
+        fn slot(out: &mut Vec<u8>, name: &str, qty: i32, other: bool, item: Option<&str>) {
+            s(out, name);
+            let mut body = qty.to_le_bytes().to_vec();
+            body.push(other as u8);
+            body.push(item.is_some() as u8);
+            if let Some(i) = item {
+                s(&mut body, i);
+            }
+            out.extend_from_slice(&(body.len() as i32).to_le_bytes());
+            out.extend(body);
+        }
+        // As the game writes it (seen 2026-12-13): count, then per slot its name and a region (quantity,
+        // filled by another slot's item, has item, item).
+        let mut data = 3i32.to_le_bytes().to_vec();
+        slot(&mut data, "MelvorBase:Cape", -1, false, None);
+        slot(&mut data, "MelvorBase:Ammo", 597, false, Some("MelvorBase:SteelArrows"));
+        slot(&mut data, "MelvorBase:Offhand", -1, true, Some("MelvorBase:MapleBow"));
+        let mut save = Save::default();
+        save.entities.entry(format!("{NS}Combat")).or_default().insert("Equipment".into(), data);
+        let eq = save.equipped().unwrap();
+        assert_eq!(eq.len(), 2);
+        assert_eq!(eq[0], ("Ammo".to_string(), "MelvorBase:SteelArrows".to_string(), 597));
     }
 
     #[test]

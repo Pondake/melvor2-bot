@@ -102,6 +102,16 @@ Combat, Thieving and Agility. The maximum is a computed stat and is not saved (t
 | selected food | string id (only when the bool is true) |
 | favourites, hidden items, display options, loadout foods | not read |
 
+### `Combat` / `Equipment` (the selected loadout only)
+
+| Field | Type |
+|---|---|
+| slot count | i32 |
+| per slot: name | string ("MelvorBase:Ammo", "MelvorBase:Weapon", ...) |
+| per slot: region | i32 length, then: quantity (i32, -1 when empty or filled by another slot), filled by another slot's item (bool: a 2H weapon in Offhand), has item (bool), item id (string, only when has item) |
+
+`Save::equipped` reads it. The arrows in the quiver are the Ammo slot's quantity.
+
 The selected food is eaten straight from the bank: the count shown next to it on the screen is the
 item's bank quantity (sum of its stacks).
 
