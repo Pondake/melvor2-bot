@@ -380,7 +380,7 @@ pub fn auto_target(skill: &str) -> &'static str {
 
 pub fn target_help(skill: &str) -> &'static str {
     match skill {
-        "Fishing" => "auto: most xp, food fish while good food runs low. food: always the fish that heals most. xp: most xp only. Or pick a spot by name.",
+        "Fishing" => "auto: most xp, food fish while good food runs low. food: always the fish that heals most. xp: most xp only. Or pick a spot by name, or a fish (Raw Lobster): the spot that gives it; with until, the bank count of that raw fish.",
         "Thieving" => "auto: most xp at your minimum success chance. uniques: the NPC whose unique item you do not have yet (most xp first), then auto. safest: the highest chance. min 70%: your own minimum for this step. Or pick an NPC by name (Herbalist).",
         "Cooking" => "auto: the best-healing food there is fish for. Or pick a recipe by name (Lobster).",
         _ => "",
@@ -743,6 +743,14 @@ pub fn target_options(skill: &str, states: &[Value]) -> Vec<String> {
                 spots.extend(st.get("fish_table").and_then(Value::as_object).map(|m| m.keys().cloned().collect::<Vec<_>>()).unwrap_or_default());
                 spots.sort();
                 names.extend(spots);
+                // The fish those spots give, as the raw item an until row counts ("Raw Lobster").
+                let mut fish: Vec<String> = st
+                    .get("fish_table")
+                    .and_then(Value::as_object)
+                    .map(|m| m.values().filter_map(Value::as_object).flat_map(|c| c.keys().map(|f| format!("Raw {f}"))).collect())
+                    .unwrap_or_default();
+                fish.sort();
+                names.extend(fish);
             }
             "Thieving" => {
                 if let Some(spots) = get(st, "thief_survey.spots").and_then(Value::as_object) {

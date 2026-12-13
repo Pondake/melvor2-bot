@@ -63,6 +63,24 @@ pub fn food_heals_if_low(food: &BTreeMap<String, (Option<i64>, Option<i64>)>, f:
     Some(food.iter().filter_map(|(name, (_, h))| h.filter(|h| *h != 0).map(|h| (name.clone(), h))).collect())
 }
 
+/// A Fishing target that names a fish ("Raw Lobster" or "Lobster"): the unlocked spot that gives it, the one
+/// with the most xp when several do. None when no spot is known to give it.
+pub fn spot_for_fish<'a>(want: &str, spots: &'a [FishSpot], table: &FishTable) -> Option<&'a FishSpot> {
+    let fish = want.trim().strip_prefix("Raw ").unwrap_or(want.trim());
+    if fish.is_empty() {
+        return None;
+    }
+    spots
+        .iter()
+        .filter(|s| {
+            table
+                .iter()
+                .filter(|(spot, _)| similar(spot, &s.name) >= 0.8)
+                .any(|(_, catch)| catch.keys().any(|f| similar(f, fish) >= 0.85))
+        })
+        .max_by_key(|s| s.xp)
+}
+
 impl<S: FrameSource + InputTarget> Bot<S> {
     fn fishing_cfg(&self) -> Value {
         self.cfg.rest.get("fishing").cloned().unwrap_or(Value::Object(Default::default()))
@@ -181,7 +199,25 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 );
             }
         }
-        let spot: Option<FishSpot> = if recheck {
+        // A row that names a spot or a fish stays there: the re-check after a level-up does not move it.
+        let want = step.target.as_deref().unwrap_or("").trim().to_string();
+        let fixed: Option<FishSpot> = spots
+            .iter()
+            .filter(|s| !want.is_empty() && similar(&s.name, &want) >= 0.8)
+            .max_by(|a, b| similar(&a.name, &want).total_cmp(&similar(&b.name, &want)))
+            .or_else(|| spot_for_fish(&want, &spots, &self.rs.fish_table))
+            .cloned();
+        if recheck && let Some(f) = &fixed {
+            let current = self.status.as_ref().map(|s| s.detail.clone()).unwrap_or_default();
+            if similar(&f.name, &current) >= 0.8 {
+                self.g.location_popup(false)?;
+                return Ok(true);
+            }
+        }
+        let spot: Option<FishSpot> = if let Some(f) = fixed {
+            info!("fishing: {want} -> {}", f.name);
+            Some(f)
+        } else if recheck {
             let best = choose_spot(&spots, &steady, false, fish.as_ref(), cookable.as_ref(), None).cloned();
             let current = self.status.as_ref().map(|s| s.detail.clone()).unwrap_or_default();
             // Stay when already on the best spot, or when the best one is not new (the bot may have chosen
@@ -201,7 +237,6 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         } else {
             // The row's target: "auto" (xp, food fish while good food runs low), "food" (always the fish that
             // heals most), "xp" (most xp, food ignored) or a spot by name.
-            let want = step.target.as_deref().unwrap_or("").trim().to_string();
             let bait_needed = self.fishing.bait_needed;
             // Python's max: the first of equal ones.
             let mut named: Option<&FishSpot> = None;
@@ -300,4 +335,18 @@ mod tests {
         assert_eq!(food_heals_if_low(&food, &f), None);
         assert_eq!(food_heals_if_low(&BTreeMap::new(), &f), None);
     }
+
+    #[test]
+    fn a_fish_target_finds_its_spot() {
+        let spot = |n: &str, xp: i64| FishSpot { location: "L".into(), name: n.into(), xp, rares_done: false };
+        let spots = vec![spot("Rocky Shores", 90), spot("Windy Bay", 60), spot("Gusty Cliffside", 70)];
+        let mut table = FishTable::new();
+        table.insert("Rocky Shores".into(), [("Lobster".to_string(), None), ("Sardine".to_string(), None)].into());
+        table.insert("Windy Bay".into(), [("Cod".to_string(), None), ("Mackerel".to_string(), None)].into());
+        table.insert("Gusty Cliffside".into(), [("Cod".to_string(), None)].into());
+        assert_eq!(spot_for_fish("Raw Lobster", &spots, &table).map(|s| s.name.as_str()), Some("Rocky Shores"));
+        assert_eq!(spot_for_fish("Cod", &spots, &table).map(|s| s.name.as_str()), Some("Gusty Cliffside"));
+        assert!(spot_for_fish("Raw Shark", &spots, &table).is_none());
+    }
 }
+

@@ -414,6 +414,10 @@ pub fn until_item(step: &Step) -> String {
     {
         return format!("{base} Log");
     }
+    // A Fishing until step counts the raw fish ("Lobster" -> "Raw Lobster"), the item the catch brings in.
+    if step.skill == "Fishing" && !item.is_empty() && !item.starts_with("Raw ") {
+        return format!("Raw {item}");
+    }
     item
 }
 
@@ -1126,7 +1130,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 }
             }
             let ranged = self.cfg.rotation.get(self.idx).is_some_and(|s| s.skill == "Combat" && combat::step_style(s) == "Ranged");
-            if ranged && self.fighting() && self.ranged.ammo_at == 0.0 && self.fight_may_wait() {
+            // A stack put on within the hour (kept in the state file) covers the turn a restart resumes.
+            let fresh_stack = self.rs.ammo.on.values().any(|t| now() - t < 3600.0);
+            if ranged && self.fighting() && self.ranged.ammo_at == 0.0 && !fresh_stack && self.fight_may_wait() {
                 info!("combat: Ranged fight without an arrow check - leaving it to check the arrows");
                 self.run_from_fight()?;
                 return self.try_start();
