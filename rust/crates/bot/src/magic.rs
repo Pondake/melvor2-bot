@@ -92,7 +92,10 @@ pub fn plan_magic(
             continue;
         }
         let plan = MagicPlan { spell: spell.clone(), index, weapon, casts: n };
-        if longest.as_ref().is_none_or(|l| (n, spell.level) > (l.casts, l.spell.level)) {
+        // With a turn length: the most damage over the turn (max hit x the casts the turn uses). Air Strike with
+        // runes for the whole turn won over Air Bolt with runes for most of it, at half the max hit.
+        let dealt = |p: &MagicPlan| p.spell.max_hit.max(1.0) * p.casts.min(want_casts) as f64;
+        if longest.as_ref().is_none_or(|l| (dealt(&plan), spell.level) > (dealt(l), l.spell.level)) {
             longest = Some(plan.clone());
         }
         if n < want_casts.max(min_casts) {
@@ -103,7 +106,8 @@ pub fn plan_magic(
             best = Some(plan);
         }
     }
-    best.or(longest).ok_or_else(|| match most {
+    let best = if want_casts > 0 { longest.or(best) } else { best.or(longest) };
+    best.ok_or_else(|| match most {
         Some((n, name)) => format!("runes for {n} casts of {name} only (want {min_casts})"),
         None => format!("no spell unlocked at Magic {level}"),
     })
@@ -298,6 +302,12 @@ mod tests {
         assert_eq!(plan_magic(&book(), &weapons2, 5, &have, &|_| true, 50, 0).unwrap().spell.name, "Water Strike");
         assert_eq!(plan_magic(&book(), &weapons2, 5, &have, &|_| true, 50, 300).unwrap().spell.name, "Air Strike");
         assert_eq!(plan_magic(&book(), &weapons2, 5, &have, &|_| true, 50, 600).unwrap().spell.name, "Air Strike");
+        // A bolt at twice the max hit with runes for most of the turn beats a strike that lasts it all.
+        let mut bolts = book();
+        bolts.push(spell("Air Bolt", 17, "Air", &[("AirRune", 3), ("ChaosRune", 1)], 50.0));
+        let have = runes(&[("AirRune", 1044), ("MindRune", 1001), ("ChaosRune", 1930)]);
+        let wand = vec![weapon("Air Battlewand", 1, &[("AirRune", -1)])];
+        assert_eq!(plan_magic(&bolts, &wand, 20, &have, &|_| true, 50, 560).unwrap().spell.name, "Air Bolt");
         // A staff above the level is no use.
         let err = plan_magic(&book(), &[weapon("Air Staff", 20, &[])], 5, &have, &|_| true, 50, 0).unwrap_err();
         assert!(err.contains("no staff or wand"), "{err}");
