@@ -48,8 +48,10 @@ fn casts(cost: &[(String, i64)], have: &BTreeMap<String, i64>) -> i64 {
         .unwrap_or(i64::MAX)
 }
 
-/// The best standard spell the Magic level allows with runes for at least `min_casts`, and the weapon for it:
-/// among the owned staves and wands the level allows, the one that saves the most runes, then the highest.
+/// The best standard spell the Magic level allows with runes for at least `want_casts` (the whole turn), and the
+/// weapon for it: among the owned staves and wands the level allows, the one that saves the most runes, then the
+/// highest. When no spell lasts that long, the one with the most casts, if that is `min_casts` or more: Fire Bolt
+/// with runes for 112 casts was picked for a 40-minute turn and the character stood idle for 35 minutes.
 /// Err says why nothing can be cast.
 pub fn plan_magic(
     spells: &[SpellData],
@@ -58,12 +60,14 @@ pub fn plan_magic(
     have: &BTreeMap<String, i64>,
     owned: &dyn Fn(&MagicWeapon) -> bool,
     min_casts: i64,
+    want_casts: i64,
 ) -> Result<MagicPlan, String> {
     let usable: Vec<&MagicWeapon> = weapons.iter().filter(|w| w.level > 0 && w.level <= level && owned(w)).collect();
     if usable.is_empty() {
         return Err(format!("no staff or wand for Magic {level} in the bank"));
     }
     let mut best: Option<MagicPlan> = None;
+    let mut longest: Option<MagicPlan> = None;
     let mut most: Option<(i64, String)> = None;
     for (index, spell) in spells.iter().filter(|s| s.book == "StandardSpells").enumerate() {
         if spell.level > level {
@@ -87,12 +91,19 @@ pub fn plan_magic(
         if n < min_casts {
             continue;
         }
+        let plan = MagicPlan { spell: spell.clone(), index, weapon, casts: n };
+        if longest.as_ref().is_none_or(|l| (n, spell.level) > (l.casts, l.spell.level)) {
+            longest = Some(plan.clone());
+        }
+        if n < want_casts.max(min_casts) {
+            continue;
+        }
         let better = best.as_ref().is_none_or(|b| (spell.level, spell.max_hit as i64) > (b.spell.level, b.spell.max_hit as i64));
         if better {
-            best = Some(MagicPlan { spell: spell.clone(), index, weapon, casts: n });
+            best = Some(plan);
         }
     }
-    best.ok_or_else(|| match most {
+    best.or(longest).ok_or_else(|| match most {
         Some((n, name)) => format!("runes for {n} casts of {name} only (want {min_casts})"),
         None => format!("no spell unlocked at Magic {level}"),
     })
@@ -150,7 +161,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let spells: Vec<SpellData> =
             data.spells.iter().filter(|sp| !failed.contains(&format!("spell:{}", sp.name))).cloned().collect();
         let min_casts = self.sub_num("magic", "min_casts", 50.0) as i64;
-        let plan = match plan_magic(&spells, &data.magic_weapons, level, &have, &owned, min_casts) {
+        // About one cast per 3 s for the whole turn.
+        let want_casts = (self.duration / 3.0) as i64;
+        let plan = match plan_magic(&spells, &data.magic_weapons, level, &have, &owned, min_casts, want_casts) {
             // The grid index counts every standard spell, also the ones passed over.
             Ok(mut p) => {
                 if let Some(i) = data.spells.iter().filter(|sp| sp.book == "StandardSpells").position(|sp| sp.name == p.spell.name) {
@@ -257,10 +270,10 @@ mod tests {
     fn the_wand_of_the_spells_element_saves_runes() {
         let weapons = vec![weapon("Air Wand", 1, &[("AirRune", -1)]), weapon("Water Wand", 1, &[("WaterRune", -1)])];
         let have = runes(&[("AirRune", 105), ("MindRune", 2169), ("WaterRune", 175)]);
-        let plan = plan_magic(&book(), &weapons, 1, &have, &|_| true, 50).unwrap();
+        let plan = plan_magic(&book(), &weapons, 1, &have, &|_| true, 50, 0).unwrap();
         assert_eq!((plan.spell.name.as_str(), plan.index, plan.weapon.name.as_str(), plan.casts), ("Air Strike", 0, "Air Wand", 105));
         // Magic 5: Water Strike is higher; with the Water Wand 175 Water Runes pay 175 casts.
-        let plan = plan_magic(&book(), &weapons, 5, &have, &|_| true, 50).unwrap();
+        let plan = plan_magic(&book(), &weapons, 5, &have, &|_| true, 50, 0).unwrap();
         assert_eq!((plan.spell.name.as_str(), plan.index, plan.weapon.name.as_str(), plan.casts), ("Water Strike", 1, "Water Wand", 175));
     }
 
@@ -269,17 +282,24 @@ mod tests {
         let weapons = vec![weapon("Air Wand", 1, &[("AirRune", -1)])];
         let have = runes(&[("AirRune", 500), ("MindRune", 2169), ("WaterRune", 20)]);
         // Water Strike pays 10 casts only: Air Strike it is.
-        let plan = plan_magic(&book(), &weapons, 5, &have, &|_| true, 50).unwrap();
+        let plan = plan_magic(&book(), &weapons, 5, &have, &|_| true, 50, 0).unwrap();
         assert_eq!(plan.spell.name, "Air Strike");
         // Plenty of Water Runes but only the Air Wand: it casts air spells only.
-        let plan = plan_magic(&book(), &weapons, 10, &runes(&[("AirRune", 500), ("MindRune", 500), ("WaterRune", 900)]), &|_| true, 50).unwrap();
+        let plan = plan_magic(&book(), &weapons, 10, &runes(&[("AirRune", 500), ("MindRune", 500), ("WaterRune", 900)]), &|_| true, 50, 0).unwrap();
         assert_eq!(plan.spell.name, "Air Strike");
-        let err = plan_magic(&book(), &weapons, 5, &runes(&[("AirRune", 10), ("MindRune", 5)]), &|_| true, 50).unwrap_err();
+        let err = plan_magic(&book(), &weapons, 5, &runes(&[("AirRune", 10), ("MindRune", 5)]), &|_| true, 50, 0).unwrap_err();
         assert!(err.contains("5 casts of Air Strike"), "{err}");
-        let err = plan_magic(&book(), &weapons, 5, &have, &|_| false, 50).unwrap_err();
+        let err = plan_magic(&book(), &weapons, 5, &have, &|_| false, 50, 0).unwrap_err();
         assert!(err.contains("no staff or wand"), "{err}");
+        // Water Strike pays 175 casts, Air Strike 500: a turn that wants 300 casts takes Air Strike, one that wants
+        // 600 the longest (Air Strike too).
+        let have = runes(&[("AirRune", 500), ("MindRune", 2169), ("WaterRune", 175)]);
+        let weapons2 = vec![weapon("Staff", 1, &[])];
+        assert_eq!(plan_magic(&book(), &weapons2, 5, &have, &|_| true, 50, 0).unwrap().spell.name, "Water Strike");
+        assert_eq!(plan_magic(&book(), &weapons2, 5, &have, &|_| true, 50, 300).unwrap().spell.name, "Air Strike");
+        assert_eq!(plan_magic(&book(), &weapons2, 5, &have, &|_| true, 50, 600).unwrap().spell.name, "Air Strike");
         // A staff above the level is no use.
-        let err = plan_magic(&book(), &[weapon("Air Staff", 20, &[])], 5, &have, &|_| true, 50).unwrap_err();
+        let err = plan_magic(&book(), &[weapon("Air Staff", 20, &[])], 5, &have, &|_| true, 50, 0).unwrap_err();
         assert!(err.contains("no staff or wand"), "{err}");
     }
 }
