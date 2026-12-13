@@ -385,10 +385,15 @@ impl<S: FrameSource + InputTarget> Game<S> {
     /// panel, below the fold: scroll that panel down first.
     pub fn stance_buttons(&mut self) -> Result<Vec<Line>> {
         let read = |g: &mut Self| -> Result<Vec<Line>> {
-            Ok(g.read_union(0.10, 0.30, 0.30, 0.95)?
+            let found: Vec<Line> = g
+                .read_union(0.10, 0.30, 0.30, 0.95)?
                 .into_iter()
                 .filter(|ln| STANCES.iter().any(|s| similar(ln.text.trim(), s) >= 0.9))
-                .collect())
+                .collect();
+            // The stats panel beside it lists "Evasion ratings" under the same names (Stab, Slash, Crush, Block,
+            // Accurate, ...) in one column: the Block click went there for a day. A column of four or more is it.
+            let near = g.px(12.0)?;
+            Ok(found.iter().filter(|ln| found.iter().filter(|o| (o.x - ln.x).abs() < near).count() < 4).cloned().collect())
         };
         let mut found = read(self)?;
         if found.is_empty() {
