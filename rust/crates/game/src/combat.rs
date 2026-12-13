@@ -435,7 +435,22 @@ impl<S: FrameSource + InputTarget> Game<S> {
             return Ok(false);
         };
         self.click(&btn, &format!("stance {name}"), 0.4, true)?;
-        Ok(true)
+        if self.dry_run || self.current_stance()?.is_some_and(|s| similar(&s, name) >= 0.9) {
+            return Ok(true);
+        }
+        // Block was clicked every Melee turn for a day and the stance stayed Slash (Defence stuck at 40): the
+        // posted click does not always take. The real mouse, when the user is away.
+        if self.real_allowed() {
+            let mut m = self.win.real_mouse()?;
+            m.click(btn.cx() as f64, btn.cy() as f64, std::time::Duration::from_secs_f64(0.4))?;
+            drop(m);
+            if self.current_stance()?.is_some_and(|s| similar(&s, name) >= 0.9) {
+                info!("combat: stance {name} set with the real mouse");
+                return Ok(true);
+            }
+        }
+        warn!("combat: stance {name} did not take - still {}", self.current_stance()?.unwrap_or_else(|| "?".into()));
+        Ok(false)
     }
 
     /// Combat page: choose a loadout from the header's list (posted clicks work). Verified after.
