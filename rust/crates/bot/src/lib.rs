@@ -316,6 +316,9 @@ pub struct RustState {
     /// exists; the next Ranged turn puts the bow back).
     #[serde(default)]
     pub magic_weapons: BTreeMap<String, String>,
+    /// Element of the spell -> when the wizard gear for it was last checked on the Magic loadout.
+    #[serde(default)]
+    pub magic_armour_at: BTreeMap<String, f64>,
     #[serde(default)]
     pub magic_weapon_at: f64,
     /// Weapon type -> stance -> the melee skills it trains, from the stance tooltips.
@@ -1105,6 +1108,23 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             // empty and the bow does no damage. Not every 30 min: the turn's start made enough for the turn, and
             // a second batch at 30 min spent the last ten minutes of the turn making arrows. Arrows are made outside a fight, so leave it and
             // start again through the step (which checks them).
+            // A fight resumed on another loadout than the step's (the user picked the new, still empty Magic
+            // loadout by hand during a Magic fight): leave it and start again through the step.
+            if !self.combat.loadout_checked && self.fighting() {
+                self.combat.loadout_checked = true;
+                let style = self.cfg.rotation.get(self.idx).map(combat::step_style).unwrap_or_default();
+                let want = if style == "Magic" && now() < self.combat.no_magic_loadout_until { "Ranged" } else { style };
+                // A Magic loadout the bot never put a staff or wand on fights with fists.
+                if let Some(on) = self.g.loadout()?
+                    && !want.is_empty()
+                    && ((similar(&on, &want) < 0.9 && (want != "Magic" || similar(&on, "Ranged") < 0.9))
+                        || (want == "Magic" && !self.rs.magic_weapons.contains_key(on.trim())))
+                {
+                    info!("combat: the fight runs on the {on} loadout, the step fights with {want} - starting again");
+                    self.run_from_fight()?;
+                    return self.try_start();
+                }
+            }
             let ranged = self.cfg.rotation.get(self.idx).is_some_and(|s| s.skill == "Combat" && combat::step_style(s) == "Ranged");
             if ranged && self.fighting() && self.ranged.ammo_at == 0.0 && self.fight_may_wait() {
                 info!("combat: Ranged fight without an arrow check - leaving it to check the arrows");

@@ -458,6 +458,24 @@ impl<S: FrameSource + InputTarget> Game<S> {
         Ok(false)
     }
 
+    /// Combat page: the names in the loadout list (opened and closed again with posted clicks).
+    pub fn loadout_options(&mut self) -> Result<Vec<String>> {
+        let lines = self.read_union(0.10, 0.10, 0.26, 0.40)?;
+        let px = self.px_fn()?;
+        let Some(head) = loadout_head(&lines, &px).cloned() else { return Ok(Vec::new()) };
+        self.click(&head, "open the loadout list", 0.6, false)?;
+        let below = self.px(15.0)?;
+        let across = self.px(140.0)?;
+        let names: Vec<String> = self
+            .read_union(0.10, 0.10, 0.30, 0.60)?
+            .into_iter()
+            .filter(|ln| ln.cy() > head.cy() + below && (ln.cx() - head.cx()).abs() < across && LOADOUT_NAME.is_match(ln.text.trim()))
+            .map(|ln| ln.text.trim().to_string())
+            .collect();
+        self.click(&head, "close the loadout list", 0.4, false)?;
+        Ok(names)
+    }
+
     /// Combat page: choose a loadout from the header's list (posted clicks work). Verified after.
     pub fn set_loadout(&mut self, name: &str) -> Result<bool> {
         let lines = self.read_union(0.10, 0.10, 0.26, 0.40)?;

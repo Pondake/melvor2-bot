@@ -16,6 +16,7 @@ use melvor_window::{FrameSource, InputTarget};
 
 use crate::gamedata::{MagicWeapon, SpellData};
 use crate::{Bot, now};
+use melvor_game::text::same_item;
 
 /// What a Magic turn casts.
 #[derive(Debug, Clone, PartialEq)]
@@ -120,7 +121,68 @@ pub fn element_fits(w: &MagicWeapon, spell: &SpellData) -> bool {
     !ELEMENTS.contains(&w.element.as_str()) || w.element == spell.element
 }
 
+/// Wizard gear pieces and the order they are tried in for a spell of `element`: Adept, then the spell's own
+/// element, then Basic. The bank panel's level requirement decides what can go on.
+pub const WIZARD_PIECES: [&str; 4] = ["Hat", "Robes", "Bottoms", "Boots"];
+
+pub fn wizard_order(element: &str, piece: &str) -> Vec<String> {
+    let mut tiers = vec!["Adept".to_string()];
+    if ["Air", "Water", "Earth", "Fire"].contains(&element) {
+        tiers.push(element.to_string());
+    }
+    tiers.push("Basic".into());
+    tiers.iter().map(|t| format!("{t} Wizard {piece}")).collect()
+}
+
 impl<S: FrameSource + InputTarget> Bot<S> {
+    /// The Magic loadout: put on the best wizard gear the bank holds (a stack in the save) and the level allows,
+    /// at most every 6 hours per element. A piece the slot already holds that ranks higher in `wizard_order`, or
+    /// any other item, stays. Bank open afterwards; the Combat page is opened again.
+    fn check_magic_armour(&mut self, element: &str) -> Result<()> {
+        let t = now();
+        if t - self.rs.magic_armour_at.get(element).copied().unwrap_or(0.0) < 6.0 * 3600.0 {
+            return Ok(());
+        }
+        self.rs.magic_armour_at.insert(element.to_string(), t);
+        let mut changed = Vec::new();
+        for piece in WIZARD_PIECES {
+            let order = wizard_order(element, piece);
+            for (rank, name) in order.iter().enumerate() {
+                let id = name.replace(' ', "");
+                if self.bank_by_id(&id).is_none_or(|n| n <= 0) {
+                    continue;
+                }
+                if !self.g.open_bank()? {
+                    return Ok(());
+                }
+                let info = self.g.gear_panel(name)?;
+                self.g.clear_bank_search()?;
+                let Some(info) = info.filter(|i| i.stack > 0 || i.worn) else { continue };
+                if info.worn {
+                    break;
+                }
+                if let Some((stat, level)) = &info.need
+                    && *level > self.levels.get(stat).copied().unwrap_or(0)
+                {
+                    info!("magic: {name} needs {stat} {level}");
+                    continue;
+                }
+                let better: Vec<String> = order[..rank].to_vec();
+                let keep = move |worn: &str| !worn.contains("Wizard") || better.iter().any(|b| same_item(b, worn, 0.9));
+                if self.g.equip_gear(name, Some(&keep))? {
+                    changed.push(format!("put on {name} (Magic)"));
+                }
+                break;
+            }
+        }
+        self.save_state();
+        if !changed.is_empty() {
+            self.event("gear", &changed.join(", "));
+        }
+        self.g.open_combat()?;
+        Ok(())
+    }
+
     /// Pieces of an item in the bank by its game id without prefix ("AirRune"), from the save.
     fn bank_by_id(&mut self, id: &str) -> Option<i64> {
         self.read_save(30.0);
@@ -189,6 +251,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 return self.prepare_magic(loadout);
             }
             self.g.open_combat()?;
+        }
+        if loadout == "Magic" {
+            self.check_magic_armour(&plan.spell.element)?;
         }
         for _ in 0..2 {
             if self.g.select_spell(plan.index, &plan.spell.name)? {

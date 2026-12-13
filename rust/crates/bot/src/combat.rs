@@ -85,6 +85,8 @@ pub struct CombatRun {
     pub magic_failed: BTreeMap<String, f64>,
     /// The last page/save food disagreement logged.
     pub food_note: (Option<i64>, i64),
+    /// The loadout of a running fight was compared with the step's once since the start.
+    pub loadout_checked: bool,
 }
 
 /// The combat style a Combat step fights with: "Melee" unless it names another ("loadout": "Ranged" / "Magic",
