@@ -52,6 +52,15 @@ pub fn potions_to_make(recipes: &[Recipe], stock: &BTreeMap<String, i64>, goal: 
     out
 }
 
+/// A potion's name without its tier, from the save's item id: "MelvorBase:PoisonFishPotionP1A" gives "Poison Fish
+/// Potion". The display name ("Poison Fish Potion P 1A") kept the tier, `potion_base` did not cut it, and every
+/// potion counted 0: the all-potions step went on making a stocked Poison Fish Potion (5,340 of a goal of 50).
+pub fn potion_id_base(item: &str) -> Option<String> {
+    let id = item.rsplit(':').next().unwrap_or(item);
+    let at = id.rfind("Potion")?;
+    Some(melvor_save::display_name(&id[..at + "Potion".len()]))
+}
+
 static CHOOSING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(best|least|random|level\s*\d)").unwrap());
 
 /// Level at which an activity is done: `until_level`, or a target like "level 5".
@@ -305,7 +314,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
         }
         // A supply or until step, or a Smithing step that names its recipe: that recipe or nothing.
-        let named = !wanted.is_empty() && !CHOOSING.is_match(&wanted) && !LEVEL_TARGET.is_match(&wanted);
+        let named = !all_potions && !wanted.is_empty() && !CHOOSING.is_match(&wanted) && !LEVEL_TARGET.is_match(&wanted);
         let only = step.rest.get("only").and_then(Value::as_bool).unwrap_or(false) || step.rest.contains_key("until");
         if !all_potions && (only || (skill == "Smithing" && named)) && !wanted.is_empty() {
             order = named_recipes(order, &wanted);
@@ -357,9 +366,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let mut stock: BTreeMap<String, i64> = BTreeMap::new();
         let Some(save) = self.save.as_ref() else { return stock };
         let mut add = |item: &str, n: i64| {
-            let name = melvor_save::display_name(item);
-            if name.contains("Potion") && n > 0 {
-                *stock.entry(potion_base(&name)).or_default() += n;
+            if let Some(base) = potion_id_base(item).filter(|_| n > 0) {
+                *stock.entry(base).or_default() += n;
             }
         };
         for s in save.bank().unwrap_or_default() {
@@ -429,6 +437,14 @@ mod tests {
     use super::*;
     use melvor_ocr::Line;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn potion_ids_lose_their_tier() {
+        assert_eq!(potion_id_base("MelvorBase:PoisonFishPotionP1A").as_deref(), Some("Poison Fish Potion"));
+        assert_eq!(potion_id_base("MelvorBase:FishingPotionP2B").as_deref(), Some("Fishing Potion"));
+        assert_eq!(potion_base("Poison Fish Potion PI-A"), "Poison Fish Potion");
+        assert_eq!(potion_id_base("MelvorBase:Feathers"), None);
+    }
 
     #[test]
     fn all_potions_tops_up_the_shortest() {

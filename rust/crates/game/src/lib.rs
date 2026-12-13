@@ -340,6 +340,7 @@ impl<S: FrameSource> Game<S> {
         let mut bar = Vec::new();
         let mut words: Vec<String> = Vec::new();
         let (mut best_r, mut skill, mut at) = (0.0f64, None::<&str>, 0usize);
+        let mut detail_from: Option<usize> = None;
         for s in [s1, s2] {
             bar = self.ocr.read(&img, Some((0, h - bar_h, (w * 0.40) as i32, bar_h)), s)?;
             // OCR often merges the whole bar into one noisy line, so split it into words and split
@@ -355,7 +356,7 @@ impl<S: FrameSource> Game<S> {
             }
             // The skill comes first and the detail after it ("Herblore | Fishing Potion P1-A"): take
             // the first word that reads as a skill, else the best match anywhere.
-            (best_r, skill, at) = (0.0, None, 0);
+            (best_r, skill, at, detail_from) = (0.0, None, 0, None);
             for (i, word) in words.iter().enumerate() {
                 if word.chars().count() < 4 {
                     continue;
@@ -372,6 +373,11 @@ impl<S: FrameSource> Game<S> {
                 }
                 if r >= 0.8 {
                     (best_r, skill, at) = (r, Some(name), end);
+                    // A skill word right before "Potion" is the potion's name with "Herblore" unread: "Crafting
+                    // Potion PI-A" stopped a Herblore step as "Create started Crafting - wrong page".
+                    if name != "Herblore" && words.get(end + 1).is_some_and(|n| norm(n).starts_with("potion")) {
+                        (skill, detail_from) = (Some("Herblore"), Some(i));
+                    }
                     break;
                 }
                 if r > best_r {
@@ -387,7 +393,7 @@ impl<S: FrameSource> Game<S> {
         }
         let mut detail_words: Vec<String> = Vec::new();
         if skill.is_some() {
-            for word in &words[at + 1..] {
+            for word in &words[detail_from.unwrap_or(at + 1)..] {
                 let word = LEADING_NON_ALPHA.replace(word, "").to_string();
                 let n = norm(&word);
                 if DIGIT.is_match(&word) || matches!(n.as_str(), "level" | "left" | "hr") {
