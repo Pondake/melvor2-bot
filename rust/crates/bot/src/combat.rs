@@ -236,6 +236,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.g.open_combat()?;
             }
             if self.g.set_loadout(&name)? {
+                self.await_loadout_save();
                 return Ok(Some(name));
             }
             if name == "Magic" {
@@ -244,6 +245,22 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
         }
         Ok(None)
+    }
+
+    /// Every loadout has its own food: the save read before a switch counts the old loadout's (the Ranged
+    /// loadout's stack let a Melee fight start with an empty Salmon slot, and it ran 9 seconds later). Mark the
+    /// food as changed and wait up to 30 s for the game to write a save after the switch.
+    fn await_loadout_save(&mut self) {
+        let t = now();
+        self.g.bank.food_changed_at = t;
+        while now() - t < 30.0 {
+            self.read_save(0.0);
+            if self.save.as_ref().is_some_and(|s| s.header.written_unix > t) {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        info!("combat: no save written within 30 s of the loadout switch - the page's food count decides");
     }
 
     /// May the farm be tended during this fight? Only when the game's own auto-eat covers it: the monster's
