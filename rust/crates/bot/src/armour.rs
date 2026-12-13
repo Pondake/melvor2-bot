@@ -227,6 +227,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         restore?;
         if self.armour_flag("sell_old", true) {
             self.sell_old_gear()?;
+            if combat_styles(&self.cfg.rotation).contains("Ranged") {
+                self.sell_old_ranged_gear()?;
+            }
         }
         if !self.g.dry_run {
             // A dry run sold and smithed nothing: it is not a check.

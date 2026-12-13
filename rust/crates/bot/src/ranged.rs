@@ -84,6 +84,26 @@ pub fn bow_rank(name: &str, tiers: &[String]) -> f64 {
     if bow { 1000.0 } else { -1.0 }
 }
 
+/// Ranged armour to sell: per piece, every lower tier once a better wearable tier has a stack in the bank, and
+/// the spares of that best tier above one (one stays for an upgrade). `pieces[piece]` holds (tier, count in the
+/// bank, wearable) best tier last. Returns (item, how many).
+pub fn ranged_downgrades(pieces: &BTreeMap<String, Vec<(String, i64, bool)>>) -> Vec<(String, i64)> {
+    let mut out = Vec::new();
+    for (piece, tiers) in pieces {
+        let Some(best) = tiers.iter().rposition(|(_, n, ok)| *n > 0 && *ok) else { continue };
+        for (i, (tier, n, _)) in tiers.iter().enumerate() {
+            if i < best && *n > 0 {
+                out.push((format!("{tier} {piece}"), *n));
+            }
+        }
+        let (tier, n, _) = &tiers[best];
+        if *n > 1 {
+            out.push((format!("{tier} {piece}"), n - 1));
+        }
+    }
+    out
+}
+
 /// What the Ranged part keeps between runs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AmmoState {
@@ -218,6 +238,32 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     /// Ranged loadout (selected): per piece the best leather tier the levels allow, crafted through the recipe
     /// chain when missing (hides -> Leather -> the piece).
+    /// Sell Ranged armour below the best tier there is a stack of (`ranged_downgrades`); the counts come from the
+    /// save. Leather Cowls stayed in the bank next to six Hard Leather Cowls.
+    pub(crate) fn sell_old_ranged_gear(&mut self) -> Result<()> {
+        let tiers = ranged_tiers(&self.rs.recipe_index.items);
+        self.read_save(30.0);
+        let mut pieces: BTreeMap<String, Vec<(String, i64, bool)>> = BTreeMap::new();
+        for piece in RANGED_PIECES {
+            for tier in &tiers {
+                let name = format!("{tier} {piece}");
+                if !self.rs.recipe_index.items.contains_key(&name) {
+                    continue;
+                }
+                let n = self.save.as_ref().and_then(|s| s.bank_count(&name).ok()).unwrap_or(0);
+                let need = self.gear_level(tier, piece)?;
+                let stat = self.rs.gear_req_skill.get(&name).cloned().unwrap_or_else(|| "Ranged".into());
+                let ok = need <= self.levels.get(&stat).copied().unwrap_or(1);
+                pieces.entry(piece.to_string()).or_default().push((tier.clone(), n, ok));
+            }
+        }
+        for (name, n) in ranged_downgrades(&pieces) {
+            info!("ranged: selling {n} {name} (a better piece is in the bank)");
+            self.sell_one(&name, " (old gear)", &mut |have, _, worn| if worn { 0 } else { have.min(n) })?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_ranged_armour(&mut self, changed: &mut Vec<String>) -> Result<()> {
         let tiers = ranged_tiers(&self.rs.recipe_index.items);
         for piece in RANGED_PIECES {
@@ -322,4 +368,19 @@ mod tests {
         assert!(bow_rank("Rainbow Staff", &tiers) < 0.0);
         assert_eq!(bow_rank("Magic Longbow", &tiers), 1000.0);
     }
+
+    #[test]
+    fn leather_downgrades() {
+        let mut pieces = BTreeMap::new();
+        pieces.insert("Cowl".to_string(), vec![("Leather".to_string(), 4, true), ("Hard Leather".to_string(), 6, true), ("Studded Leather".to_string(), 0, false)]);
+        pieces.insert("Body".to_string(), vec![("Leather".to_string(), 2, true), ("Hard Leather".to_string(), 0, true)]);
+        pieces.insert("Boots".to_string(), vec![("Leather".to_string(), 1, true), ("Hard Leather".to_string(), 3, false)]);
+        let sell = ranged_downgrades(&pieces);
+        assert!(sell.contains(&("Leather Cowl".to_string(), 4)));
+        assert!(sell.contains(&("Hard Leather Cowl".to_string(), 5)));
+        assert!(sell.contains(&("Leather Body".to_string(), 1)));
+        // Hard Leather Boots cannot be worn yet: the Leather pair stays.
+        assert!(!sell.iter().any(|(n, _)| n.contains("Boots")));
+    }
 }
+
