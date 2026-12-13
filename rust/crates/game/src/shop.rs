@@ -584,7 +584,8 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     && (ln.cy() - title.cy()).abs() < px(30.0)
             });
             if still && same.is_some_and(|s| SPACE.replace_all(&s.text, "") == SPACE.replace_all(&limit.text, "")) {
-                warn!("shop: {} did not get bought (button held, nothing changed)", entry.name);
+                warn!("shop: {} did not get bought (button held, nothing changed; card: {})", entry.name, card.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" | "));
+                self.keep_picture("buy_failed.png"); // why: a requirement the card read missed, a red button, ...
                 return Ok(false);
             }
             return Ok(true);

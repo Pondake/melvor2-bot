@@ -584,7 +584,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let hours = self.sub_num("combat", "too_hard_hours", 24.0);
             self.event("warn", &format!("Ran from {monster}: {spent}. Skipped for {hours} h"));
             self.run_from_fight()?;
-            if many {
+            // With time left the turn goes on against another monster: the Slayer task falls back to the
+            // configured one now that this one is kept out. Ran from Rainbow Slime after 4 of 32 minutes and
+            // the Melee turn was lost to Fishing.
+            let left = self.started_at + self.duration - now();
+            if many && self.duration > 0.0 && left > 600.0 && v.food_count.unwrap_or(0) > reserve {
+                info!("combat: {:.0} min of the turn left - another monster", left / 60.0);
+                self.try_start()?;
+            } else if many {
                 self.next_activity("the fight eats the food too fast")?;
             }
             return Ok(true);
