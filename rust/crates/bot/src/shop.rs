@@ -742,8 +742,17 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// Sell one item; journal and price memory follow. Returns the GP received.
     pub(crate) fn sell_one(&mut self, name: &str, why: &str, plan: &mut dyn FnMut(i64, f64, bool) -> i64) -> Result<i64> {
         let mut unit = 0.0;
+        // The save's count is the truth: a stack of 15 Hard Leather Boots was read as 3, "3 for 1983 GP" was
+        // "sold" and the journal said so while all 15 stayed. A stack read that disagrees sells nothing.
+        let saved = self.bank_count(name);
         let sale = self.g.sell_item(name, &mut |have, price, worn| {
             unit = price;
+            if let Some(n) = saved
+                && n != have
+            {
+                tracing::warn!("sell: the bank panel reads {have} {name}, the save says {n} - not selling");
+                return 0;
+            }
             plan(have, price, worn)
         })?;
         self.note_price(name, unit);

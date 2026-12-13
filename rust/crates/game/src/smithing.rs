@@ -184,7 +184,15 @@ impl<S: FrameSource + InputTarget> Game<S> {
         if !self.open_skill(skill)? {
             return Ok(None);
         }
-        let Some(recipe) = self.category_recipes(skill, category)?.into_iter().find(|r| same_item(&r.name, name, 0.85)) else {
+        // The best match, and the last word must agree too: "Studded Leather Boots" scores 0.86 against "Studded
+        // Leather Body", and the first match above the cut made Boots for the Body slot.
+        let last = |s: &str| s.split_whitespace().last().unwrap_or("").to_lowercase();
+        let Some(recipe) = self
+            .category_recipes(skill, category)?
+            .into_iter()
+            .filter(|r| same_item(&r.name, name, 0.85) && similar(&last(&r.name), &last(name)) >= 0.75)
+            .max_by(|a, b| similar(&a.name, name).total_cmp(&similar(&b.name, name)))
+        else {
             return Ok(None);
         };
         let mut card = self.find_named_card(&recipe.name)?;
