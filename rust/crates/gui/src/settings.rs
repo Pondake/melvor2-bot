@@ -363,9 +363,13 @@ pub const NO_TARGET: &[&str] = &[
 /// These pick their own target (and have no "until").
 pub const OWN_RULES: &[&str] = &["Fishing", "Cooking", "Firemaking", "Thieving", "Combat"];
 /// Can a row of this skill run "until" a bank count? Not for the skills with their own rules, except a Fishing
-/// row that names a fish ("Raw Shrimp"): it counts that raw fish.
+/// row that names a fish ("Raw Shrimp"), which counts that raw fish, and a Cooking row that names a food
+/// ("Apple Pie"), which counts that food.
 pub fn until_allowed(skill: &str, target: &str) -> bool {
-    !OWN_RULES.contains(&skill) || (skill == "Fishing" && target.trim().starts_with("Raw "))
+    let t = target.trim();
+    !OWN_RULES.contains(&skill)
+        || (skill == "Fishing" && t.starts_with("Raw "))
+        || (skill == "Cooking" && !t.is_empty() && !["auto", "best", "food"].contains(&t.to_lowercase().as_str()))
 }
 
 /// Of those, the ones without target options in the window.
@@ -388,7 +392,7 @@ pub fn target_help(skill: &str) -> &'static str {
     match skill {
         "Fishing" => "auto: most xp, food fish while good food runs low. food: always the fish that heals most. xp: most xp only. Or pick a spot by name, or a fish (Raw Lobster): the spot that gives it; with until, the bank count of that raw fish.",
         "Thieving" => "auto: most xp at your minimum success chance. uniques: the NPC whose unique item you do not have yet (most xp first), then auto. safest: the highest chance. min 70%: your own minimum for this step. Or pick an NPC by name (Herbalist).",
-        "Cooking" => "auto: the best-healing food there is fish for. Or pick a recipe by name (Lobster).",
+        "Cooking" => "auto: the best-healing food there is fish for. Or pick a recipe by name (Lobster, Apple Pie); with until, the bank count of that food.",
         "Herblore" => "all potions: keeps every potion in stock, the shortest first, at its highest tier with ingredients; until is the pieces per potion (50 when empty), bank and Toolbelt together. New potions go on every skill's Potion slot at the next gear check. Skipped when no short potion has its ingredients. Or pick a potion by name.",
         _ => "",
     }

@@ -125,7 +125,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     /// Cook the best-healing food there are ingredients for (or the recipe the step names).
     pub(crate) fn start_cooking(&mut self, step: &Step) -> Result<bool> {
-        let categories: Vec<String> = self
+        let mut categories: Vec<String> = self
             .cfg
             .rest
             .get("cooking")
@@ -134,6 +134,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
             .unwrap_or_else(|| vec!["Basic Food".into()]);
         let min_raw = self.sub_num("cooking", "min_raw", 10.0) as i64;
+        // A recipe by name may sit in another category than the configured ones: Apple Pie is in Intermediate Food,
+        // and with Basic Food only the step skipped for "no raw fish".
+        let named = step.target.as_deref().map(str::trim).filter(|w| !w.is_empty() && !["auto", "best", "food"].contains(&w.to_lowercase().as_str()));
+        if let Some(want) = named
+            && let Some((_, category)) = self.recipe_location(want, false)?.filter(|(s, _)| s == "Cooking")
+            && !categories.contains(&category)
+        {
+            categories.push(category);
+        }
         let recipes = self.g.survey_cooking(&categories)?;
         for r in &recipes {
             self.rs.food.insert(r.name.clone(), (r.stock, r.heals));
@@ -164,7 +173,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             match ready.iter().find(|r| similar(&r.name, want) >= 0.85) {
                 Some(r) => *r,
                 None => {
-                    self.skip_reason = format!("no raw fish for {want}");
+                    self.skip_reason = format!("no ingredients for {want}");
                     return Ok(false);
                 }
             }
@@ -261,6 +270,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         // another recipe of the skill as doing it: a resumed "Air Rune only" step went on making Fire Runes.
         let wanted_only = step.target.clone().unwrap_or_default();
         let all_potions = all_potions_step(step);
+        // A Herblore until step for one potion makes its shortfall and stops, like the all-potions step: left
+        // running, "Poison Fish Potion until 500" reached 1,720 while a nine-minute errand round kept the until check
+        // away (2026-12-13; potions come at about 3 a second).
+        let potion_until = skill == "Herblore"
+            && !all_potions
+            && step.rest.get("until").and_then(Value::as_i64).is_some_and(|g| g > 0)
+            && potion_key(&wanted_only).ends_with("potion");
+        let topup = all_potions || potion_until;
         let only_named = !all_potions
             && !wanted_only.is_empty()
             && !CHOOSING.is_match(&wanted_only)
@@ -269,14 +286,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if let Some(st) = self.status.clone()
             && st.skill.as_deref() == Some(skill)
         {
-            let stocked = all_potions && {
+            let stocked = potion_until || all_potions && {
                 let goal = step.rest.get("until").and_then(Value::as_i64).filter(|g| *g > 0).unwrap_or(POTION_GOAL);
                 self.potion_stock().get(&potion_key(&st.detail)).is_some_and(|n| *n >= goal)
             };
             if stocked {
                 // Stop it first: the next Create may not start (an herb missing), and the stocked potion still
                 // running then passed for the new one (Mining Potion P2-B "started" while Melee Potion went on).
-                info!("{skill}: making {}, which is stocked - stopping it for the next potion", st.detail);
+                info!("{skill}: making {} - stopping it to make only what is short", st.detail);
                 self.g.stop_creating(skill)?;
             } else if !only_named || st.detail.is_empty() || similar(&st.detail, &wanted_only) >= 0.9 {
                 info!("{skill}: already making {}", if st.detail.is_empty() { "something" } else { &st.detail });
@@ -332,6 +349,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 return Ok(false);
             }
         }
+        if potion_until {
+            let goal = step.rest.get("until").and_then(Value::as_i64).unwrap_or(POTION_GOAL);
+            let have = self.potion_stock().get(&potion_key(&wanted_only)).copied().unwrap_or(0);
+            if have >= goal {
+                self.skip_reason = format!("{have} {wanted_only}, goal {goal} reached");
+                return Ok(false);
+            }
+            short.insert(potion_key(&wanted_only), goal - have);
+        }
         // A supply or until step, or a Smithing step that names its recipe: that recipe or nothing.
         let named = !all_potions && !wanted.is_empty() && !CHOOSING.is_match(&wanted) && !LEVEL_TARGET.is_match(&wanted);
         let only = step.rest.get("only").and_then(Value::as_bool).unwrap_or(false) || step.rest.contains_key("until");
@@ -374,12 +400,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.rs.failed_recipes.remove(&key);
                 self.rs.recipes_made.entry(skill.to_string()).or_default().insert(r.name.clone(), now());
                 self.save_state();
-                if all_potions {
+                if topup {
                     // Make only what is short, then stop: left running, 10,336 Melee Potions were made for a goal of
                     // 50 and the herbs for the other potions went with them. About 3 potions a second (3.4 over 50
                     // minutes of Melee Potion), so the wait is the shortfall / 3.
                     let n = short.get(&potion_key(&r.name)).copied().unwrap_or(POTION_GOAL);
-                    std::thread::sleep(Duration::from_secs_f64((n as f64 / 3.0).clamp(5.0, 90.0)));
+                    std::thread::sleep(Duration::from_secs_f64((n as f64 / 3.0).clamp(5.0, 300.0)));
                     self.g.stop_creating(skill)?;
                     // Proof from the save: Cooking and Slow Potion "started" (a Herblore status bar) and nothing came
                     // in (2026-12-14, an herb missing). The save is written every few seconds.

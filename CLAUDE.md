@@ -555,6 +555,9 @@ behaviour they describe holds for the Rust bot.
   each short potion is made for (goal - stock) / 3 seconds and stopped (left running, 10,336 Melee
   Potions were made for a goal of 50), then the next; the step ends when all are done. Stock keys are letters up to
   "potion" (`potion_key`: the status bar reads "Meleepotion"); each new potion resets the gear clock, so the next errand round puts it on the skill's Potion slot.
+- A Herblore until step on one potion works like "all potions": it makes the shortfall and stops ("Poison Fish Potion
+  until 500" reached 1,720 while a nine-minute errand round kept the until check away). A Cooking row may run until
+  a named food ("Apple Pie"); a named recipe adds its own category (`recipe_location`) to `cooking.categories`.
 - Potions are Toolbelt items (slot "<Skill> Potion"): "Potion" is in `TOOLBELT_WORDS`, and
   "Toolbelt" in a description makes the item kind gear. Their panel names no slot up top: the skill
   comes from "Equip To: <Skill> Potion". A potion is used up, so when its slot holds the same potion
