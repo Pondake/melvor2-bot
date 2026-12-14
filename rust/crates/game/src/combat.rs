@@ -37,6 +37,20 @@ macro_rules! re {
 }
 
 re!(HP_ONLY, r"^(\d+)\s*/\s*(\d+)$");
+re!(TASK_PROGRESS, r"^\s*(\d+)\s*/\s*(\d+)\s*$");
+
+/// One Slayer master's card in the Slayer Masters popup.
+#[derive(Debug, Clone)]
+pub struct MasterTask {
+    pub master: String,
+    pub monster: String,
+    pub area: String,
+    pub done: Option<i64>,
+    pub total: Option<i64>,
+    /// Fight Now is green: the fight can start.
+    pub enabled: bool,
+    pub button: Line,
+}
 re!(HP_ANY, r"(\d+)\s*/\s*(\d+)");
 re!(FOOD_LINE, r"\+\s*(\d+)\s*HP");
 re!(FOOD_HEAL, r"\+\s*(\d+)");
@@ -653,6 +667,117 @@ impl<S: FrameSource + InputTarget> Game<S> {
             return Ok(false);
         };
         self.click(&btn, "jump to the Slayer task enemy", 0.9, true)?;
+        Ok(true)
+    }
+
+    /// The Slayer Masters popup (button "Slayer Masters" in the Slayer Task block): one card per master with the
+    /// master, the task's monster and area, "33 / 102" and a Fight Now button (green when it can start; locked
+    /// masters have none). The popup stays open: `fight_master` or `close_popup` next.
+    pub fn slayer_masters(&mut self) -> Result<Vec<MasterTask>> {
+        let opener = find(&self.read_union(0.20, 0.60, 0.50, 0.95)?, "Slayer Masters", 0.8).cloned();
+        let Some(opener) = opener else {
+            warn!("combat: Slayer Masters button not found");
+            return Ok(Vec::new());
+        };
+        self.click(&opener, "open Slayer Masters", 0.9, false)?;
+        let lines = self.read_union(0.03, 0.08, 0.97, 0.96)?;
+        let img = self.frame()?;
+        let fights: Vec<Line> = lines.iter().filter(|ln| similar(&ln.text, "Fight Now") >= 0.8).cloned().collect();
+        if fights.is_empty() {
+            self.keep_picture("slayer_masters.png");
+            warn!("combat: no Fight Now in the Slayer Masters popup");
+            return Ok(Vec::new());
+        }
+        // Cards stand side by side: half the smallest gap between two buttons is a column's reach.
+        let mut xs: Vec<i32> = fights.iter().map(|f| f.cx()).collect();
+        xs.sort();
+        let gap = xs.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > self.px(60.0).unwrap_or(50)).min().unwrap_or(self.px(260.0)?);
+        let (reach, tall) = (gap / 2, self.px(330.0)?);
+        let mut out = Vec::new();
+        for f in &fights {
+            let mut col: Vec<&Line> = lines
+                .iter()
+                .filter(|ln| (ln.cx() - f.cx()).abs() < reach && ln.cy() < f.cy() && f.cy() - ln.cy() < tall)
+                .collect();
+            col.sort_by_key(|ln| ln.cy());
+            let progress = col.iter().find_map(|ln| TASK_PROGRESS.captures(&ln.text)).map(|c| (c[1].parse().unwrap_or(0), c[2].parse().unwrap_or(0)));
+            let words: Vec<String> = col
+                .iter()
+                .map(|ln| ln.text.trim().to_string())
+                .filter(|t| {
+                    let n = norm(t);
+                    n.chars().filter(|c| c.is_alphabetic()).count() >= 3
+                        && !TASK_PROGRESS.is_match(t)
+                        && similar(t, "Enable Auto Slayer") < 0.7
+                        && !n.contains("slayer masters")
+                        && !n.contains("tasks")
+                })
+                .collect();
+            let [master, monster, area] = [0, 1, 2].map(|i| words.get(i).cloned().unwrap_or_default());
+            // A green button can start the fight; a dark one cannot (Fells: Carrion Crow, 0 / 95).
+            let (mut g, mut n) = ([0f64; 3], 0f64);
+            for y in f.y..f.y + f.h {
+                for x in f.x - self.px(20.0)?..f.x {
+                    if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() {
+                        let p = img.get_pixel(x as u32, y as u32);
+                        (g[0], g[1], g[2], n) = (g[0] + p[0] as f64, g[1] + p[1] as f64, g[2] + p[2] as f64, n + 1.0);
+                    }
+                }
+            }
+            let enabled = n > 0.0 && g[1] / n > g[0] / n + 30.0 && g[1] / n > g[2] / n + 20.0;
+            out.push(MasterTask { master, monster, area, done: progress.map(|p| p.0), total: progress.map(|p| p.1), enabled, button: f.clone() });
+        }
+        out.sort_by_key(|t| (t.button.cy() / self.px(100.0).unwrap_or(80), t.button.cx()));
+        let shown: Vec<String> = out
+            .iter()
+            .map(|t| format!("{}: {} {}/{}{}", t.master, t.monster, t.done.unwrap_or(-1), t.total.unwrap_or(-1), if t.enabled { "" } else { " (off)" }))
+            .collect();
+        info!("combat: Slayer masters: {}", shown.join(", "));
+        Ok(out)
+    }
+
+    /// Close the Slayer Masters popup: its close button is a red block with a white "X" at the top right, above
+    /// the band `close_popup` reads. True when no Fight Now is left on screen.
+    pub fn close_masters(&mut self) -> Result<bool> {
+        let lines = self.read_union(0.85, 0.02, 1.0, 0.16)?;
+        let btn = match lines.iter().find(|ln| ln.text.trim().eq_ignore_ascii_case("x")).cloned() {
+            Some(x) => Some(x),
+            None => {
+                // OCR may miss the lone letter: the red block is found by colour.
+                let img = self.frame()?;
+                let (w, h) = (img.width() as i32, img.height() as i32);
+                let (mut sx, mut sy, mut n) = (0i64, 0i64, 0i64);
+                for y in (h as f64 * 0.02) as i32..(h as f64 * 0.16) as i32 {
+                    for x in (w as f64 * 0.85) as i32..w {
+                        let p = img.get_pixel(x as u32, y as u32);
+                        if p[0] > 170 && p[1] < 60 && p[2] < 60 {
+                            (sx, sy, n) = (sx + x as i64, sy + y as i64, n + 1);
+                        }
+                    }
+                }
+                (n > self.px(200.0)? as i64).then(|| {
+                    let (cx, cy) = ((sx / n) as i32, (sy / n) as i32);
+                    Line { text: "X".into(), x: cx - 4, y: cy - 4, w: 8, h: 8 }
+                })
+            }
+        };
+        let Some(btn) = btn else {
+            warn!("combat: the Slayer Masters close button not found");
+            self.keep_picture("slayer_masters_open.png");
+            return Ok(false);
+        };
+        self.click(&btn, "close Slayer Masters", 0.8, false)?;
+        let left = self.read_union(0.03, 0.30, 0.97, 0.60)?.iter().any(|ln| similar(&ln.text, "Fight Now") >= 0.8);
+        if left {
+            self.keep_picture("slayer_masters_open.png");
+            warn!("combat: the Slayer Masters popup is still open");
+        }
+        Ok(!left)
+    }
+
+    /// Press Fight Now on a card read by `slayer_masters` (popup still open).
+    pub fn fight_master(&mut self, task: &MasterTask) -> Result<bool> {
+        self.click(&task.button, &format!("fight {} ({})", task.monster, task.master), 1.5, true)?;
         Ok(true)
     }
 

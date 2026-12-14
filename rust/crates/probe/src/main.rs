@@ -11,6 +11,8 @@
 //!   probe --levels            also read the sidebar levels (a slower, thorough read)
 //!   probe --config            also show the rotation from config.json in the data folder
 //!   probe --no-save           skip the game's save file (read by default, next to the OCR reads)
+//!   probe --slayer-masters    open the Slayer Masters popup on the Combat page, read the cards, close it (clicks:
+//!                             only with the bot stopped)
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -25,10 +27,11 @@ struct Args {
     levels: bool,
     config: bool,
     save_file: bool,
+    masters: bool,
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { frame: None, save: None, levels: false, config: false, save_file: true };
+    let mut a = Args { frame: None, save: None, levels: false, config: false, save_file: true, masters: false };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -37,6 +40,7 @@ fn args() -> Result<Args> {
             "--levels" => a.levels = true,
             "--config" => a.config = true,
             "--no-save" => a.save_file = false,
+            "--slayer-masters" => a.masters = true,
             "-h" | "--help" => {
                 println!("probe [--frame <png>] [--save <png>] [--levels] [--config] [--no-save]");
                 std::process::exit(0);
@@ -141,6 +145,25 @@ fn main() -> Result<()> {
                 step.minutes.as_ref().map_or(String::new(), |m| format!("{m} min")),
             );
         }
+    }
+    if a.masters {
+        let mut g = Game::new(GameWindow::default())?;
+        g.ui()?;
+        if g.read_union(0.03, 0.30, 0.97, 0.60)?.iter().any(|l| l.text.contains("Fight Now")) {
+            println!("popup open: closing it first -> {}", g.close_masters()?);
+        }
+        if !g.open_combat()? {
+            bail!("the Combat page did not open");
+        }
+        for t in g.slayer_masters()? {
+            println!("{:?} {:?} {:?} {:?}/{:?} enabled {}", t.master, t.monster, t.area, t.done, t.total, t.enabled);
+        }
+        g.close_masters()?;
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let still = g.read_union(0.03, 0.08, 0.97, 0.96)?.iter().filter(|l| l.text.contains("Fight Now")).count();
+        println!("after close: {still} Fight Now left");
+        g.keep_picture("after_masters_close.png");
+        return Ok(());
     }
     if a.frame.is_none() {
         use melvor_window::{desktop, guard};

@@ -20,7 +20,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use anyhow::Result;
-use melvor_game::combat::MELEE;
+use melvor_game::combat::{MELEE, MasterTask};
 use melvor_game::thieving::Vitals;
 use melvor_game::{UserActive, similar};
 use melvor_window::{FrameSource, InputTarget};
@@ -200,6 +200,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return v.to_string();
         }
         self.combat_cfg().get(key).and_then(Value::as_str).unwrap_or(default).to_string()
+    }
+
+    /// A yes/no combat setting, the step's own first.
+    fn combat_flag(&self, key: &str, default: bool) -> bool {
+        if let Some(v) = self.cfg.rotation.get(self.idx).filter(|s| s.skill == "Combat").and_then(|s| s.rest.get(key)).and_then(Value::as_bool) {
+            return v;
+        }
+        self.combat_cfg().get(key).and_then(Value::as_bool).unwrap_or(default)
     }
 
     /// "slayer" (follow the task) or "fixed" (the configured area and monster). A Ranged or Magic step fights
@@ -478,6 +486,27 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 return Ok(false);
             }
         }
+        // Ranged and Magic take the task of another Slayer master than Melee's, the one fought longest ago, instead
+        // of the fixed monster: all three styles fought Evil Plant (combat level 5) for days (the user's wish,
+        // 2026-12-14). The masters' tasks the bot cannot do (too strong, Fight Now dark) are passed over.
+        let mut master_pick: Option<MasterTask> = None;
+        if style != "Melee" && self.combat_flag("vary_masters", true) {
+            let tasks = self.g.slayer_masters()?;
+            if !tasks.is_empty() {
+                self.g.close_masters()?;
+            }
+            let melee = self.rs.slayer.as_ref().map(|t| t.0.clone());
+            let running = if fighting { tasks.iter().find(|t| t.enabled && similar(&detail, &t.monster) >= 0.8).cloned() } else { None };
+            let pick = running.or_else(|| {
+                let too_hard = |m: &str| self.combat_hard(m).is_some();
+                pick_master(&tasks, melee.as_deref(), &self.rs.master_runs, &too_hard)
+            });
+            if let Some(t) = pick {
+                info!("combat: {style} takes {}'s task {} ({}/{})", t.master, t.monster, t.done.unwrap_or(0), t.total.unwrap_or(0));
+                monster = t.monster.clone();
+                master_pick = Some(t);
+            }
+        }
         (self.combat.last_hp, self.combat.worst_drop) = (None, 0);
         self.combat.fight = Some(FightLog::new(&monster, now(), v.food_count.unwrap_or(0)));
         if fighting && similar(&detail, &monster) >= 0.8 {
@@ -501,7 +530,28 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             {
                 self.event("activity", &format!("Combat stance {stance} (trains the lowest melee skill)"));
             }
-            let started = if task.is_some() { self.g.jump_to_enemy()? } else { self.g.start_fight(&area, &monster, "Combat Areas")? };
+            let started = if let Some(t) = &master_pick {
+                // Read again for the button (the popup was closed for the arrows and the stance).
+                let again = self.g.slayer_masters()?;
+                match again.iter().find(|c| c.enabled && c.master == t.master) {
+                    Some(c) => {
+                        self.rs.master_runs.insert(t.master.clone(), now());
+                        self.save_state();
+                        self.g.fight_master(c)?
+                    }
+                    None => {
+                        if !again.is_empty() {
+                            self.g.close_masters()?;
+                        }
+                        monster = fallback.clone();
+                        self.g.start_fight(&area, &monster, "Combat Areas")?
+                    }
+                }
+            } else if task.is_some() {
+                self.g.jump_to_enemy()?
+            } else {
+                self.g.start_fight(&area, &monster, "Combat Areas")?
+            };
             if !started {
                 return Ok(false);
             }
@@ -678,8 +728,52 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 }
 
+/// The Slayer master task a Ranged or Magic turn fights: Fight Now green, not Melee's task, not too strong, not
+/// finished; the master fought longest ago first.
+pub fn pick_master(
+    tasks: &[MasterTask],
+    melee: Option<&str>,
+    runs: &BTreeMap<String, f64>,
+    too_hard: &dyn Fn(&str) -> bool,
+) -> Option<MasterTask> {
+    tasks
+        .iter()
+        .filter(|t| t.enabled && !t.master.is_empty() && t.monster.len() >= 3)
+        .filter(|t| !matches!((t.done, t.total), (Some(d), Some(n)) if n > 0 && d >= n))
+        .filter(|t| melee.is_none_or(|m| similar(m, &t.monster) < 0.8))
+        .filter(|t| !too_hard(&t.monster))
+        .min_by(|a, b| runs.get(&a.master).copied().unwrap_or(0.0).total_cmp(&runs.get(&b.master).copied().unwrap_or(0.0)))
+        .cloned()
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn masters_skip_melee_hard_and_recent() {
+        use melvor_ocr::Line;
+        let card = |m: &str, mon: &str, done: i64, en: bool| MasterTask {
+            master: m.into(),
+            monster: mon.into(),
+            area: String::new(),
+            done: Some(done),
+            total: Some(100),
+            enabled: en,
+            button: Line { text: "Fight Now".into(), x: 0, y: 0, w: 10, h: 10 },
+        };
+        let tasks = vec![
+            card("Kuren", "Jack O Lantern", 33, true),
+            card("Allevia", "Rainbow Slime", 11, true),
+            card("Satsgar", "Mangrove Mantis", 3, true),
+            card("Fells", "Carrion Crow", 0, false),
+        ];
+        let runs = BTreeMap::from([("Kuren".to_string(), 50.0)]);
+        let pick = pick_master(&tasks, Some("Rainbow Slime"), &runs, &|_| false).unwrap();
+        assert_eq!(pick.master, "Satsgar");
+        let pick = pick_master(&tasks, Some("Rainbow Slime"), &runs, &|m| m == "Mangrove Mantis").unwrap();
+        assert_eq!(pick.master, "Kuren");
+        assert!(pick_master(&tasks, Some("Rainbow Slime"), &runs, &|m| m != "Rainbow Slime").is_none());
+    }
     use super::*;
 
     #[test]

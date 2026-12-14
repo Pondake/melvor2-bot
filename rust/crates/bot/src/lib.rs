@@ -234,6 +234,9 @@ pub struct RustState {
     /// restarts in half an hour wrote the same warning four times).
     #[serde(default)]
     pub seed_warned: f64,
+    /// When a Ranged or Magic turn last fought each Slayer master's task (the least recent goes next).
+    #[serde(default)]
+    pub master_runs: BTreeMap<String, f64>,
     /// Own HP bar ends per page (combat, thieving): (left, right, frame width, row y).
     #[serde(default)]
     pub bar_extent: BTreeMap<String, (i32, i32, u32, i32)>,

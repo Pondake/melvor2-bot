@@ -169,6 +169,10 @@ behaviour they describe holds for the Rust bot.
   next Ranged turn sees "Combat Style Magic" in the stats tab (`combat_style`) and puts the bow back (`check_bow`).
   A worn wand leaves a 0 placeholder in the bank: that counts as owned. Ranged and Magic steps fight the fixed monster
   (`combat.area` / `combat.monster`), not the Slayer task, and their turn length follows their own level.
+- Slayer masters (2026-12-14): Ranged and Magic steps fight the task of another master than Melee's, the one fought
+  longest ago (`pick_master`, `master_runs` in the state; `combat.vary_masters` false turns it off), via "Slayer
+  Masters" on the Combat page and the card's Fight Now (dark = cannot start, skipped). The popup closes with the red
+  "X" top right, above the band `close_popup` reads (`close_masters`). Too strong or none left: the fixed monster.
 - Named recipe steps ("only" or until): the best match only. "Fire Rune" scores 0.82 against "Air Rune", and an "Air
   Rune only" step made Fire Runes; a running other recipe of the skill no longer counts as doing the step.
 - Gear only for the styles the rotation fights with (`combat_styles`): an enabled Combat step means melee
