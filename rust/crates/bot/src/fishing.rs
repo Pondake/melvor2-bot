@@ -86,6 +86,20 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.cfg.rest.get("fishing").cloned().unwrap_or(Value::Object(Default::default()))
     }
 
+    /// The bank's raw fish from the save into the fish table (the survey's counts go stale between surveys).
+    fn fish_counts_from_save(&mut self) {
+        let fish: BTreeSet<String> = self.rs.fish_table.values().flat_map(|m| m.keys().cloned()).collect();
+        let counts: BTreeMap<String, i64> =
+            fish.into_iter().filter_map(|f| self.bank_count(&format!("Raw {f}")).map(|n| (f, n))).collect();
+        for spot_fish in self.rs.fish_table.values_mut() {
+            for (fish, have) in spot_fish.iter_mut() {
+                if let Some(n) = counts.get(fish) {
+                    *have = Some(*n);
+                }
+            }
+        }
+    }
+
     /// The recipes show the raw fish left: keep the fish table current.
     pub(crate) fn note_raw_fish(&mut self, recipes: &[Recipe]) {
         for r in recipes {
@@ -171,17 +185,34 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 table.iter().find(|(k, _)| similar(k, name) >= 0.8).map(|(_, v)| v.clone())
             };
             let age = now() - self.rs.fish_read_at;
+            // Which fish a spot gives never changes: survey (every spot opened, 2.5 min with the character idle)
+            // only for an empty table, a spot never surveyed, or once a week. The counts come from the save.
+            // Before, a spot that never reads (Glowing Depths) and a 3-hour refresh made every Fishing turn start
+            // with the whole survey.
             if self.rs.fish_table.is_empty()
-                || age > 3.0 * 3600.0
+                || age > 7.0 * 86400.0
                 || (age > 3600.0 && spots.iter().any(|s| entry(&self.rs.fish_table, &s.name).is_none()))
             {
-                // Slow (every spot is opened): rarely. A spot the survey could not read keeps its earlier
-                // entry: the v0.11.8 spot list often does not read, and an empty survey wiped the table, so
-                // every Fishing start surveyed again (2.5 min each).
+                // A spot the survey could not read keeps its earlier entry: the v0.11.8 spot list often does not
+                // read, and an empty survey wiped the table. One never read at all gets an empty entry, so it
+                // does not bring the survey back every turn.
                 let fresh = self.g.survey_fish(&spots)?;
-                self.rs.fish_table.extend(fresh.into_iter().filter(|(_, v)| !v.is_empty()));
+                for (spot, found) in fresh {
+                    if !found.is_empty() {
+                        self.rs.fish_table.insert(spot, found);
+                    } else if entry(&self.rs.fish_table, &spot).is_none() {
+                        self.rs.fish_table.insert(spot, BTreeMap::new());
+                    }
+                }
+                for s in &spots {
+                    if entry(&self.rs.fish_table, &s.name).is_none() {
+                        self.rs.fish_table.insert(s.name.clone(), BTreeMap::new());
+                    }
+                }
                 self.rs.fish_read_at = now();
                 self.save_state();
+            } else {
+                self.fish_counts_from_save();
             }
             fish = Some(spots.iter().map(|s| (s.name.clone(), entry(&self.rs.fish_table, &s.name).unwrap_or_default())).collect());
             cookable = Some(self.rs.food.keys().cloned().collect());
