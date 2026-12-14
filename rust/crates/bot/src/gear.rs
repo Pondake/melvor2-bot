@@ -176,6 +176,24 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// Keep a Fireflies in a Jar on the Toolbelt of each listed skill (a Utility slot; the jars are used up).
     /// A missing one is made: Molten Glass from Bucket of Sand (Smithing), a Glass Jar (Crafting, 2 glass),
     /// then Firefly + jar upgraded in the bank, and put on.
+    /// Pieces of a skill's Fireflies jar in the bank, by item id from the save (0 when unknown).
+    fn jar_in_save(&mut self, skill: &str) -> i64 {
+        self.read_save(0.0);
+        let id = format!("MelvorBase:FirefliesinaJar{}", skill.replace(' ', ""));
+        self.save.as_ref().and_then(|s| s.bank_count(&id).ok()).unwrap_or(0)
+    }
+
+    /// After an Upgrade: did the save's count of the jar rise? The save is written every few seconds.
+    fn await_jar(&mut self, skill: &str, before: i64) -> bool {
+        for _ in 0..6 {
+            if self.jar_in_save(skill) > before {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        }
+        false
+    }
+
     pub(crate) fn check_fireflies(&mut self) -> Result<()> {
         let skills: Vec<String> = self
             .cfg
@@ -219,6 +237,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 }
                 continue;
             }
+            // The bank read can miss the stack ("Fireflies in aJar (Ranching)"): a second Ranching jar was made
+            // with one in the bank (2026-12-14). The save knows.
+            if self.jar_in_save(&skill) > 0 {
+                info!("fireflies: the bank read missed {name}, the save has it - not making one");
+                self.rs.jars_locked.insert(skill.clone(), now());
+                continue;
+            }
             // Not in the bank: on the Toolbelt (no placeholder, so the bank shows nothing), or used up. A jar
             // put on in the last day counts as worn (above); after that a new one is made.
             missing.push(skill);
@@ -235,13 +260,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let (mut made, mut failed) = (Vec::new(), Vec::new());
         for skill in missing.into_iter().take(take) {
             let name = jar_name(&skill);
+            let before = self.jar_in_save(&skill);
             if !self.g.upgrade_item("Firefly", &name)? || self.g.dry_run {
                 continue;
             }
             // Holding Upgrade is no proof: the Farming jar stayed at 0 twice while the journal said "made".
             let info = if self.g.open_bank()? { self.g.gear_panel(&name)? } else { None };
             self.g.clear_bank_search()?;
-            if !info.is_some_and(|i| i.stack > 0 || i.worn) {
+            if !info.is_some_and(|i| i.stack > 0 || i.worn) && !self.await_jar(&skill, before) {
                 self.rs.jars_locked.insert(skill.clone(), now()); // rest a day instead of spending glass every round
                 failed.push(skill);
                 continue;
