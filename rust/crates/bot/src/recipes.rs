@@ -317,12 +317,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let enough = self.sub_num("recipes", "min_makes", 100.0) as i64;
         let made = self.rs.recipes_made.get(skill).cloned().unwrap_or_default();
         let mut order = recipe_order(&recipes, &made, enough, &wanted);
+        let mut short: BTreeMap<String, i64> = BTreeMap::new();
+        let mut topped = 0usize;
         if all_potions {
             let goal = step.rest.get("until").and_then(Value::as_i64).filter(|g| *g > 0).unwrap_or(POTION_GOAL);
             let stock = self.potion_stock();
             let todo = potions_to_make(&recipes, &stock, goal);
             let shown: Vec<String> = todo.iter().map(|(n, r)| format!("{} {n}/{goal}", r.name)).collect();
             info!("Herblore: potions under {goal}: {}", if shown.is_empty() { "none that can be made".into() } else { shown.join(", ") });
+            short = todo.iter().map(|(n, r)| (potion_key(&r.name), goal - n)).collect();
             order = todo.into_iter().map(|(_, r)| r).collect();
             if order.is_empty() {
                 self.skip_reason = format!("no potion under {goal} with ingredients");
@@ -361,7 +364,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             // The all-potions step wants the potion it pressed Create for, not one still running from before.
             let detail = st_now.detail.clone();
-            let other_potion = all_potions && !detail.is_empty() && potion_key(&detail) != potion_key(&r.name);
+            // A read that lost the potion's first word ("Potion PI-A" for Slow Potion) is no other potion.
+            let other_potion = all_potions && !detail.is_empty() && !potion_key(&r.name).ends_with(&potion_key(&detail));
             if other_potion {
                 info!("{skill}: Create for {} but {detail} runs - taken as not started", r.name);
             }
@@ -371,13 +375,26 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.rs.recipes_made.entry(skill.to_string()).or_default().insert(r.name.clone(), now());
                 self.save_state();
                 if all_potions {
-                    self.gear.gear_at = 0.0; // the next errand round puts the new potions on
+                    // Make only what is short, then stop: left running, 10,336 Melee Potions were made for a goal of
+                    // 50 and the herbs for the other potions went with them. About 3 potions a second (3.4 over 50
+                    // minutes of Melee Potion), so the wait is the shortfall / 3.
+                    let n = short.get(&potion_key(&r.name)).copied().unwrap_or(POTION_GOAL);
+                    std::thread::sleep(Duration::from_secs_f64((n as f64 / 3.0).clamp(5.0, 90.0)));
+                    self.g.stop_creating(skill)?;
+                    info!("{skill}: made about {n} {}", r.name);
+                    topped += 1;
+                    continue;
                 }
                 return Ok(true);
             }
             self.rs.failed_recipes.insert(key, now());
             self.save_state();
             info!("{skill}: {} did not start (another ingredient missing?) - not again for 2 h", r.name);
+        }
+        if topped > 0 {
+            self.gear.gear_at = 0.0; // the next errand round puts the new potions on
+            self.skip_reason = format!("{topped} potions topped up");
+            return Ok(false);
         }
         self.skip_reason = format!("nothing to make for {skill}");
         Ok(false)
