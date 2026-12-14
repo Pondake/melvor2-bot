@@ -23,7 +23,7 @@ use melvor_window::{FrameSource, InputTarget};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::{Bot, now};
 
@@ -258,6 +258,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let hp_max = v.hp_max.unwrap_or(0);
         let (mut auto, mut max_hit) = self.g.hp_markers(v.hp, hp_max)?;
         self.sync_bar_extent();
+        // The markers are a fraction of the bar times max HP: a max HP read as 4700 for 470 put the auto-eat line
+        // at 1142 (2026-12-14, Evil Plant). The line moves only with the food: a jump to more than twice the last
+        // one, or past 60% of max HP, is a misread.
+        if let Some(a) = auto
+            && (self.thief.auto_line.is_some_and(|old| old > 0 && a > old * 2) || (hp_max > 0 && a * 10 > hp_max * 6))
+        {
+            debug!("HP bar: auto-eat read at {a} of {hp_max} - ignored");
+            auto = None;
+        }
         if auto.is_some_and(|a| a > 0) {
             self.thief.auto_line = auto;
         } else if self.thief.auto_line.is_some_and(|a| hp_max == 0 || a < hp_max) {
