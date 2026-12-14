@@ -381,7 +381,26 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     let n = short.get(&potion_key(&r.name)).copied().unwrap_or(POTION_GOAL);
                     std::thread::sleep(Duration::from_secs_f64((n as f64 / 3.0).clamp(5.0, 90.0)));
                     self.g.stop_creating(skill)?;
-                    info!("{skill}: made about {n} {}", r.name);
+                    // Proof from the save: Cooking and Slow Potion "started" (a Herblore status bar) and nothing came
+                    // in (2026-12-14, an herb missing). The save is written every few seconds.
+                    let key = potion_key(&r.name);
+                    let before = (step.rest.get("until").and_then(Value::as_i64).filter(|g| *g > 0).unwrap_or(POTION_GOAL)) - n;
+                    let mut after = 0;
+                    for _ in 0..4 {
+                        std::thread::sleep(Duration::from_secs(4));
+                        self.save_read_at = 0.0;
+                        after = self.potion_stock().get(&key).copied().unwrap_or(0);
+                        if after > before {
+                            break;
+                        }
+                    }
+                    if after <= before {
+                        self.rs.failed_recipes.insert(format!("{skill}|{}", r.name), now());
+                        self.save_state();
+                        info!("{skill}: {} ran but none came in (another ingredient missing?) - not again for 2 h", r.name);
+                        continue;
+                    }
+                    info!("{skill}: made {} {} ({after} now)", after - before, r.name);
                     topped += 1;
                     continue;
                 }
