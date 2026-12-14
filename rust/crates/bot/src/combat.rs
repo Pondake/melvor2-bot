@@ -555,6 +555,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             if !started {
                 return Ok(false);
             }
+            // The food clock starts with the fight, not with the preparation: 9 minutes of arrow making counted
+            // as fight time, so Mangrove Mantis "ate 32 food in 16 min" in a 7-minute fight before the bot ran.
+            if let Some(fl) = self.combat.fight.as_mut() {
+                fl.t = now();
+            }
         }
         self.target_name = monster;
         Ok(true)
