@@ -41,7 +41,7 @@ pub fn all_potions_step(step: &Step) -> bool {
 pub fn potions_to_make(recipes: &[Recipe], stock: &BTreeMap<String, i64>, goal: i64) -> Vec<(i64, Recipe)> {
     let mut best: BTreeMap<String, Recipe> = BTreeMap::new();
     for r in recipes.iter().filter(|r| r.name.contains("Potion") && r.raw >= r.need.max(1)) {
-        best.insert(potion_base(&r.name), r.clone()); // later = higher tier
+        best.insert(potion_key(&r.name), r.clone()); // later = higher tier
     }
     let mut out: Vec<(i64, Recipe)> = best
         .into_iter()
@@ -50,6 +50,17 @@ pub fn potions_to_make(recipes: &[Recipe], stock: &BTreeMap<String, i64>, goal: 
         .collect();
     out.sort_by_key(|(have, _)| *have);
     out
+}
+
+/// The key a potion is counted under: lower-case letters up to "potion", so "Melee Potion PI-A", the merged status
+/// read "Meleepotion" and the save's "Melee Potion" all give "meleepotion". With the spaced name as key a status
+/// read of "Meleepotion" never matched the stock, the step took it for short and made 10,336 of a goal of 50.
+pub fn potion_key(name: &str) -> String {
+    let s: String = name.chars().filter(|c| c.is_ascii_alphabetic()).collect::<String>().to_lowercase();
+    match s.rfind("potion") {
+        Some(i) => s[..i + "potion".len()].to_string(),
+        None => s,
+    }
 }
 
 /// A potion's name without its tier, from the save's item id: "MelvorBase:PoisonFishPotionP1A" gives "Poison Fish
@@ -260,16 +271,21 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         {
             let stocked = all_potions && {
                 let goal = step.rest.get("until").and_then(Value::as_i64).filter(|g| *g > 0).unwrap_or(POTION_GOAL);
-                self.potion_stock().get(&potion_base(&st.detail)).is_some_and(|n| *n >= goal)
+                self.potion_stock().get(&potion_key(&st.detail)).is_some_and(|n| *n >= goal)
             };
             if stocked {
-                info!("{skill}: making {}, which is stocked - next potion", st.detail);
+                // Stop it first: the next Create may not start (an herb missing), and the stocked potion still
+                // running then passed for the new one (Mining Potion P2-B "started" while Melee Potion went on).
+                info!("{skill}: making {}, which is stocked - stopping it for the next potion", st.detail);
+                self.g.stop_creating(skill)?;
             } else if !only_named || st.detail.is_empty() || similar(&st.detail, &wanted_only) >= 0.9 {
                 info!("{skill}: already making {}", if st.detail.is_empty() { "something" } else { &st.detail });
                 self.target_name = st.detail.clone();
                 return Ok(true);
             }
-            info!("{skill}: making {}, but this step makes {wanted_only} only - switching", st.detail);
+            if !stocked {
+                info!("{skill}: making {}, but this step makes {wanted_only} only - switching", st.detail);
+            }
         }
         let categories: Option<Vec<String>> = step
             .rest
@@ -334,7 +350,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             std::thread::sleep(Duration::from_secs_f64(2.5));
             let key = format!("{skill}|{}", r.name);
-            let now_doing = self.g.status()?.skill;
+            let st_now = self.g.status()?;
+            let now_doing = st_now.skill.clone();
             if let Some(other) = now_doing.as_deref().filter(|s| *s != skill) {
                 // Another skill started: this was not the skill's page. Trying the rest of the list
                 // would only make one wrong recipe after another.
@@ -342,7 +359,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.skip_reason = format!("{skill} page did not open ({other} started)");
                 return Ok(false);
             }
-            if now_doing.as_deref() == Some(skill) {
+            // The all-potions step wants the potion it pressed Create for, not one still running from before.
+            let detail = st_now.detail.clone();
+            let other_potion = all_potions && !detail.is_empty() && potion_key(&detail) != potion_key(&r.name);
+            if other_potion {
+                info!("{skill}: Create for {} but {detail} runs - taken as not started", r.name);
+            }
+            if now_doing.as_deref() == Some(skill) && !other_potion {
                 self.target_name = r.name.clone();
                 self.rs.failed_recipes.remove(&key);
                 self.rs.recipes_made.entry(skill.to_string()).or_default().insert(r.name.clone(), now());
@@ -367,7 +390,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let Some(save) = self.save.as_ref() else { return stock };
         let mut add = |item: &str, n: i64| {
             if let Some(base) = potion_id_base(item).filter(|_| n > 0) {
-                *stock.entry(base).or_default() += n;
+                *stock.entry(potion_key(&base)).or_default() += n;
             }
         };
         for s in save.bank().unwrap_or_default() {
@@ -380,16 +403,17 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     /// The all-potions step while it runs: the potion being made reached the goal -> the next short one, or the
-    /// step ends. True when it acted.
+    /// step ends. Looked at every 30 s: potions come fast (451 Fletching Potions in the 2 minutes between looks).
+    /// True when it acted.
     pub(crate) fn tend_potions(&mut self, step: &Step) -> Result<bool> {
-        if now() - self.potions_look < 120.0 {
+        if now() - self.potions_look < 30.0 {
             return Ok(false);
         }
         self.potions_look = now();
         let goal = step.rest.get("until").and_then(Value::as_i64).filter(|g| *g > 0).unwrap_or(POTION_GOAL);
         let making = self.status.as_ref().filter(|s| s.skill.as_deref() == Some("Herblore")).map(|s| s.detail.clone());
         let Some(making) = making.filter(|d| !d.is_empty()) else { return Ok(false) };
-        let have = self.potion_stock().get(&potion_base(&making)).copied().unwrap_or(0);
+        let have = self.potion_stock().get(&potion_key(&making)).copied().unwrap_or(0);
         if have < goal {
             return Ok(false);
         }
@@ -439,6 +463,15 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
+    fn potion_keys_match_across_spellings() {
+        let k = potion_key("Melee Potion");
+        assert_eq!(potion_key("Meleepotion"), k);
+        assert_eq!(potion_key("Melee Potion PI-A"), k);
+        assert_eq!(potion_key("MeleePotionP2-B"), k);
+        assert_ne!(potion_key("Mining Potion P2-B"), k);
+    }
+
+    #[test]
     fn potion_ids_lose_their_tier() {
         assert_eq!(potion_id_base("MelvorBase:PoisonFishPotionP1A").as_deref(), Some("Poison Fish Potion"));
         assert_eq!(potion_id_base("MelvorBase:FishingPotionP2B").as_deref(), Some("Fishing Potion"));
@@ -457,7 +490,7 @@ mod tests {
             r("Cooking Potion PI-A", 9),
             r("Fletching Potion PI-A", 9),
         ];
-        let stock = BTreeMap::from([("Fishing Potion".to_string(), 30), ("Fletching Potion".to_string(), 50)]);
+        let stock = BTreeMap::from([(potion_key("Fishing Potion"), 30), (potion_key("Fletching Potion"), 50)]);
         let todo: Vec<String> = potions_to_make(&recipes, &stock, 50).into_iter().map(|(_, r)| r.name).collect();
         assert_eq!(todo, vec!["Cooking Potion PI-A", "Fishing Potion P2-A"]);
     }
