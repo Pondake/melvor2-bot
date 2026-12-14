@@ -159,9 +159,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             info!("Cooking: not cooking {} (an until step keeps that raw fish)", reserved.join(", "));
         }
         // With a full bank only food already in stock: a food never made is a new item, and would be lost.
+        // Only the first ingredient is read: a recipe that did not start (Apple Pie with Sweet Dough but no Apple)
+        // rests 2 h. Before, the step pressed Create every minute for 25 minutes.
+        let t = now();
+        let rested = |r: &Recipe| t - self.rs.failed_recipes.get(&format!("Cooking|{}", r.name)).copied().unwrap_or(0.0) > 7200.0;
         let ready: Vec<&Recipe> = recipes
             .iter()
-            .filter(|r| r.raw >= min_raw && (!full || r.stock.unwrap_or(0) > 0) && !reserved.contains(&r.name))
+            .filter(|r| r.raw >= min_raw && (!full || r.stock.unwrap_or(0) > 0) && !reserved.contains(&r.name) && rested(r))
             .collect();
         if ready.is_empty() {
             self.skip_reason = "nothing to cook".into();
@@ -189,8 +193,19 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         };
         if self.doing("Cooking", &best.name) {
             info!("Cooking: {} already running", best.name);
-        } else if !self.g.cook(best)? {
-            return Ok(false);
+        } else {
+            if !self.g.cook(best)? {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_secs_f64(2.5));
+            if self.g.status()?.skill.as_deref() != Some("Cooking") {
+                self.rs.failed_recipes.insert(format!("Cooking|{}", best.name), now());
+                self.save_state();
+                info!("Cooking: {} did not start (another ingredient missing?) - not again for 2 h", best.name);
+                self.skip_reason = format!("{} did not start (an ingredient is missing)", best.name);
+                return Ok(false);
+            }
+            self.rs.failed_recipes.remove(&format!("Cooking|{}", best.name));
         }
         self.target_name = best.name.clone();
         Ok(true)
