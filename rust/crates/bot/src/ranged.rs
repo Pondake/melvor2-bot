@@ -312,8 +312,23 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             for tier in wearable.iter().rev() {
                 // best wearable first
                 let name = format!("{tier} {piece}");
-                if worn.iter().any(|w| w.eq_ignore_ascii_case(&name)) {
+                if worn.iter().any(|w| is_piece_or_upgrade(w, &name)) {
                     info!("ranged: {name} is worn (save)");
+                    break;
+                }
+                // An upgraded piece in the bank goes on first. The save names it "Chainmail Cowl U"; the bank search
+                // for the plain name selected the (u) placeholder, read 0 pieces, and a new Chainmail Cowl was
+                // crafted on every check (six were in the bank).
+                let upgraded = format!("{name} (u)");
+                if self.bank_stacks().is_some_and(|b| b.iter().any(|(n, q)| *q > 0 && is_upgrade(n, &name))) {
+                    if !self.g.open_bank()? {
+                        return Ok(());
+                    }
+                    if self.g.equip_gear(&upgraded, None)? {
+                        changed.push(format!("put on {upgraded} (Ranged)"));
+                    } else {
+                        info!("ranged: {upgraded} in the bank (save) but not put on");
+                    }
                     break;
                 }
                 if !self.g.open_bank()? {
@@ -346,6 +361,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     }
                     break;
                 }
+                let banked = self.bank_stacks().and_then(|b| b.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)).map(|(_, q)| *q)).unwrap_or(0);
+                if banked > 0 {
+                    info!("ranged: the save has {banked} {name} in the bank but the panel did not - not making another");
+                    break;
+                }
                 if self.make_item(&name, 1, 0, "for the Ranged set")? {
                     if self.g.equip_gear(&name, None)? {
                         changed.push(format!("crafted and put on {name} (Ranged)"));
@@ -358,9 +378,29 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 }
 
+/// "Chainmail Cowl U" (the save) or "Chainmail Cowl (u)" (the bank) for "Chainmail Cowl".
+fn is_upgrade(item: &str, name: &str) -> bool {
+    let item = item.trim().to_lowercase();
+    let name = name.to_lowercase();
+    item == format!("{name} u") || item == format!("{name} (u)")
+}
+
+fn is_piece_or_upgrade(item: &str, name: &str) -> bool {
+    item.trim().eq_ignore_ascii_case(name) || is_upgrade(item, name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgraded_pieces_count_as_the_piece() {
+        assert!(is_piece_or_upgrade("Chainmail Cowl U", "Chainmail Cowl"));
+        assert!(is_piece_or_upgrade("Chainmail Cowl (u)", "Chainmail Cowl"));
+        assert!(is_piece_or_upgrade("Chainmail Cowl", "Chainmail Cowl"));
+        assert!(!is_piece_or_upgrade("Chainmail Chaps U", "Chainmail Cowl"));
+        assert!(!is_upgrade("Chainmail Cowl", "Chainmail Cowl"));
+    }
 
     fn index(names: &[(&str, &str)]) -> BTreeMap<String, (String, String)> {
         names.iter().map(|(n, s)| (n.to_string(), (s.to_string(), "x".into()))).collect()
