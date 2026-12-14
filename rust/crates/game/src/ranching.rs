@@ -22,7 +22,7 @@ macro_rules! re {
     };
 }
 
-re!(OVERVIEW, r"Repair all|Pet All|want");
+re!(OVERVIEW, r"(?i)Repair all|Pet All|want");
 re!(WANT_PETS, r"([\dOo]+)\s*Animals? want");
 re!(LAND, r"^Land \d+$");
 re!(ANIMALS, r"Animals:?\s*(\d+)\s*/\s*(\d+)");
@@ -222,7 +222,10 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 }
             }
         }
-        if let Some(repair) = find(&lines, "Repair all", 0.8).cloned() {
+        // v0.11.8 calls the button "Repair All Possible" (it repairs what the materials allow); the old "Repair all"
+        // was never matched again and the fences went unrepaired with the Ranching badge lit.
+        let repair = find(&lines, "Repair All Possible", 0.8).or_else(|| find(&lines, "Repair all", 0.8)).cloned();
+        if let Some(repair) = repair {
             self.click(&repair, "ranching: repair all", 0.8, true)?;
             done.push("repaired the enclosures".to_string());
         }
