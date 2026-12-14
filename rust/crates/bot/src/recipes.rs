@@ -198,7 +198,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 return Ok(false);
             }
             std::thread::sleep(Duration::from_secs_f64(2.5));
-            if self.g.status()?.skill.as_deref() != Some("Cooking") {
+            // The recipe itself must run: Chicken still cooking from the turn before counted as Apple Pie for 7 min.
+            let st = self.g.status()?;
+            let other = !st.detail.trim().is_empty() && similar(&st.detail, &best.name) < 0.7 && !st.detail.contains(&best.name);
+            if st.skill.as_deref() != Some("Cooking") || other {
+                if other {
+                    let _ = self.g.stop_creating("Cooking");
+                }
                 self.rs.failed_recipes.insert(format!("Cooking|{}", best.name), now());
                 self.save_state();
                 info!("Cooking: {} did not start (another ingredient missing?) - not again for 2 h", best.name);

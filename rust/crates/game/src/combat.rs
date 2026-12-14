@@ -750,7 +750,9 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 for y in (h as f64 * 0.02) as i32..(h as f64 * 0.16) as i32 {
                     for x in (w as f64 * 0.85) as i32..w {
                         let p = img.get_pixel(x as u32, y as u32);
-                        if p[0] > 170 && p[1] < 60 && p[2] < 60 {
+                        // Bright red under the pointer, dark red (99, 1, 1) otherwise: the dark one was missed and
+                        // the open popup took every later click (three Combat steps skipped).
+                        if p[0] > 70 && p[1] < 40 && p[2] < 40 && p[0] as u32 > 3 * (p[1] as u32 + p[2] as u32) {
                             (sx, sy, n) = (sx + x as i64, sy + y as i64, n + 1);
                         }
                     }

@@ -492,8 +492,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let mut master_pick: Option<MasterTask> = None;
         if style != "Melee" && self.combat_flag("vary_masters", true) {
             let tasks = self.g.slayer_masters()?;
-            if !tasks.is_empty() {
-                self.g.close_masters()?;
+            if !tasks.is_empty() && !self.g.close_masters()? {
+                // An open popup takes every later click (the loadout list opened Kuren's card instead).
+                self.skip_reason = "the Slayer Masters popup did not close".into();
+                return Ok(false);
             }
             let melee = self.rs.slayer.as_ref().map(|t| t.0.clone());
             let running = if fighting { tasks.iter().find(|t| t.enabled && similar(&detail, &t.monster) >= 0.8).cloned() } else { None };
