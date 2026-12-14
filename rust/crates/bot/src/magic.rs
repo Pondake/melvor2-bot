@@ -266,8 +266,16 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
         }
         // Water Strike would not stay selected with the Air Wand on (2026-12-12): take the next best spell.
+        // Pass over the weapon first: Air Strike would not stay selected with the Air Battlestaff, the whole spell was
+        // passed over and Water Strike with runes for 79 casts left the character idle for 26 minutes, while the Air
+        // Battlewand casts Air Strike fine (656 casts, 2026-12-14). The spell goes only when it fails again.
         warn!("magic: {} did not stay selected with {} on {loadout} - planning without it", plan.spell.name, plan.weapon.name);
-        self.combat.magic_failed.insert(format!("spell:{}", plan.spell.name), now());
+        let tried = format!("weapon-tried:{}", plan.spell.name);
+        if self.combat.magic_failed.get(&tried).is_some_and(|at| now() - *at < 86400.0) {
+            self.combat.magic_failed.insert(format!("spell:{}", plan.spell.name), now());
+        }
+        self.combat.magic_failed.insert(plan.weapon.name.clone(), now());
+        self.combat.magic_failed.insert(tried, now());
         self.prepare_magic(loadout)
     }
 
