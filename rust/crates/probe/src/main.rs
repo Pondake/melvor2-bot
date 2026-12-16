@@ -13,6 +13,9 @@
 //!   probe --no-save           skip the game's save file (read by default, next to the OCR reads)
 //!   probe --slayer-masters    open the Slayer Masters popup on the Combat page, read the cards, close it (clicks:
 //!                             only with the bot stopped)
+//!   probe --recipe <skill> <category> <name>
+//!                             press Create on one recipe, keep pictures while it runs, press Stop (clicks: only with
+//!                             the bot stopped)
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -28,10 +31,11 @@ struct Args {
     config: bool,
     save_file: bool,
     masters: bool,
+    recipe: Option<(String, String, String)>,
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { frame: None, save: None, levels: false, config: false, save_file: true, masters: false };
+    let mut a = Args { frame: None, save: None, levels: false, config: false, save_file: true, masters: false, recipe: None };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -41,6 +45,10 @@ fn args() -> Result<Args> {
             "--config" => a.config = true,
             "--no-save" => a.save_file = false,
             "--slayer-masters" => a.masters = true,
+            "--recipe" => {
+                let mut next = || it.next().unwrap_or_default();
+                a.recipe = Some((next(), next(), next()));
+            }
             "-h" | "--help" => {
                 println!("probe [--frame <png>] [--save <png>] [--levels] [--config] [--no-save]");
                 std::process::exit(0);
@@ -145,6 +153,27 @@ fn main() -> Result<()> {
                 step.minutes.as_ref().map_or(String::new(), |m| format!("{m} min")),
             );
         }
+    }
+    if let Some((skill, category, name)) = &a.recipe {
+        let mut g = Game::new(GameWindow::default())?;
+        g.logs_dir = std::env::current_dir().ok();
+        g.ui()?;
+        let found = g.survey_recipes(skill, Some(std::slice::from_ref(category)))?;
+        let Some(r) = found.iter().max_by(|a, b| {
+            melvor_game::similar(&a.name, name).total_cmp(&melvor_game::similar(&b.name, name))
+        }) else {
+            bail!("no recipes read");
+        };
+        println!("recipe: {} {}/{}", r.name, r.raw, r.need);
+        println!("create: {}", g.create_recipe(skill, r)?);
+        for i in 0..4 {
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            let st = g.status()?;
+            g.keep_picture(&format!("probe_recipe_{i}.png"));
+            println!("{i}: {:?} {:?}", st.skill, st.detail);
+        }
+        println!("stop: {}", g.stop_creating(skill)?);
+        return Ok(());
     }
     if a.masters {
         let mut g = Game::new(GameWindow::default())?;

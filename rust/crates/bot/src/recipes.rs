@@ -52,6 +52,21 @@ pub fn potions_to_make(recipes: &[Recipe], stock: &BTreeMap<String, i64>, goal: 
     out
 }
 
+/// Without a potion after this long (s) an ingredient is missing. One batch takes about 30 s, and the save is written
+/// some 10 s behind.
+const FIRST_BATCH: f64 = 75.0;
+
+/// The longest wait (s) for `n` potions: about 30 s per batch of 10, with room for the save's delay.
+pub fn topup_seconds(n: i64) -> f64 {
+    (FIRST_BATCH + (n as f64 / 10.0).ceil() * 35.0).min(900.0)
+}
+
+/// The next lower tier of the same potion with its first ingredient in the bank (recipes come lowest tier first).
+pub fn lower_tier(recipes: &[Recipe], r: &Recipe) -> Option<Recipe> {
+    let at = recipes.iter().position(|x| x.name == r.name)?;
+    recipes[..at].iter().rev().find(|x| potion_key(&x.name) == potion_key(&r.name) && x.raw >= x.need.max(1)).cloned()
+}
+
 /// The key a potion is counted under: lower-case letters up to "potion", so "Melee Potion PI-A", the merged status
 /// read "Meleepotion" and the save's "Melee Potion" all give "meleepotion". With the spaced name as key a status
 /// read of "Meleepotion" never matched the stock, the step took it for short and made 10,336 of a goal of 50.
@@ -394,7 +409,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         // A Smithing step for pure xp may use the Sacrificial Anvil ("anvil": true): outputs are destroyed for
         // their sale value, with a chance of 1.1x xp or 1.1x value. Never on a step whose items are needed.
         self.g.recipes.anvil_want = skill == "Smithing" && anvil_allowed(step, &self.cfg.rotation);
-        for r in order {
+        // What runs before the first Create: a recipe that cannot start leaves it running.
+        let running = if order.is_empty() { None } else { self.g.status()?.skill };
+        let mut queue: std::collections::VecDeque<Recipe> = order.into();
+        while let Some(r) = queue.pop_front() {
             if !self.g.create_recipe(skill, &r)? || self.g.dry_run {
                 continue;
             }
@@ -402,7 +420,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let key = format!("{skill}|{}", r.name);
             let st_now = self.g.status()?;
             let now_doing = st_now.skill.clone();
-            if let Some(other) = now_doing.as_deref().filter(|s| *s != skill) {
+            if let Some(other) = now_doing.as_deref().filter(|s| *s != skill && running.as_deref() != Some(*s)) {
                 // Another skill started: this was not the skill's page. Trying the rest of the list
                 // would only make one wrong recipe after another.
                 warn!("{skill}: Create started {other} - wrong page, stopping here");
@@ -423,24 +441,23 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.save_state();
                 if topup {
                     // Make only what is short, then stop: left running, 10,336 Melee Potions were made for a goal of
-                    // 50 and the herbs for the other potions went with them. About 3 potions a second (3.4 over 50
-                    // minutes of Melee Potion), so the wait is the shortfall / 3.
+                    // 50 and the herbs for the other potions went with them. The save says when it is enough: one batch
+                    // (about 10 potions) takes some 30 s of preparing, heating, stirring and bottling, so a wait worked
+                    // out from a speed stopped it before the first batch, and no potion came in for two days.
                     let n = short.get(&potion_key(&r.name)).copied().unwrap_or(POTION_GOAL);
-                    std::thread::sleep(Duration::from_secs_f64((n as f64 / 3.0).clamp(5.0, 300.0)));
-                    self.g.stop_creating(skill)?;
-                    // Proof from the save: Cooking and Slow Potion "started" (a Herblore status bar) and nothing came
-                    // in (2026-12-14, an herb missing). The save is written every few seconds.
                     let key = potion_key(&r.name);
                     let before = (step.rest.get("until").and_then(Value::as_i64).filter(|g| *g > 0).unwrap_or(POTION_GOAL)) - n;
-                    let mut after = 0;
-                    for _ in 0..4 {
-                        std::thread::sleep(Duration::from_secs(4));
+                    let (began, limit) = (now(), topup_seconds(n));
+                    let mut after = before;
+                    while now() - began < limit && !self.ctl.stop.load(std::sync::atomic::Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_secs(5));
                         self.save_read_at = 0.0;
                         after = self.potion_stock().get(&key).copied().unwrap_or(0);
-                        if after > before {
+                        if after >= before + n || (after <= before && now() - began > FIRST_BATCH) {
                             break;
                         }
                     }
+                    self.g.stop_creating(skill)?;
                     if after <= before {
                         self.rs.failed_recipes.insert(format!("{skill}|{}", r.name), now());
                         self.save_state();
@@ -456,6 +473,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.rs.failed_recipes.insert(key, now());
             self.save_state();
             info!("{skill}: {} did not start (another ingredient missing?) - not again for 2 h", r.name);
+            // Woodcutting Potion P2-B lacks Attuned Essence, but P1-A only takes a herb and a stick.
+            if all_potions && let Some(lower) = lower_tier(&recipes, &r) {
+                queue.push_front(lower);
+            }
         }
         if topped > 0 {
             self.gear.gear_at = 0.0; // the next errand round puts the new potions on
@@ -576,6 +597,9 @@ mod tests {
         let stock = BTreeMap::from([(potion_key("Fishing Potion"), 30), (potion_key("Fletching Potion"), 50)]);
         let todo: Vec<String> = potions_to_make(&recipes, &stock, 50).into_iter().map(|(_, r)| r.name).collect();
         assert_eq!(todo, vec!["Cooking Potion PI-A", "Fishing Potion P2-A"]);
+        assert_eq!(lower_tier(&recipes, &recipes[1]).unwrap().name, "Fishing Potion PI-A");
+        assert!(lower_tier(&recipes, &recipes[0]).is_none());
+        assert!(topup_seconds(50) >= 5.0 * 29.0 && topup_seconds(5000) <= 900.0);
     }
 
     #[test]

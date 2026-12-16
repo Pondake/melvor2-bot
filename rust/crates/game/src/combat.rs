@@ -98,7 +98,12 @@ impl CombatMemory {
 /// 99 never counts, and HP above its max is a misread.
 pub fn parse_hp(text: &str, whole: bool) -> Option<(i64, i64)> {
     let c = if whole { HP_ONLY.captures(text.trim())? } else { HP_ANY.captures(text)? };
-    let (hp, max): (i64, i64) = (c[1].parse().ok()?, c[2].parse().ok()?);
+    let (hp, mut max): (i64, i64) = (c[1].parse().ok()?, c[2].parse().ok()?);
+    // Max HP is 10 per Hitpoints level, so 990 at most: a fourth digit is the bar's edge read as a number. "303/5207"
+    // for 520 put the max-hit marker ten times too high (442 for 44), and the bot ate at full HP and fled.
+    if (1000..10000).contains(&max) {
+        max /= 10;
+    }
     (hp <= max && max != 99).then_some((hp, max))
 }
 
@@ -682,7 +687,10 @@ impl<S: FrameSource + InputTarget> Game<S> {
         self.click(&opener, "open Slayer Masters", 0.9, false)?;
         let lines = self.read_union(0.03, 0.08, 0.97, 0.96)?;
         let img = self.frame()?;
-        let fights: Vec<Line> = lines.iter().filter(|ln| similar(&ln.text, "Fight Now") >= 0.8).cloned().collect();
+        // With a master selected the panel on the right has its own Fight Now, above "Base Reward: 26 per kill": no card.
+        let panel_x = (img.width() as f64 * 0.76) as i32;
+        let fights: Vec<Line> =
+            lines.iter().filter(|ln| ln.cx() < panel_x && similar(&ln.text, "Fight Now") >= 0.8).cloned().collect();
         if fights.is_empty() {
             self.keep_picture("slayer_masters.png");
             warn!("combat: no Fight Now in the Slayer Masters popup");
@@ -811,6 +819,8 @@ mod tests {
         assert_eq!(parse_hp("15/99", true), None); // a sidebar level
         assert_eq!(parse_hp("400 / 340", true), None);
         assert_eq!(parse_hp("HP 12 / 40 x", true), None);
+        assert_eq!(parse_hp("303/5207", true), Some((303, 520))); // the bar's edge read as a digit
+        assert_eq!(parse_hp("3035/5207", true), None);
         assert_eq!(parse_hp("HP 12 / 40 x", false), Some((12, 40)));
     }
 

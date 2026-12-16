@@ -58,7 +58,22 @@ pub fn box_shows(text: &str, amount: i64) -> bool {
     let Some(t) = text.split_whitespace().next() else { return false };
     // A last 0 with the cursor on it reads as a 4: "1004" for 1000, "744" for 740.
     let caret_on_zero = want.ends_with('0') && t.len() == want.len() && t.ends_with('4') && t[..t.len() - 1] == want[..want.len() - 1];
-    t == want || caret_on_zero || t.strip_suffix(['1', '|', 'l', 'I']).is_some_and(|rest| rest == want)
+    if t == want || caret_on_zero || t.strip_suffix(['1', '|', 'l', 'I']).is_some_and(|rest| rest == want) {
+        return true;
+    }
+    // The zeros can come back as letters, split from the first digit: "1 oocl" for 1000 and the cursor (two days
+    // without a Wheat deposit).
+    let squeezed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let digits: String = squeezed
+        .chars()
+        .map_while(|c| match c {
+            '0'..='9' => Some(c),
+            'o' | 'O' | 'c' | 'C' => Some('0'),
+            'l' | 'I' | '|' => Some('1'),
+            _ => None,
+        })
+        .collect();
+    digits.len() == squeezed.len() && (digits == want || digits.strip_suffix('1') == Some(&want))
 }
 
 /// One product card.
@@ -464,6 +479,9 @@ mod tests {
         assert!(box_shows("10001", 1000));
         assert!(box_shows("1000|", 1000));
         assert!(box_shows("1004", 1000));
+        assert!(box_shows("1 oocl", 1000));
+        assert!(!box_shows("24 oool", 1000));
+        assert!(!box_shows("II Withdraw Deposit", 1000));
         assert!(box_shows("744 Withdraw Deposit", 740));
         assert!(!box_shows("7400", 740));
         assert!(!box_shows("74", 740));
