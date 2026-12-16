@@ -10,7 +10,7 @@ use eframe::egui::{
     self, Align, ComboBox, CornerRadius, CursorIcon, DragValue, Frame, Id, Key, Layout, Margin, Popup, PopupCloseBehavior,
     Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
 };
-use melvor_bot::{Snapshot, StepNote, now};
+use melvor_bot::{Snapshot, StepNote, SupplyNote, now};
 use serde_json::{Value, json};
 
 use crate::app::semibold;
@@ -28,6 +28,10 @@ const ROTATION_HELP: &str = "Untick to skip a step. Target: 'best' = highest unl
     'least' = least explored, 'random', 'smeltable' (Mining: the ore for a bar Smithing can make, least in stock first), a \
     name, or 'level 5' (Fletching etc.: train until that level); type to search what the bot has seen. 'for' runs a random \
     time between the two numbers (0 = stay); 'until' runs until the bank holds that many of the target.";
+
+const SUPPLIES_HELP: &str = "Items the bank should never run out of. Minimum: under this the item is short. Goal: how many there \
+    should be after it is made again. The bot only watches this list: the journal warns when an item stays short for two rounds \
+    of the rotation, or when three turns of its step bring nothing in. Making it still takes a step in the rotation.";
 
 /// What the window has to do after a frame of the Settings tab.
 pub enum Action {
@@ -177,6 +181,9 @@ impl SettingsView {
                 }
             } else {
                 let page = &PAGES[self.page - 1];
+                if page.title == settings::SUPPLIES {
+                    self.supplies(ui, t, snap, running);
+                }
                 for group in page.groups {
                     self.group(ui, t, group);
                     if group.title == "Smelting" {
@@ -325,6 +332,104 @@ impl SettingsView {
         if ui.button("+ Rule").clicked() {
             self.form.rules.push(Rule { bar: "Copper Bar".into(), min_ore: 100, until: 0 });
         }
+    }
+
+    /// The supplies list: what is short on top, each row with its stock and what the bot saw of it.
+    fn supplies(&mut self, ui: &mut Ui, t: &Theme, snap: &Snapshot, running: bool) {
+        ui.label(RichText::new("Supplies").font(semibold(16.0)));
+        ui.add(egui::Label::new(RichText::new(SUPPLIES_HELP).color(t.muted)).wrap());
+        ui.add_space(8.0);
+        let options = self.supply_options();
+        let note = |item: &str| snap.supplies.iter().find(|n| n.item.eq_ignore_ascii_case(item.trim())).filter(|_| running);
+        let mut order: Vec<usize> = (0..self.form.supplies.len()).collect();
+        order.sort_by_key(|i| !note(&self.form.supplies[*i].item).is_some_and(SupplyNote::low));
+        const ITEM_W: f32 = 190.0;
+        const COL_W: f32 = 84.0;
+        let cell = |ui: &mut Ui, w: f32, add: &mut dyn FnMut(&mut Ui)| {
+            ui.allocate_ui_with_layout(Vec2::new(w, 30.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_width(w);
+                add(ui);
+            });
+        };
+        if order.is_empty() {
+            ui.label(RichText::new("Nothing here yet. Add an item the rotation uses up, such as runes or potions.").color(t.muted));
+        } else {
+            ui.horizontal(|ui| {
+                for (w, head) in [(ITEM_W, "Item"), (COL_W, "Minimum"), (COL_W, "Goal"), (COL_W, "In stock"), (COL_W, "Last gain")] {
+                    cell(ui, w, &mut |ui| {
+                        ui.label(RichText::new(head).color(t.muted).size(13.0));
+                    });
+                }
+            });
+        }
+        let mut remove = None;
+        for i in order {
+            let row = &mut self.form.supplies[i];
+            let n = note(&row.item).cloned();
+            ui.horizontal(|ui| {
+                cell(ui, ITEM_W, &mut |ui| {
+                    suggest_box(ui, Id::unique(("supply", row.uid)), &mut row.item, &options, &[], ITEM_W - 8.0, true);
+                });
+                cell(ui, COL_W, &mut |ui| {
+                    ui.add_sized([70.0, 28.0], DragValue::new(&mut row.min).range(1..=10_000_000).speed(5.0));
+                });
+                cell(ui, COL_W, &mut |ui| {
+                    ui.add_sized([70.0, 28.0], DragValue::new(&mut row.goal).range(1..=10_000_000).speed(20.0));
+                });
+                let (stock, colour, gain) = match &n {
+                    Some(n) => (
+                        n.have.map_or("?".to_string(), |h| h.to_string()),
+                        if n.low() { t.red } else { t.text },
+                        if n.rose_at > 0.0 { format!("+{} {}", n.rose_by, when(n.rose_at)) } else { "none yet".into() },
+                    ),
+                    None => ("-".to_string(), t.muted, "-".to_string()),
+                };
+                cell(ui, COL_W, &mut |ui| {
+                    let label = ui.label(RichText::new(&stock).color(colour));
+                    if let Some(source) = n.as_ref().and_then(|n| n.source.as_ref()) {
+                        label.on_hover_text(format!("Made by {source}"));
+                    }
+                });
+                cell(ui, COL_W + 30.0, &mut |ui| {
+                    ui.label(RichText::new(&gain).color(t.muted));
+                });
+                if ui.button("Remove").clicked() {
+                    remove = Some(i);
+                }
+            });
+            // What needs attention, under its row.
+            if let Some(text) = n.as_ref().and_then(supply_remark) {
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.add(egui::Label::new(RichText::new(text).color(t.warn_text).size(13.0)).wrap());
+                });
+                ui.add_space(4.0);
+            }
+        }
+        if let Some(i) = remove {
+            self.form.supplies.remove(i);
+        }
+        ui.add_space(6.0);
+        if ui.button("+ Item").clicked() {
+            self.form.add_supply();
+        }
+        if !running && !self.form.supplies.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new("Stock shows while the bot runs.").color(t.muted));
+        }
+    }
+
+    fn supply_options(&mut self) -> Vec<String> {
+        // Kept with the target options, which empty every minute.
+        if now() - self.options_at > 60.0 {
+            self.options.clear();
+            self.options_at = now();
+        }
+        if !self.options.contains_key(settings::SUPPLIES) {
+            let states: Vec<Value> = self.states.iter().map(|p| read_json(p.as_path())).collect();
+            self.options.insert(settings::SUPPLIES.to_string(), settings::supply_options(&states));
+        }
+        self.options[settings::SUPPLIES].clone()
     }
 
     // --- the rotation
@@ -693,6 +798,32 @@ fn note_text(note: &StepNote) -> (String, Option<egui::Color32>) {
         Some(at) => (format!("skipped {}", clock(at)), None),
         None => (note.text.clone(), None),
     }
+}
+
+/// What needs attention about a supply, for the line under its row.
+fn supply_remark(n: &SupplyNote) -> Option<String> {
+    let mut parts = Vec::new();
+    if !n.low_kinds.is_empty() {
+        parts.push(format!("Short: {}.", n.low_kinds.join(", ")));
+    }
+    if n.source.is_none() {
+        parts.push("No step in the rotation makes this.".into());
+    }
+    if n.fails > 0 {
+        let turns = if n.fails == 1 { "The last turn".to_string() } else { format!("The last {} turns", n.fails) };
+        parts.push(format!("{turns} of {} brought nothing in.", n.source.as_deref().unwrap_or("its step")));
+    }
+    if n.starved > 0 {
+        parts.push(format!("A step was skipped for want of it {}x.", n.starved));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// "17:42" today, "14 Dec" before.
+fn when(t: f64) -> String {
+    let Some(w) = Local.timestamp_opt(t as i64, 0).single() else { return String::new() };
+    let today = w.date_naive() == Local::now().date_naive();
+    w.format(if today { "%H:%M" } else { "%e %b" }).to_string()
 }
 
 fn clock(t: f64) -> String {

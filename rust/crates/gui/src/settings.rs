@@ -41,8 +41,12 @@ pub const AUTOSTART: &str = "@autostart";
 
 pub const THEMES: &[(&str, &str)] = &[("game", "Game (dark, the game's colours)"), ("light", "Light")];
 
-/// The pages after Rotation, in the order of the Python window.
+/// The page drawn by `SettingsView::supplies` instead of from its fields.
+pub const SUPPLIES: &str = "Supplies";
+
+/// The pages after Rotation, in the order of the Python window (Supplies is the Rust bot's own).
 pub const PAGES: &[Page] = &[
+    Page { title: SUPPLIES, groups: &[] },
     Page {
         title: "General",
         groups: &[Group {
@@ -446,12 +450,23 @@ pub struct Rule {
     pub until: i64,
 }
 
+/// One row of the supplies list (`supplies` in the config).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SupplyRow {
+    pub item: String,
+    pub min: i64,
+    pub goal: i64,
+    /// Keeps the widget ids apart while the rows are sorted.
+    pub uid: u64,
+}
+
 /// Everything the Settings tab edits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Form {
     pub values: BTreeMap<&'static str, Val>,
     pub rows: Vec<RotRow>,
     pub rules: Vec<Rule>,
+    pub supplies: Vec<SupplyRow>,
     next_uid: u64,
 }
 
@@ -615,8 +630,25 @@ impl Form {
                     .collect()
             })
             .unwrap_or_default();
+        let supplies = get(cfg, "supplies")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let min = s.get("min").and_then(as_int).unwrap_or(1);
+                        SupplyRow {
+                            item: s.get("item").and_then(Value::as_str).unwrap_or("").to_string(),
+                            min,
+                            goal: s.get("goal").and_then(as_int).unwrap_or(min),
+                            uid: i as u64,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let next_uid = rows.len() as u64;
-        Self { values, rows, rules, next_uid }
+        Self { values, rows, rules, supplies, next_uid }
     }
 
     pub fn uid(&mut self) -> u64 {
@@ -627,6 +659,30 @@ impl Form {
     pub fn add_row(&mut self) {
         let uid = self.uid();
         self.rows.push(RotRow::from_step(&json!({"skill": "Mining", "target": "best", "minutes": [20, 40]}), uid));
+    }
+
+    pub fn add_supply(&mut self) {
+        let uid = self.supplies.iter().map(|s| s.uid + 1).max().unwrap_or(0);
+        self.supplies.push(SupplyRow { item: String::new(), min: 50, goal: 200, uid });
+    }
+
+    /// The supplies list as the config keeps it.
+    fn supplies(&self) -> Result<Vec<Value>, String> {
+        let mut out: Vec<Value> = Vec::new();
+        for s in &self.supplies {
+            let item = s.item.trim();
+            if item.is_empty() {
+                return Err("Supplies: a row has no item. Pick one or remove the row.".into());
+            }
+            if out.iter().any(|o| o["item"].as_str().is_some_and(|i| i.eq_ignore_ascii_case(item))) {
+                return Err(format!("Supplies: {item} is in the list twice."));
+            }
+            if s.goal < s.min {
+                return Err(format!("Supplies: the goal of {item} must be at least its minimum."));
+            }
+            out.push(json!({"item": item, "min": s.min.max(1), "goal": s.goal}));
+        }
+        Ok(out)
     }
 
     /// The rows from a template (or any rotation list).
@@ -645,6 +701,7 @@ impl Form {
     /// `base` (the config as it is on disk) with the form's values in it.
     pub fn apply(&self, mut base: Value) -> Result<Value, String> {
         let rotation = self.rotation()?;
+        let supplies = self.supplies()?;
         let mut rules = Vec::new();
         for (i, r) in self.rules.iter().enumerate() {
             let bar = r.bar.trim();
@@ -679,6 +736,9 @@ impl Form {
         }
         set(&mut base, "rotation", Value::Array(rotation));
         set(&mut base, "smelting.rules", Value::Array(rules));
+        if !supplies.is_empty() || base.get("supplies").is_some() {
+            set(&mut base, "supplies", Value::Array(supplies));
+        }
         Ok(base)
     }
 }
@@ -731,6 +791,15 @@ pub fn drop_template(cfg: &mut Value, name: &str) {
 }
 
 // --- what the bot has seen, for the target boxes (Python `_target_options`)
+
+/// Items for the supplies list: "all potions", then every item the bank ever held. Potions go without their tier.
+pub fn supply_options(states: &[Value]) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    for id in states.iter().filter_map(|s| s.get("items_seen")?.as_array()).flatten().filter_map(Value::as_str) {
+        names.insert(melvor_bot::item_name(id));
+    }
+    std::iter::once("all potions".to_string()).chain(names).collect()
+}
 
 /// Target options for a skill from the bot's state files (Python and Rust): keywords first, then the cards
 /// and recipes it has seen (recipes in page order), spots, NPCs or foods.
@@ -887,6 +956,27 @@ mod tests {
         assert_eq!(form.rows.len(), 5);
         form.rows.clear();
         assert!(form.rotation().is_err());
+    }
+
+    #[test]
+    fn supplies_rows() {
+        let mut c = cfg();
+        assert!(Form::from_config(&c).apply(c.clone()).unwrap().get("supplies").is_none(), "no list, no key");
+        c["supplies"] = json!([{"item": "Air Rune", "min": 200, "goal": 1000}]);
+        let mut form = Form::from_config(&c);
+        assert_eq!(form.apply(c.clone()).unwrap()["supplies"], c["supplies"]);
+        form.add_supply();
+        assert_ne!(form.supplies[0].uid, form.supplies[1].uid);
+        assert!(form.apply(c.clone()).unwrap_err().contains("no item"));
+        form.supplies[1].item = "air rune".into();
+        assert!(form.apply(c.clone()).unwrap_err().contains("twice"));
+        form.supplies[1].item = "Fire Rune".into();
+        form.supplies[1].goal = 10;
+        assert!(form.apply(c.clone()).unwrap_err().contains("goal of Fire Rune"));
+        form.supplies.clear();
+        assert_eq!(form.apply(c.clone()).unwrap()["supplies"], json!([]), "an emptied list stays empty");
+        let st = json!({"items_seen": ["MelvorBase:AirRune", "MelvorBase:FishingPotionP1A", "MelvorBase:FishingPotionP2A"]});
+        assert_eq!(supply_options(&[st]), ["all potions", "Air Rune", "Fishing Potion"]);
     }
 
     #[test]

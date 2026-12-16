@@ -169,6 +169,14 @@ behaviour they describe holds for the Rust bot.
   next Ranged turn sees "Combat Style Magic" in the stats tab (`combat_style`) and puts the bow back (`check_bow`).
   A worn wand leaves a 0 placeholder in the bank: that counts as owned. Ranged and Magic steps fight the fixed monster
   (`combat.area` / `combat.monster`), not the Slayer task, and their turn length follows their own level.
+- Supplies list (`supplies.rs`, Settings > Supplies, config `supplies`: item, min, goal; "all potions" = the scarcest
+  potion of the skills the rotation trains): it only watches. The journal warns when an item is under its minimum for two
+  rounds, when three turns of its step brought nothing in, and when any step failed three times in a row (`turn_over`
+  sorts the reasons a step ends with in `turn_end`: a new skip reason that is no failure belongs in its `IDLE` list).
+  Trial since 2026-12-16: `supplies: would top up before ...` in the log and `would` / `held` / `starved` per item in
+  the state say what a top-up between two steps would have done. A row may top up by itself only when `starved` is over
+  1 after 7 days, at most 5 minutes a time and 10% of a round, never before a fight or Thieving, and its rotation step
+  goes in the same change (both would make it twice). Not a second rotation, and never interrupting a step.
 - Potion batches (2026-12-16): one Herblore batch takes about 30 s (Preparing, Heating, Stirring, Bottling) for 10 or
   more potions. The all-potions top-up worked out its wait from a speed (17 s for 50) and stopped every batch before the
   end: no potion came in for two days, each logged as "ran but none came in". It now waits until the save shows the

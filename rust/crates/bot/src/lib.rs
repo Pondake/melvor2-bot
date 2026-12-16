@@ -41,6 +41,7 @@ mod recipes;
 mod shop;
 mod smithing;
 mod steam;
+mod supplies;
 mod thieving;
 pub mod view;
 
@@ -50,6 +51,7 @@ pub use combat::{FightLog, TooHard, food_budget_spent};
 pub use farm::RanchLandState;
 pub use makes::{INDEX_SKILLS, RecipeIndex};
 pub use recipes::{RECIPE_SKILLS, goal_level, recipe_order};
+pub use supplies::{SupplyNote, SupplyState};
 pub use smithing::{BAR_ORDER, better_bars, ore_for_bar};
 pub use thieving::{ThiefSurvey, rank_survey};
 
@@ -153,6 +155,8 @@ pub struct Snapshot {
     pub facts: view::Facts,
     /// The current step's "until" goal: (item, pieces in the bank, goal).
     pub until: Option<(String, Option<i64>, i64)>,
+    /// The supplies list with what is in stock.
+    pub supplies: Vec<SupplyNote>,
 }
 
 /// What the bot knows about a rotation step, for the window (`Bot::step_note`, Python `step_note`).
@@ -292,6 +296,15 @@ pub struct RustState {
     /// Low-priority step ("Woodcutting best Bush", `every_hours`) -> when it last started.
     #[serde(default)]
     pub step_runs: BTreeMap<String, f64>,
+    /// Step -> how often in a row it could not do its work.
+    #[serde(default)]
+    pub step_fails: BTreeMap<String, supplies::StepFails>,
+    /// Item of the supplies list -> what the bot saw of it.
+    #[serde(default)]
+    pub supplies: BTreeMap<String, SupplyState>,
+    /// When the rotation last began a new round, for the supplies warnings.
+    #[serde(default)]
+    pub supply_round_at: f64,
     /// Farming tab -> gold price of its next plot for sale.
     #[serde(default)]
     pub plot_prices: BTreeMap<String, i64>,
@@ -413,6 +426,11 @@ pub fn step_target(step: &Step) -> String {
     }
 }
 
+/// An item's name from its id in the save, a potion's without its tier ("MelvorBase:FishingPotionP1A" -> "Fishing Potion").
+pub fn item_name(id: &str) -> String {
+    recipes::potion_id_base(id).unwrap_or_else(|| melvor_save::display_name(id))
+}
+
 /// The item an "until" step counts: `item`, else its target. A tree card gives logs ("Teak Tree" counts "Teak Log").
 pub fn until_item(step: &Step) -> String {
     let item = step.rest.get("item").and_then(Value::as_str).or(step.target.as_deref()).unwrap_or("").trim().to_string();
@@ -481,6 +499,11 @@ pub struct Bot<S: FrameSource + InputTarget> {
     pub inbox: Arc<Mutex<Option<Config>>>,
     /// Step key ("Mining best") -> (reason, when) of its last skip, for the window's notes.
     last_skips: BTreeMap<String, (String, f64)>,
+    /// The supplies list for the window, and when it was worked out.
+    supply_notes: Vec<SupplyNote>,
+    supply_notes_at: f64,
+    /// The turn (its start) the supplies trial last looked at.
+    supplies_trial_for: f64,
     /// Starting and restarting the game.
     launch: steam::GameLaunch,
     /// Since when the status bar shows another card than the step started (the watchdog).
@@ -551,6 +574,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             view: Default::default(),
             inbox: Default::default(),
             last_skips: BTreeMap::new(),
+            supply_notes: Vec::new(),
+            supply_notes_at: 0.0,
+            supplies_trial_for: 0.0,
             launch: Default::default(),
             mismatch_since: None,
             user_pick: String::new(),
@@ -825,7 +851,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if self.fighting() {
             self.run_from_fight()?; // never leave a fight running unwatched
         }
+        self.turn_over(&self.current().clone(), reason);
         self.idx = (self.idx + 1) % self.cfg.rotation.len();
+        if self.idx == 0 {
+            self.round_over();
+        }
         info!("switch ({reason}) -> {}", self.current().skill);
         self.begin_activity();
         self.try_start()
@@ -960,6 +990,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.save_state();
             }
             self.last_skips.remove(&key);
+            self.supplies_trial();
             let doing = match self.target_name.as_str() {
                 "" => self.current().skill.clone(),
                 t => format!("{}: {t}", self.current().skill),
@@ -1296,6 +1327,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             seedless: self.g.farm.seedless_crops.iter().cloned().collect(),
             facts: self.facts(true),
             until,
+            supplies: self.supply_notes(),
         };
         if let Ok(mut v) = self.view.lock() {
             *v = snap;
@@ -1355,6 +1387,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if changed && self.picked_start {
             self.begin_activity(); // new durations take effect now
         }
+        self.supply_notes_at = 0.0;
         self.smithy.last_check = 0.0; // re-check smelting with the new rules
         info!("config updated");
     }
