@@ -169,6 +169,14 @@ behaviour they describe holds for the Rust bot.
   next Ranged turn sees "Combat Style Magic" in the stats tab (`combat_style`) and puts the bow back (`check_bow`).
   A worn wand leaves a 0 placeholder in the bank: that counts as owned. Ranged and Magic steps fight the fixed monster
   (`combat.area` / `combat.monster`), not the Slayer task, and their turn length follows their own level.
+- Potion batches (2026-12-16): one Herblore batch takes about 30 s (Preparing, Heating, Stirring, Bottling) for 10 or
+  more potions. The all-potions top-up worked out its wait from a speed (17 s for 50) and stopped every batch before the
+  end: no potion came in for two days, each logged as "ran but none came in". It now waits until the save shows the
+  goal (`FIRST_BATCH`, `topup_seconds`), and a tier that does not start falls back to the one below (`lower_tier`).
+- Max HP is 10 per Hitpoints level, at most 990: `parse_hp` takes a four-digit maximum ("303/5207" for 520) as the bar's
+  edge read as a digit. It made the max hit ten times too high (442 for 44), and the bot ate at full HP and fled.
+- The Slayer Masters popup has a Fight Now of its own in the right panel once a master is selected ("Base Reward: 26 per
+  kill"): `slayer_masters` reads no card right of 0.76 of the width.
 - Slayer masters (2026-12-14): Ranged and Magic steps fight the task of another master than Melee's, the one fought
   longest ago (`pick_master`, `master_runs` in the state; `combat.vary_masters` false turns it off), via "Slayer
   Masters" on the Combat page and the card's Fight Now (dark = cannot start, skipped). The popup closes with the red
