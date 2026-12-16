@@ -52,7 +52,7 @@ re!(ICON_SCRAPS, r"^(?:\S{1,2}\s+)+");
 re!(NAME_WORD, r"^(?:[A-Za-z']+|2H|\([A-Za-z]+\))$");
 re!(UPGRADED, r"(?i)\(\s*u\s*\)?\s*$");
 re!(POTION_COUNT, r"\s*\([\d,.]+[KkMm]?\)\s*$");
-re!(POTION_TIER, r"\s+P[\dIl]+\s*-?\s*[A-Z]?\s*$|\s+P\s*$");
+re!(POTION_TIER, r"\s+P\s*[\dIl]+\s*-?\s*[A-Z]?\s*$|\s+P\s*$");
 re!(BRACKETS, r"\s*\(.*?\)");
 re!(POTION_WORD, r"\bPotion\b");
 re!(LEVEL_NEED, r"(Defence|Attack|Strength|Ranged|Magic) Level\s*(\d+)");
@@ -177,6 +177,16 @@ pub fn upgraded(name: &str) -> bool {
 /// `cut` is 0.85.
 pub fn same_gear(a: &str, b: &str, cut: f64) -> bool {
     upgraded(a) == upgraded(b) && similar(a, b) >= cut
+}
+
+/// Is a search result with this title the item `name`? Close text is not enough: "Mithril Arrowtips" scores 0.9
+/// against "Mithril Arrows", so the arrows were never put on and Ranged fought without any. The last words may
+/// differ by one letter in length. A potion counts by its name without the tier code.
+pub fn is_result(title: &str, name: &str) -> bool {
+    let bare = |s: &str| if POTION_WORD.is_match(s) { potion_base(s) } else { s.trim().to_string() };
+    let (title, name) = (bare(title), bare(name));
+    let last = |s: &str| BRACKETS.replace_all(s, "").split_whitespace().last().map_or(0, |w| w.chars().count());
+    same_gear(&title, &name, 0.9) && last(&title).abs_diff(last(&name)) <= 1
 }
 
 /// "Woodcutting Potion P1-A (1)" -> "Woodcutting Potion": the tier code and count differ by read.
@@ -738,7 +748,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 // The title line also holds the price ("Sardine [coin] 22") and can start with the icon
                 // read as letters ("o Trout 66"): compare the bare name.
                 let titles = panel_titles(&panel, &px);
-                if titles.iter().any(|t| same_gear(t, name, 0.9)) {
+                if titles.iter().any(|t| is_result(t, name)) {
                     return Ok(Some(panel));
                 }
                 let joined = titles.iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join(" / ");
@@ -1104,10 +1114,25 @@ mod tests {
     }
 
     #[test]
+    fn arrowtips_are_no_arrows() {
+        assert!(!is_result("Mithril Arrowtips", "Mithril Arrows"));
+        assert!(!is_result("Mithril Arrows", "Mithril Arrowtips"));
+        assert!(is_result("Mithril Arrows", "Mithril Arrows"));
+        assert!(is_result("Mithril Arrow", "Mithril Arrows"));
+        assert!(is_result("Fireflies in a Jar (Firemaking)", "Fireflies in aJar (Firemaking)"));
+        assert!(is_result("Mithril Boots (u)", "Mithril Boots (u)"));
+        assert!(!is_result("Mithril Boots", "Mithril Boots (u)"));
+        // The save's spelling of the tier code against the title in the bank.
+        assert!(is_result("Cooking Potion", "Cooking Potion P 1A"));
+        assert!(!is_result("Cooking Potion", "Crafting Potion P 1A"));
+    }
+
+    #[test]
     fn search_queries_drop_brackets_and_potion_tiers() {
         assert_eq!(search_query("Fireflies in a Jar (Firemaking)"), "Fireflies in a Jar");
         assert_eq!(search_query("Woodcutting Potion P1-A (1)"), "Woodcutting Potion");
         assert_eq!(search_query("Fishing Potion PI-A"), "Fishing Potion");
+        assert_eq!(search_query("Cooking Potion P 1A"), "Cooking Potion");
         assert_eq!(search_query("Trout"), "Trout");
         assert_eq!(potion_base("Woodcutting Potion P1-A (1,201)"), "Woodcutting Potion");
     }

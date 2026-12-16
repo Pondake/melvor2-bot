@@ -33,6 +33,8 @@ use crate::thieving::HpPage;
 use melvor_store::Step;
 use crate::{Bot, now};
 
+const COMBAT_XP: &[&str] = &["Attack", "Strength", "Defence", "Hitpoints", "Ranged", "Magic"];
+
 static ATE_FOOD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"ate (\d+) food").unwrap());
 
 /// A monster that ate the food too fast or left HP within one hit (`too_hard` in the Python state file).
@@ -85,10 +87,38 @@ pub struct CombatRun {
     pub magic_failed: BTreeMap<String, f64>,
     /// The last page/save food disagreement logged.
     pub food_note: (Option<i64>, i64),
+    /// Combat xp of the fight that runs (`XpWatch`).
+    pub xp: XpWatch,
+    /// The turn (`started_at`) that was started again once because it did no damage.
+    pub stalled_turn: f64,
     /// The loadout of a running fight was compared with the step's once since the start.
     pub loadout_checked: bool,
     /// Activity -> the last food count the save gave, and when (the save is not readable on every look).
     pub slot_food_seen: BTreeMap<String, (i64, f64)>,
+}
+
+/// No combat xp for this long: the fight does no damage.
+const NO_XP_SECONDS: f64 = 240.0;
+
+/// Combat xp at the looks of a fight, from the save. Out of runes (3 of 4 Air Runes) the bot stood in front of a Red
+/// Slime for a quarter of an hour without casting, and without arrows a whole Ranged turn killed nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct XpWatch {
+    xp: f64,
+    rose_at: f64,
+    seen_at: f64,
+}
+
+impl XpWatch {
+    /// A look at `xp` at time `t`; true when it has not risen for `NO_XP_SECONDS`. A gap between two looks (the user
+    /// played) starts the clock again.
+    pub fn stalled(&mut self, xp: f64, t: f64) -> bool {
+        if xp > self.xp || self.seen_at == 0.0 || t - self.seen_at > 200.0 {
+            (self.xp, self.rose_at) = (xp, t);
+        }
+        self.seen_at = t;
+        t - self.rose_at > NO_XP_SECONDS
+    }
 }
 
 /// The combat style a Combat step fights with: "Melee" unless it names another ("loadout": "Ranged" / "Magic",
@@ -511,6 +541,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         (self.combat.last_hp, self.combat.worst_drop) = (None, 0);
         self.combat.fight = Some(FightLog::new(&monster, now(), v.food_count.unwrap_or(0)));
+        self.combat.xp = XpWatch::default();
         if fighting && similar(&detail, &monster) >= 0.8 {
             info!("Combat: already fighting {monster}");
         } else {
@@ -578,6 +609,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             st.skill = None;
         }
         Ok(())
+    }
+
+    /// No combat xp came in for a while, by a save that is being written.
+    fn fight_stalled(&mut self) -> bool {
+        self.read_save(15.0);
+        let Some(save) = self.save.as_ref().filter(|s| now() - s.header.written_unix < 90.0) else { return false };
+        let xp = save.skill_xp().iter().filter(|(s, _)| COMBAT_XP.contains(&s.as_str())).map(|(_, xp)| xp).sum();
+        self.combat.xp.stalled(xp, now())
     }
 
     /// Mark the monster as too hard: it is kept out for `too_hard_hours`.
@@ -655,6 +694,22 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         if v.food_count == Some(0) && many {
             self.next_activity("out of food")?;
+            return Ok(true);
+        }
+        if self.combat.fight.is_some() && many && !self.g.dry_run && self.fight_stalled() {
+            let left = self.started_at + self.duration - now();
+            let again = self.combat.stalled_turn != self.started_at && self.duration > 0.0 && left > 300.0;
+            warn!("combat: no combat xp from {monster} for {:.0} min", NO_XP_SECONDS / 60.0);
+            self.event("warn", &format!("No damage done to {monster} for {:.0} min (out of arrows or runes?)", NO_XP_SECONDS / 60.0));
+            self.run_from_fight()?;
+            self.ranged.ammo_at = 0.0; // look at the arrows again
+            if again {
+                // The start picks a spell the runes allow, or arrows that are there.
+                self.combat.stalled_turn = self.started_at;
+                self.try_start()?;
+            } else {
+                self.next_activity("the fight did no damage")?;
+            }
             return Ok(true);
         }
         // Run when one more hit could end it. Under 25% is normal now (the game eats at its own line), so the
@@ -782,6 +837,16 @@ mod tests {
         assert!(pick_master(&tasks, Some("Rainbow Slime"), &runs, &|m| m != "Rainbow Slime").is_none());
     }
     use super::*;
+
+    #[test]
+    fn a_fight_without_xp_stalls() {
+        let mut w = XpWatch::default();
+        assert!(!w.stalled(1000.0, 10.0));
+        assert!(!w.stalled(1000.0, 200.0));
+        assert!(w.stalled(1000.0, 260.0));
+        assert!(!w.stalled(1004.0, 270.0)); // a hit
+        assert!(!w.stalled(1004.0, 900.0)); // the user played in between
+    }
 
     #[test]
     fn budget_rate_after_three_minutes() {

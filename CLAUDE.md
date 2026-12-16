@@ -181,6 +181,13 @@ behaviour they describe holds for the Rust bot.
   potions were missing from the list and the step was skipped as "nothing to make". `count_below` takes a lone l after
   the slash as 1 and then reads plain crops, two equal reads deciding. To see which read fails: `--example recipe_lines`
   on a frame saved with `probe --save`. A named step takes only a recipe with the same first word (`named_recipes`).
+- Arrows never put on (2026-12-16): the bank search for "Mithril Arrows" took "Mithril Arrowtips" (0.9 alike, in an
+  earlier tab), "has no Equip To line" was only logged, and ten Ranged turns fought with an empty quiver. A bank result
+  now also needs a last word of the same length give or take one letter (`is_result`), `ensure_ammo` says no when
+  nothing went on and the save shows an empty quiver, and a fight without combat xp for 4 minutes (`XpWatch`; also out of
+  runes: "3 / 4" Air Runes under Rune Costs, damage 0.00 in the status bar) starts again once and then ends the turn as
+  a failure. Zero kills in a combat turn is never normal: compare the Slayer counter or the xp in the save.
+- Combat's Toolbelt in the save lists the selected loadout first and the others after it (`Save::toolbelt` reads all).
 - Potion batches (2026-12-16): one Herblore batch takes about 30 s (Preparing, Heating, Stirring, Bottling) for 10 or
   more potions. The all-potions top-up worked out its wait from a speed (17 s for 50) and stopped every batch before the
   end: no potion came in for two days, each logged as "ran but none came in". It now waits until the save shows the

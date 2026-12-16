@@ -200,6 +200,17 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.rs.ammo.on.insert(name.clone(), now());
             self.save_state();
             self.event("gear", &format!("{name} put on the Ranged loadout (whole stack)"));
+            return Ok(true);
+        }
+        // Nothing went on: only a quiver that still holds arrows may fight. Ten Ranged turns shot nothing
+        // while this went on as if the arrows were worn.
+        self.read_save(0.0);
+        let left = self.save.as_ref().and_then(|s| s.equipped().ok());
+        let left = left.map(|e| e.into_iter().find(|(slot, _, _)| slot == "Ammo").map_or(0, |(_, _, n)| n));
+        if left == Some(0) && !self.g.dry_run {
+            warn!("ranged: {name} not put on and the quiver is empty");
+            self.ranged.ammo_at = 0.0;
+            return Ok(false);
         }
         Ok(true)
     }

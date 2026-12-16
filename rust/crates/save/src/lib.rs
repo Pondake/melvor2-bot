@@ -303,19 +303,20 @@ impl Save {
     }
 
     /// Every filled Toolbelt slot of every skill: (skill, slot, item id, quantity). Per skill: a count, then per
-    /// slot its name and a region (quantity, has item, item id when it has one).
+    /// slot its name and a region (quantity, has item, item id when it has one). Combat's other loadouts follow:
+    /// a count, then per loadout its name and a region with the same list of slots. They count too: 4,634 Melee
+    /// Potions on the Melee loadout read as none while the Ranged one was selected.
     pub fn toolbelt(&self) -> Vec<(String, String, String, i32)> {
         let mut out = Vec::new();
         for (id, comps) in &self.entities {
             let Some(data) = comps.get("Toolbelt") else { continue };
             let mut r = Reader::new(data);
-            let Ok(n) = r.count() else { continue };
-            for _ in 0..n {
-                let (Ok(slot), Ok(mut body)) = (r.string(), r.region()) else { break };
-                let (Ok(quantity), Ok(has)) = (body.i32(), body.bool()) else { break };
-                if has && let Ok(item) = body.string() {
-                    out.push((id.trim_start_matches(NS).to_string(), slot.trim_start_matches(NS).to_string(), item, quantity));
-                }
+            let skill = id.trim_start_matches(NS);
+            toolbelt_slots(&mut r, skill, &mut out);
+            let Ok(loadouts) = r.count() else { continue };
+            for _ in 0..loadouts {
+                let (Ok(_name), Ok(mut body)) = (r.string(), r.region()) else { break };
+                toolbelt_slots(&mut body, skill, &mut out);
             }
         }
         out
@@ -334,6 +335,18 @@ impl Header {
     pub fn age_seconds(&self) -> f64 {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         now - self.written_unix
+    }
+}
+
+/// A list of Toolbelt slots: a count, then per slot its name and region. Empty slots are left out.
+fn toolbelt_slots(r: &mut Reader, skill: &str, out: &mut Vec<(String, String, String, i32)>) {
+    let Ok(n) = r.count() else { return };
+    for _ in 0..n {
+        let (Ok(slot), Ok(mut body)) = (r.string(), r.region()) else { return };
+        let (Ok(quantity), Ok(has)) = (body.i32(), body.bool()) else { return };
+        if has && let Ok(item) = body.string() {
+            out.push((skill.to_string(), slot.trim_start_matches(NS).to_string(), item, quantity));
+        }
     }
 }
 
@@ -451,6 +464,39 @@ mod tests {
         save.entities.entry(format!("{NS}Fishing")).or_default().insert("Toolbelt".into(), data);
         let tb = save.toolbelt();
         assert_eq!(tb, vec![("Fishing".to_string(), "FishingTool".to_string(), "MelvorBase:FishingPotionPIA".to_string(), 168)]);
+    }
+
+    #[test]
+    fn toolbelt_counts_every_loadout() {
+        fn text(s: &str) -> Vec<u8> {
+            let mut d = vec![s.len() as u8];
+            d.extend_from_slice(s.as_bytes());
+            d
+        }
+        fn region(body: Vec<u8>) -> Vec<u8> {
+            let mut d = (body.len() as i32).to_le_bytes().to_vec();
+            d.extend(body);
+            d
+        }
+        fn slots(item: Option<(&str, i32)>) -> Vec<u8> {
+            let mut d = 1i32.to_le_bytes().to_vec();
+            d.extend(text("MelvorBase:CombatPotion"));
+            let mut body = item.map_or(-1, |(_, n)| n).to_le_bytes().to_vec();
+            body.push(item.is_some() as u8);
+            if let Some((id, _)) = item {
+                body.extend(text(id));
+            }
+            d.extend(region(body));
+            d
+        }
+        let mut data = slots(None); // the selected loadout
+        data.extend(1i32.to_le_bytes());
+        data.extend(text("MelvorBase:Loadout1"));
+        data.extend(region(slots(Some(("MelvorBase:MeleePotionP1A", 4634)))));
+        let mut save = Save::default();
+        save.entities.entry(format!("{NS}Combat")).or_default().insert("Toolbelt".into(), data);
+        let want = ("Combat".to_string(), "CombatPotion".to_string(), "MelvorBase:MeleePotionP1A".to_string(), 4634);
+        assert_eq!(save.toolbelt(), vec![want]);
     }
 
     #[test]

@@ -112,6 +112,17 @@ Combat, Thieving and Agility. The maximum is a computed stat and is not saved (t
 
 `Save::equipped` reads it. The arrows in the quiver are the Ammo slot's quantity.
 
+### `<skill>` / `Toolbelt`
+
+| Field | Type |
+|---|---|
+| slot count | i32 |
+| per slot: name | string ("MelvorBase:CombatPotion", "MelvorBase:FishingTool", ...) |
+| per slot: region | quantity (i32, -1 when empty), has item (bool), item id (string, only when has item) |
+| other loadouts (Combat only) | i32 count, then per loadout its name (string) and a region with the same slot list |
+
+The first list is the selected loadout's. `Save::toolbelt` reads all of them.
+
 The selected food is eaten straight from the bank: the count shown next to it on the screen is the
 item's bank quantity (sum of its stacks).
 

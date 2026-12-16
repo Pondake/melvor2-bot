@@ -162,6 +162,9 @@ pub fn starved_by(item: &str, reason: &str) -> bool {
         || (item.contains("arrow") && reason.contains("no arrows"))
 }
 
+/// How long a potion that did not start counts as one that cannot be made.
+const POTION_FAILED_FOR: f64 = 12.0 * 3600.0;
+
 /// The potions that help the skills the rotation trains: key -> name ("fishingpotion" -> "Fishing Potion").
 fn trained_potions<'a>(rotation: &[Step], names: impl Iterator<Item = &'a str>) -> BTreeMap<String, String> {
     let skills: Vec<String> = rotation
@@ -225,7 +228,18 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let kinds = trained_potions(&self.cfg.rotation, seen.iter().map(String::as_str).chain(made));
             let stock = self.potion_stock();
             let count = |key: &String| stock.get(key).copied().unwrap_or(0);
-            let have = kinds.keys().map(count).min()?;
+            // A kind whose recipe did not start (an ingredient is missing) cannot be topped up: it stays in the list of
+            // what is low, but Fishing Potion at 0 must not hide that the others are stocked.
+            let failed: Vec<String> = self
+                .rs
+                .failed_recipes
+                .iter()
+                .filter(|(_, at)| now() - **at < POTION_FAILED_FOR)
+                .filter_map(|(k, _)| k.strip_prefix("Herblore|"))
+                .map(|n| potion_key(&potion_base(n)))
+                .collect();
+            let makeable = kinds.keys().filter(|k| count(k) >= s.min || !failed.contains(k)).map(count).min();
+            let have = makeable.or_else(|| kinds.keys().map(count).min())?;
             let low_kinds = kinds.iter().filter(|(k, _)| count(k) < s.min).map(|(k, n)| format!("{n} {}", count(k))).collect();
             return Some(Reading { have, total: stock.values().sum(), low_kinds });
         }
