@@ -215,9 +215,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             && t - self.farm.last_mill >= self.sub_num("mill", "check_minutes", 30.0) * 60.0
             && !matches!(skill.as_str(), "Thieving" | "Combat");
         let ranch_round = t - self.farm.last_ranch >= self.num("errand_minutes", 10.0) * 60.0;
-        let ranch_now = (farm_due || ranch_round || self.farm.ranch_due)
-            && !matches!(skill.as_str(), "Thieving" | "Combat") // those need the bot on their own page
-            && self.section_flag("ranching", "enabled", true);
+        // Thieving needs the bot on its own page. A fight gets here only when it may wait (as for the farm), and then
+        // only for the badge: with three Combat steps in a row the fences went unrepaired for two hours.
+        let ranch_now = match skill.as_str() {
+            "Thieving" => false,
+            "Combat" => self.farm.ranch_due,
+            _ => farm_due || ranch_round || self.farm.ranch_due,
+        } && self.section_flag("ranching", "enabled", true);
         if !farm_due && !ranch_now && !mill_now {
             return Ok(false);
         }
@@ -234,10 +238,18 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         Ok(true)
     }
 
+    /// Every crop the bank has had seeds of: its name, the seeds and the crop's pieces, from the save.
+    fn known_crops(&mut self) -> Vec<(String, i64, i64)> {
+        let stacks = self.bank_stacks().unwrap_or_default();
+        let pieces = |crop: &str| stacks.iter().find(|(n, _)| n == crop).map_or(0, |(_, q)| *q);
+        stacks.iter().filter_map(|(n, q)| n.strip_suffix(" Seed").map(|crop| (crop.to_string(), *q, pieces(crop)))).collect()
+    }
+
     fn tend_farm_now(&mut self, t: f64) -> Result<()> {
         self.farm.last_farm_check = t;
         info!("tending the farm");
         let may = self.real_mouse_may();
+        self.g.farm.known_crops = self.known_crops();
         let done = self.g.tend_farm(may);
         self.ctl.force_real_until.store(0, Ordering::SeqCst);
         let done = done?;
@@ -396,7 +408,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if self.g.farm.real_failed {
             self.fishing.real_failed_at = now();
         }
-        if self.farm.ranch_due && did.is_empty() {
+        if self.farm.ranch_due && (did.is_empty() || self.current().skill == "Combat") {
             // The badge stays lit while the overview is out of reach (inside an enclosure, no real mouse):
             // it opened Ranching every 30 s for hours. The errand round still looks every `errand_minutes`.
             self.farm.ranch_badge_muted_until = t + 30.0 * 60.0;

@@ -834,6 +834,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             };
             info!("resuming the rotation at step {} ({}), {left}", self.idx + 1, c.skill);
             (self.verify, self.failures, self.level) = (true, 0, None);
+            self.flush_turn(); // count from here: the rest of a resumed turn had no loot line
             return;
         }
         let skills: Vec<&str> = self.cfg.rotation.iter().map(|a| a.skill.as_str()).collect();

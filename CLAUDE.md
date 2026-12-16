@@ -189,6 +189,12 @@ behaviour they describe holds for the Rust bot.
   a failure. Zero kills in a combat turn is never normal: compare the Slayer counter or the xp in the save.
 - A worn stack leaves no bank stack, so `stock_count("Mithril Arrows")` took the Arrowtips too: `same_last_word`. The
   quiver has to last the turn (`arrows_for`, about 950 an hour).
+- Crop names from the save (2026-12-16): the picker's tooltip title read as "ant", "No Con" or "No Compost applied", so
+  Corn counted as a crop without stock and won every plot. `known_tip` takes the crop by name, else by its seed count in
+  the save. A lost click on Select left the picker closed and the plot was passed over for 6 h: it is checked and clicked
+  again, and a picker that stays closed rests nothing.
+- The Ranching badge is also handled during a fight that may wait (`fight_may_wait`), at most every 30 min: with three
+  Combat steps in a row the fences waited for two hours.
 - The status bar also shows "Ranching" while its page is open (`PAGE_SKILLS`): a fight looked ended when the user had
   looked at the ranch.
 - Combat's Toolbelt in the save lists the selected loadout first and the others after it (`Save::toolbelt` reads all).

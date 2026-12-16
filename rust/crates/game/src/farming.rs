@@ -87,6 +87,8 @@ pub struct FarmMemory {
     /// nothing with enough seeds. A Trees plot without any tree seeds opened it with the real mouse on
     /// every visit all night, waking the displays each time.
     pub crop_rest: BTreeMap<String, std::time::Instant>,
+    /// Crop, its seeds and its pieces in the bank, from the save; empty when that could not be read.
+    pub known_crops: Vec<(String, i64, i64)>,
 }
 
 /// How long a plot's crop picker stays closed after it offered nothing plantable.
@@ -256,6 +258,39 @@ fn white_need(ocr: &Ocr, img: &RgbImage, x: i32, y: i32, w: i32, h: i32) -> Opti
     // The first white glyph after the coloured part is the slash.
     let start = used.windows(2).find(|p| p[1] - p[0] > 1)?[1];
     sentence_amount(ocr, &white.columns(start, white.w))
+}
+
+/// A picker's tooltip with what the save knows: name, seeds and stock. A title read as "ant" or "No Compost applied" is
+/// the one crop with that many seeds (Corn, 153): with its stock unread it counted as 0 and won every time. None: seeds
+/// enough, but no such crop.
+pub fn known_tip(tip: CropTip, known: &[(String, i64, i64)]) -> Option<CropTip> {
+    let CropTip::Crop { name, seed, need, have, stock } = tip else { return Some(tip) };
+    if known.is_empty() {
+        return Some(CropTip::Crop { name, seed, need, have, stock });
+    }
+    let by_name = known
+        .iter()
+        .map(|k| (similar(&k.0, &name), k))
+        .filter(|(score, _)| *score >= 0.85)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, k)| k);
+    // "Garlic None/1963 seeds": the count can land in the first column. Small counts say too little.
+    let count = have.or(need).filter(|n| *n > 5);
+    let by_count = || {
+        let mut hits = known.iter().filter(|k| Some(k.1) == count);
+        hits.next().filter(|_| hits.next().is_none())
+    };
+    match by_name.or_else(by_count) {
+        Some((crop, seeds, pieces)) => Some(CropTip::Crop {
+            name: crop.clone(),
+            seed,
+            need: need.filter(|n| *n <= 5).or(Some(3)),
+            have: Some(*seeds),
+            stock: Some(*pieces),
+        }),
+        None if matches!((need, have), (Some(n), Some(h)) if h >= n) => None,
+        None => Some(CropTip::Crop { name, seed, need, have, stock }),
+    }
 }
 
 /// The crop with the smallest stock among those with enough seeds, and where its icon sits. A crop not
@@ -674,7 +709,26 @@ impl<S: FrameSource + InputTarget> Game<S> {
         // (tooltip, where its icon sits)
         let mut crops: Vec<(CropTip, (f64, f64))> = Vec::new();
         let mut m = self.win.real_mouse()?;
-        m.click(sx, sy, Duration::from_millis(800))?;
+        // A lost click leaves the picker closed, and the hover then reads the plot's own "Plant" and "Not enough Seeds":
+        // the plot was taken for one without any seeds and left alone for 6 hours.
+        let mut open = false;
+        for _ in 0..2 {
+            m.click(sx, sy, Duration::from_millis(800))?;
+            let (x, y) = (sx + dx0, sy + dy0);
+            m.hover(x, y, Duration::from_millis(600))?;
+            open = match self.crop_tooltip(x, y)? {
+                Some(CropTip::Locked(_)) => true,
+                Some(CropTip::Crop { need, have, .. }) => need.is_some() || have.is_some(),
+                None => false,
+            };
+            if open {
+                break;
+            }
+        }
+        if !open {
+            info!("crops: the picker did not open - the plot keeps its crop");
+            return Ok(Some(current.to_string()));
+        }
         'grid: for row in 0..3 {
             // three rows show without scrolling; crops unlock in this order
             for col in 0..4 {
@@ -698,6 +752,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
             .collect();
         info!("crops: {}", if listed.is_empty() { "none read".to_string() } else { listed.join(", ") });
         // A crop not in the bank (stock unread) counts as stock 0. Python's `min` keeps the first of equals.
+        let crops: Vec<_> = crops.into_iter().filter_map(|(tip, at)| Some((known_tip(tip, &self.farm.known_crops)?, at))).collect();
         let best = pick_crop(&crops);
         let Some((name, (x, y))) = best else {
             m.click(sx, sy, Duration::from_millis(400))?; // close the picker, keep what the plot has
@@ -770,6 +825,22 @@ mod tests {
 
     fn line(text: &str, x: i32, y: i32, w: i32, h: i32) -> Line {
         Line { text: text.into(), x, y, w, h }
+    }
+
+    #[test]
+    fn misread_crops_by_their_seeds() {
+        let known = vec![("Corn".to_string(), 153, 3133), ("Garlic".to_string(), 1963, 5024), ("Strawberry".to_string(), 863, 4903)];
+        let tip = |name: &str, need, have| CropTip::Crop { name: name.into(), seed: "Seeds".into(), need, have, stock: None };
+        let read = |t: CropTip| match known_tip(t, &known) {
+            Some(CropTip::Crop { name, need, have, stock, .. }) => Some((name, need, have, stock)),
+            _ => None,
+        };
+        let corn = Some(("Corn".to_string(), Some(3), Some(153), Some(3133)));
+        assert_eq!(read(tip("ant", Some(3), Some(153))), corn);
+        assert_eq!(read(tip("Corn", Some(3), None)), corn);
+        assert_eq!(read(tip("Garlic", Some(1963), None)), Some(("Garlic".to_string(), Some(3), Some(1963), Some(5024))));
+        assert_eq!(read(tip("No Con", Some(3), Some(777))), None);
+        assert_eq!(read(tip("Oak Tree", Some(1), None)), Some(("Oak Tree".to_string(), Some(1), None, None)));
     }
 
     #[test]
