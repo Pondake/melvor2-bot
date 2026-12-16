@@ -187,6 +187,10 @@ behaviour they describe holds for the Rust bot.
   nothing went on and the save shows an empty quiver, and a fight without combat xp for 4 minutes (`XpWatch`; also out of
   runes: "3 / 4" Air Runes under Rune Costs, damage 0.00 in the status bar) starts again once and then ends the turn as
   a failure. Zero kills in a combat turn is never normal: compare the Slayer counter or the xp in the save.
+- A worn stack leaves no bank stack, so `stock_count("Mithril Arrows")` took the Arrowtips too: `same_last_word`. The
+  quiver has to last the turn (`arrows_for`, about 950 an hour).
+- The status bar also shows "Ranching" while its page is open (`PAGE_SKILLS`): a fight looked ended when the user had
+  looked at the ranch.
 - Combat's Toolbelt in the save lists the selected loadout first and the others after it (`Save::toolbelt` reads all).
 - Potion batches (2026-12-16): one Herblore batch takes about 30 s (Preparing, Heating, Stirring, Bottling) for 10 or
   more potions. The all-potions top-up worked out its wait from a speed (17 s for 50) and stopped every batch before the

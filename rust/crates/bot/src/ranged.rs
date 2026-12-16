@@ -104,6 +104,11 @@ pub fn ranged_downgrades(pieces: &BTreeMap<String, Vec<(String, i64, bool)>>) ->
     out
 }
 
+/// Arrows for `seconds` of shooting (951 an hour at a 3 s bow, arrows picked up again left out), at most an hour's.
+pub fn arrows_for(seconds: f64) -> i64 {
+    (seconds.clamp(0.0, 3600.0) / 3600.0 * 1000.0).ceil() as i64
+}
+
 /// What the Ranged part keeps between runs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AmmoState {
@@ -157,6 +162,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             name = self.best_arrows()?.unwrap_or_else(|| "Stone Arrows".into());
         }
         let (goal, min) = (self.sub_num("ammo", "goal", 200.0) as i64, self.sub_num("ammo", "min", 50.0) as i64);
+        // Enough for the rest of the turn: a bow shoots about 950 arrows an hour, so a minimum of 300 is gone after
+        // 19 of 30 minutes. With ten minutes left it is too much: making 600 more took eight of them.
+        let left = if self.duration > 0.0 { self.started_at + self.duration - t } else { 1800.0 };
+        let turn = arrows_for(left);
+        let (goal, min) = (goal.max(turn), if self.duration > 0.0 { turn.max(50) } else { min.max(turn) });
         // The quiver of the selected loadout, from the save: with enough on, nothing is made or equipped. Every
         // Ranged turn made ~500 arrows (8 minutes) while 597 sat in the quiver, unseen.
         self.read_save(30.0);
@@ -177,6 +187,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         {
             self.read_save(0.0);
             have = self.stock_count(&name).or(Some(n + goal));
+        }
+        // None made, but the quiver still holds some of the right ones: shoot those, do not swap them for a lower tier.
+        if have == Some(0)
+            && let Some((_, item, n)) = &worn
+            && melvor_save::display_name(item).eq_ignore_ascii_case(&name)
+            && *n >= 50
+        {
+            info!("ranged: no more {name} made, {n} in the quiver");
+            return Ok(true);
         }
         if have == Some(0) {
             // None made: a lower tier the level allows, if the bank holds some.
@@ -403,6 +422,13 @@ fn is_piece_or_upgrade(item: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrows_last_the_turn() {
+        assert_eq!(arrows_for(1800.0), 500);
+        assert_eq!(arrows_for(-5.0), 0);
+        assert_eq!(arrows_for(1e9), 1000);
+    }
 
     #[test]
     fn upgraded_pieces_count_as_the_piece() {

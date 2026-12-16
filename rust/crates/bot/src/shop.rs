@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
+use melvor_game::bank::same_last_word;
 use melvor_game::shop::ShopEntry;
 use melvor_game::{same_item, similar};
 use melvor_store::Step;
@@ -476,9 +477,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let stacks = self.bank_stacks()?;
         let best = stacks
             .iter()
+            .filter(|(n, _)| same_last_word(n, name))
             .map(|(n, q)| (similar(n, name), *q))
             .filter(|(r, _)| *r >= 0.9)
             .max_by(|a, b| a.0.total_cmp(&b.0));
+        // With every Mithril Arrow in the quiver the 100 Mithril Arrowtips counted as arrows.
         Some(best.map_or(0, |b| b.1))
     }
 

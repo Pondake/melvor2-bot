@@ -55,8 +55,9 @@ pub use supplies::{SupplyNote, SupplyState};
 pub use smithing::{BAR_ORDER, better_bars, ore_for_bar};
 pub use thieving::{ThiefSurvey, rank_survey};
 
-/// Skills whose page shows in the status bar while it is open.
-pub const PAGE_SKILLS: &[&str] = &["Farming"];
+/// Skills whose page shows in the status bar while it is open. With Ranching left open by the user a running fight
+/// looked ended four times, and starting it again broke it off.
+pub const PAGE_SKILLS: &[&str] = &["Farming", "Ranching"];
 
 pub fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())

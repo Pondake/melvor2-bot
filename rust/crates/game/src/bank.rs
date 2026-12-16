@@ -180,13 +180,20 @@ pub fn same_gear(a: &str, b: &str, cut: f64) -> bool {
 }
 
 /// Is a search result with this title the item `name`? Close text is not enough: "Mithril Arrowtips" scores 0.9
-/// against "Mithril Arrows", so the arrows were never put on and Ranged fought without any. The last words may
-/// differ by one letter in length. A potion counts by its name without the tier code.
+/// against "Mithril Arrows", so the arrows were never put on and Ranged fought without any (`same_last_word`).
+/// A potion counts by its name without the tier code.
 pub fn is_result(title: &str, name: &str) -> bool {
     let bare = |s: &str| if POTION_WORD.is_match(s) { potion_base(s) } else { s.trim().to_string() };
     let (title, name) = (bare(title), bare(name));
+    same_gear(&title, &name, 0.9) && same_last_word(&title, &name)
+}
+
+/// False when the last words differ by more than one letter in length ("Arrows", "Arrowtips"). Short last words
+/// (the "U" of an upgraded piece, icon scraps) say nothing.
+pub fn same_last_word(a: &str, b: &str) -> bool {
     let last = |s: &str| BRACKETS.replace_all(s, "").split_whitespace().last().map_or(0, |w| w.chars().count());
-    same_gear(&title, &name, 0.9) && last(&title).abs_diff(last(&name)) <= 1
+    let (a, b) = (last(a), last(b));
+    a.min(b) < 3 || a.abs_diff(b) <= 1
 }
 
 /// "Woodcutting Potion P1-A (1)" -> "Woodcutting Potion": the tier code and count differ by read.
@@ -1119,6 +1126,8 @@ mod tests {
         assert!(!is_result("Mithril Arrows", "Mithril Arrowtips"));
         assert!(is_result("Mithril Arrows", "Mithril Arrows"));
         assert!(is_result("Mithril Arrow", "Mithril Arrows"));
+        assert!(same_last_word("Mithril Boots U", "Mithril Boots (u)"));
+        assert!(!same_last_word("Mithril Arrowtips", "Mithril Arrows"));
         assert!(is_result("Fireflies in a Jar (Firemaking)", "Fireflies in aJar (Firemaking)"));
         assert!(is_result("Mithril Boots (u)", "Mithril Boots (u)"));
         assert!(!is_result("Mithril Boots", "Mithril Boots (u)"));
