@@ -305,6 +305,9 @@ pub struct RustState {
     /// When the rotation last began a new round, for the supplies warnings.
     #[serde(default)]
     pub supply_round_at: f64,
+    /// The turn (its start) the supplies trial last counted: a restart resumes the same turn.
+    #[serde(default)]
+    pub supply_trial_for: f64,
     /// Farming tab -> gold price of its next plot for sale.
     #[serde(default)]
     pub plot_prices: BTreeMap<String, i64>,
@@ -502,8 +505,6 @@ pub struct Bot<S: FrameSource + InputTarget> {
     /// The supplies list for the window, and when it was worked out.
     supply_notes: Vec<SupplyNote>,
     supply_notes_at: f64,
-    /// The turn (its start) the supplies trial last looked at.
-    supplies_trial_for: f64,
     /// Starting and restarting the game.
     launch: steam::GameLaunch,
     /// Since when the status bar shows another card than the step started (the watchdog).
@@ -576,7 +577,6 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             last_skips: BTreeMap::new(),
             supply_notes: Vec::new(),
             supply_notes_at: 0.0,
-            supplies_trial_for: 0.0,
             launch: Default::default(),
             mismatch_since: None,
             user_pick: String::new(),

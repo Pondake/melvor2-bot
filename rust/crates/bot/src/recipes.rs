@@ -11,7 +11,7 @@ use anyhow::Result;
 use std::collections::BTreeMap;
 
 use melvor_game::bank::potion_base;
-use melvor_game::{Recipe, similar};
+use melvor_game::{Recipe, same_item, similar};
 use melvor_store::Step;
 use melvor_window::{FrameSource, InputTarget};
 use regex::Regex;
@@ -535,6 +535,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 /// The recipes a named step may make: the best match only. "Fire Rune" scores 0.82 against "Air Rune", and an
 /// "Air Rune only" step made Fire Runes.
 pub(crate) fn named_recipes(order: Vec<Recipe>, wanted: &str) -> Vec<Recipe> {
+    // The first word has to match: with "Air Rune" not read, "Fire Rune" was the best match at 0.82.
+    let order: Vec<Recipe> = order.into_iter().filter(|r| same_item(&r.name, wanted, 0.8)).collect();
     let top = order.iter().map(|r| similar(&r.name, wanted)).fold(0.0, f64::max);
     if top < 0.8 {
         return Vec::new();
@@ -565,6 +567,15 @@ mod tests {
     use super::*;
     use melvor_ocr::Line;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_named_step_never_takes_a_neighbour() {
+        let line = Line { text: String::new(), x: 0, y: 0, w: 1, h: 1 };
+        let cards = |names: &[&str]| names.iter().map(|n| Recipe::new(n, "Standard Runes", line.clone(), 9)).collect::<Vec<_>>();
+        assert_eq!(named_recipes(cards(&["Air Rune", "Fire Rune"]), "Fire Rune").len(), 1);
+        // Air Rune not read: nothing, not the Fire Rune next to it.
+        assert!(named_recipes(cards(&["Water Rune", "Fire Rune"]), "Air Rune").is_empty());
+    }
 
     #[test]
     fn potion_keys_match_across_spellings() {

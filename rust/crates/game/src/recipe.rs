@@ -40,7 +40,9 @@ re!(NOT_A_RECIPE, r"(?i)level|choose|recipe|unlock");
 re!(XP_BADGE, r"\+\s*(\d+)\s*$");
 re!(COUNT, r"([\d,.]+[KkM]?)\s*/\s*(\d+)");
 re!(COUNT_FULL, r"^([\d,.]+[KkM]?)\s*/\s*(\d+)$");
-re!(COUNT_SOFT, r"([\d,.]+[KkM]?)\s*[/|]\s*(\d+)");
+// "1K/l": after the slash a lone l or I is a 1.
+re!(COUNT_SOFT, r"([\d,.]+[KkM]?)\s*[/|]\s*(\d+|[lI]\b)");
+re!(COUNT_PLAIN, r"^([\d,.]+[KkM]?)\s*/\s*(\d+)$");
 re!(COUNT_LOOSE, r"^\s*([\d,]+)\s*[/|\\]?\s*[iIl1|/!]{1,3}\s*$");
 re!(INPUT_NAME, r"^[A-Za-z][A-Za-z' ]{2,}$");
 re!(COOKING_LEVEL, r"(?i)Cooking Level\s*(\d+)");
@@ -204,6 +206,31 @@ impl<S: FrameSource> Game<S> {
         let reads = self.white_text_reads(&img, name.x - p10, name.y + p48, p90, p30)?;
         if let Some(m) = reads.iter().find_map(|t| COUNT.captures(t)) {
             return Ok(Some((parse_amount(&m[1]).unwrap_or(0), m[2].parse().unwrap_or(1))));
+        }
+        // As it is on screen, at a few spots and scales: the first count read twice. At UI scale 0.73 the cleaned
+        // reads gave nothing for "1K / 1" under Mind Rune, and the step was skipped with 1,399 essence in the bank.
+        let mut plain: Vec<(i64, i64)> = Vec::new();
+        let frame: &RgbImage = &img;
+        'plain: for (dx, dy) in [(0.0, 48.0), (4.0, 48.0), (10.0, 52.0)] {
+            let (x, y) = ((name.x - self.px(dx)?).max(0) as u32, (name.y + self.px(dy)?).max(0) as u32);
+            let (cw, ch) = (self.px(70.0)? as u32, p30 as u32);
+            if x + cw > frame.width() || y + ch > frame.height() {
+                continue;
+            }
+            let crop = image::imageops::crop_imm(frame, x, y, cw, ch).to_image();
+            for scale in [2.0, 3.0, 4.0] {
+                let text = self.ocr.read(&crop, None, scale)?.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
+                let Some(c) = COUNT_PLAIN.captures(text.trim()) else { continue };
+                let (Some(have), Ok(need)) = (parse_amount(&c[1]), c[2].parse::<i64>()) else { continue };
+                if plain.contains(&(have, need)) {
+                    plain = vec![(have, need)];
+                    break 'plain;
+                }
+                plain.push((have, need));
+            }
+        }
+        if let [hit] = plain.as_slice() {
+            return Ok(Some(*hit));
         }
         // "35/1" is often read as "35 il" or "35 l1": digits, then junk that stands for "/1".
         for text in &reads {
@@ -865,6 +892,16 @@ impl<S: FrameSource + InputTarget> Game<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_with_a_one_read_as_a_letter() {
+        let soft = |t: &str| COUNT_SOFT.captures(t).map(|c| (parse_amount(&c[1]), c[2].parse().unwrap_or(1)));
+        assert_eq!(soft("1K/l"), Some((Some(1000), 1)));
+        assert_eq!(soft("93 / 1"), Some((Some(93), 1)));
+        assert_eq!(soft("12/15"), Some((Some(12), 15)));
+        assert_eq!(soft("Fl"), None);
+        assert!(COUNT_PLAIN.is_match("1K/ 1") && !COUNT_PLAIN.is_match("1K/1_") && !COUNT_PLAIN.is_match("I 1K/ 1"));
+    }
 
     #[test]
     fn body_is_not_boots() {

@@ -309,10 +309,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     /// A turn began: what a top-up before it would have done. Only logged and counted.
     pub(crate) fn supplies_trial(&mut self) {
-        if self.supplies_trial_for == self.started_at {
-            return; // the same turn: a target check or a restart of the step
+        if self.rs.supply_trial_for == self.started_at {
+            return; // the same turn: a target check, or the bot was restarted
         }
-        self.supplies_trial_for = self.started_at;
+        self.rs.supply_trial_for = self.started_at;
         if !self.save_is_fresh() {
             return;
         }

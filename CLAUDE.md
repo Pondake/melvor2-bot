@@ -177,6 +177,10 @@ behaviour they describe holds for the Rust bot.
   the state say what a top-up between two steps would have done. A row may top up by itself only when `starved` is over
   1 after 7 days, at most 5 minutes a time and 10% of a round, never before a fight or Thieving, and its rotation step
   goes in the same change (both would make it twice). Not a second rotation, and never interrupting a step.
+- Recipe counts at UI scale 0.73: "1K / 1" read as "1K/l" or not at all, so Air, Mind and Body Rune and half of the
+  potions were missing from the list and the step was skipped as "nothing to make". `count_below` takes a lone l after
+  the slash as 1 and then reads plain crops, two equal reads deciding. To see which read fails: `--example recipe_lines`
+  on a frame saved with `probe --save`. A named step takes only a recipe with the same first word (`named_recipes`).
 - Potion batches (2026-12-16): one Herblore batch takes about 30 s (Preparing, Heating, Stirring, Bottling) for 10 or
   more potions. The all-potions top-up worked out its wait from a speed (17 s for 50) and stopped every batch before the
   end: no potion came in for two days, each logged as "ran but none came in". It now waits until the save shows the
