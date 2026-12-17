@@ -170,6 +170,13 @@ pub fn food_budget_spent(fl: &mut FightLog, count: i64, t: f64, max_per_min: f64
     None
 }
 
+/// Does the game's own auto-eat cover a minute away from this fight? HP does not come back by itself, so in a long fight
+/// it hovers between the auto-eat line and that line plus one meal: asking for 60% of max HP kept a ripe farm waiting at
+/// 300 of 530 against a monster that hits for 11.
+pub fn auto_eat_covers(hp: Option<i64>, auto: i64, hit: i64) -> bool {
+    hit * 2 <= auto && hp.is_some_and(|h| h > auto)
+}
+
 /// Why `monster` is skipped for now, or None. A mark lasts `hours`.
 pub fn too_hard_now(marks: &BTreeMap<String, TooHard>, monster: &str, t: f64, hours: f64) -> Option<String> {
     marks.iter().find(|(name, e)| similar(name, monster) >= 0.85 && t - e.t < hours * 3600.0).map(|(_, e)| {
@@ -305,8 +312,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     /// May the farm be tended during this fight? Only when the game's own auto-eat covers it: the monster's
-    /// highest hit seen is at most half the auto-eat line, HP is at 60% or more and the Combat slot holds 20 or
-    /// more food. A rotation of Magic, Ranged and Melee turns (Evil Plant, max hit 11, auto-eat at 103) left the
+    /// highest hit seen is at most half the auto-eat line, HP is above that line (`auto_eat_covers`) and the Combat
+    /// slot holds 20 or more food. A rotation of Magic, Ranged and Melee turns (Evil Plant, max hit 11, auto-eat at 103) left the
     /// ripe plots waiting for two hours.
     pub(crate) fn fight_may_wait(&mut self) -> bool {
         // The auto-eat marker is not read on every bar (after a restart it stayed unread for hours and the farm
@@ -323,9 +330,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         else {
             return false;
         };
-        let hp_ok = matches!((self.combat.last_hp, self.combat.last_hp_max), (Some(h), Some(m)) if m > 0 && h * 10 >= m * 6);
         let food_ok = self.slot_food("Combat").is_some_and(|f| f >= 20);
-        hit * 2 <= auto && hp_ok && food_ok
+        food_ok && auto_eat_covers(self.combat.last_hp, auto, hit)
     }
 
     fn combat_hard(&self, monster: &str) -> Option<String> {
@@ -886,6 +892,16 @@ pub fn pick_master(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_farm_does_not_wait_for_full_hp() {
+        use super::auto_eat_covers;
+        assert!(auto_eat_covers(Some(300), 132, 11));
+        assert!(auto_eat_covers(Some(140), 132, 11));
+        assert!(!auto_eat_covers(Some(100), 132, 11)); // auto-eat should have fired: something is off
+        assert!(!auto_eat_covers(Some(500), 132, 76)); // two hits past the line
+        assert!(!auto_eat_covers(None, 132, 11));
+    }
 
     #[test]
     fn masters_skip_melee_hard_and_recent() {
