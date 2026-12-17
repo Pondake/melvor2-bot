@@ -78,6 +78,8 @@ pub struct CombatRun {
     pub worst_drop: i64,
     pub fight: Option<FightLog>,
     pub slayer_read_at: f64,
+    /// The task a Ranged or Magic turn works on, for the window only: `RunState.slayer` stays Melee's.
+    pub turn_task: Option<(String, i64, i64)>,
     /// The task last jumped to during a fight, and when: one jump per task, not one per look.
     pub jumped: (String, f64),
     pub vitals: Option<Vitals>,
@@ -544,16 +546,24 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             let melee = self.rs.slayer.as_ref().map(|t| t.0.clone());
             let running = if fighting { tasks.iter().find(|t| t.enabled && similar(&detail, &t.monster) >= 0.8).cloned() } else { None };
-            let pick = running.or_else(|| {
-                let too_hard = |m: &str| self.combat_hard(m).is_some();
-                pick_master(&tasks, melee.as_deref(), &self.rs.master_runs, &too_hard)
-            });
+            // A monster whose known max hit reaches the auto-eat line costs the bot food all the time: Mangrove Mantis
+            // (137 at a line of 131) was tried again every day and left after three minutes and 9 to 12 food.
+            let line = self.thief.auto_line.filter(|a| *a > 0).or_else(|| v.hp_max.map(|m| m / 5)).unwrap_or(i64::MAX);
+            let too_hard = |m: &str| {
+                self.combat_hard(m).is_some() || self.rs.max_hits.iter().any(|(k, hit)| similar(k, m) >= 0.85 && *hit as f64 >= line as f64 * 0.9)
+            };
+            // The turn's own task goes on after a restart or a trip for arrows: the fight is left for those, and the
+            // master of longest ago then came first (Scarecrow 69/131 was dropped for Mangrove Mantis).
+            let pick = running
+                .or_else(|| turn_master(&tasks, &self.rs.master_runs, self.started_at, &too_hard))
+                .or_else(|| pick_master(&tasks, melee.as_deref(), &self.rs.master_runs, &too_hard));
             if let Some(t) = pick {
                 info!("combat: {style} takes {}'s task {} ({}/{})", t.master, t.monster, t.done.unwrap_or(0), t.total.unwrap_or(0));
                 monster = t.monster.clone();
                 master_pick = Some(t);
             }
         }
+        self.combat.turn_task = master_pick.as_ref().map(|t| (t.monster.clone(), t.done.unwrap_or(0), t.total.unwrap_or(0))).filter(|t| t.2 > 0);
         (self.combat.last_hp, self.combat.worst_drop) = (None, 0);
         self.combat.fight = Some(FightLog::new(&monster, now(), v.food_count.unwrap_or(0)));
         self.combat.xp = XpWatch::default();
@@ -852,6 +862,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 }
             }
         }
+        // Another master's task (Ranged, Magic): read for the window, which showed Melee's task at a standstill.
+        if self.combat_mode() != "slayer" && self.current().skill == "Combat" && now() - self.combat.slayer_read_at > 45.0 {
+            self.combat.slayer_read_at = now();
+            if let Some(task) = self.g.slayer_task()?
+                && similar(&task.0, &self.target_name) >= 0.85
+            {
+                self.combat.turn_task = Some(task);
+            }
+        }
         Ok(false)
     }
 
@@ -892,6 +911,18 @@ pub fn other_monster(fight: &str, task: &str, exact: bool) -> bool {
     }
     let first = t.split_whitespace().next().unwrap_or("");
     f.len() >= 4 && !f.contains(first) && !t.contains(&f) && similar(&f, &t) < 0.6
+}
+
+/// The task this turn already fought (its master's run is younger than the turn's start, the last one first), while it can
+/// still be done.
+pub fn turn_master(tasks: &[MasterTask], runs: &BTreeMap<String, f64>, turn: f64, too_hard: &dyn Fn(&str) -> bool) -> Option<MasterTask> {
+    let run = |t: &MasterTask| runs.get(&t.master).copied().filter(|at| *at >= turn);
+    tasks
+        .iter()
+        .filter(|t| t.enabled && run(t).is_some() && !too_hard(&t.monster))
+        .filter(|t| !matches!((t.done, t.total), (Some(d), Some(n)) if n > 0 && d >= n))
+        .max_by(|a, b| run(a).unwrap_or(0.0).total_cmp(&run(b).unwrap_or(0.0)))
+        .cloned()
 }
 
 /// The Slayer master task a Ranged or Magic turn fights: Fight Now green, not Melee's task, not too strong, not
@@ -960,6 +991,10 @@ mod tests {
         let pick = pick_master(&tasks, Some("Rainbow Slime"), &runs, &|m| m == "Mangrove Mantis").unwrap();
         assert_eq!(pick.master, "Kuren");
         assert!(pick_master(&tasks, Some("Rainbow Slime"), &runs, &|m| m != "Rainbow Slime").is_none());
+        // Started again within a turn that began at 40: Kuren's task goes on, unless it is too strong.
+        assert_eq!(turn_master(&tasks, &runs, 40.0, &|_| false).unwrap().master, "Kuren");
+        assert!(turn_master(&tasks, &runs, 60.0, &|_| false).is_none());
+        assert!(turn_master(&tasks, &runs, 40.0, &|m| m == "Jack O Lantern").is_none());
     }
     use super::*;
 

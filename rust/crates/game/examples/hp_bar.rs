@@ -1,4 +1,4 @@
-//! The own HP bar in a saved Combat frame: the HP text, the red fill and the two markers.
+//! The own HP bar in a saved Combat frame: the HP text, the red fill and the two markers. Also the Slayer Task block.
 //!
 //!   cargo run --release -p melvor-game --example hp_bar -- <frame.png> [left right y]
 //!
@@ -23,5 +23,9 @@ fn main() -> Result<()> {
     println!("hp {:?}/{:?}  fill {:?}", v.hp, v.hp_max, g.hp_fill("combat")?);
     println!("markers (auto-eat, max hit) {:?}", g.hp_markers(v.hp, v.hp_max.unwrap_or(0))?);
     println!("extent {:?}", g.bar_extent);
+    for ln in g.read_union(0.20, 0.64, 0.50, 0.92)? {
+        println!("  {:<30} {:>5},{:<5} {}x{}", ln.text, ln.x, ln.y, ln.w, ln.h);
+    }
+    println!("slayer task {:?}", g.slayer_task()?);
     Ok(())
 }

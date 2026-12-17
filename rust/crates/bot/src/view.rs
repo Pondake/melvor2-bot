@@ -123,7 +123,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 f.equipped_out = v.food_count == Some(0);
             }
         }
-        if let Some((monster, done, need)) = &self.rs.slayer {
+        let turn = self.combat.turn_task.as_ref().filter(|_| self.current().skill == "Combat" && crate::combat::step_style(self.current()) != "Melee");
+        if let Some((monster, done, need)) = turn.or(self.rs.slayer.as_ref()) {
             f.slayer = format!("{monster}, {done} of {need}");
         }
         f.smelting = if self.smithy.smelting {
