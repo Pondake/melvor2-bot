@@ -70,6 +70,8 @@ pub struct CombatMemory {
     pub hp_max_seen: Option<i64>,
     /// (new max, reads in a row) while a different max keeps coming back.
     pub hp_max_new: (Option<i64>, u32),
+    /// The last HP read that the bar's fill contradicted (logged once per value).
+    pub hp_misread: i64,
 }
 
 impl CombatMemory {
@@ -302,7 +304,10 @@ impl<S: FrameSource> Game<S> {
         {
             // At UI scale 0.68 "336 / 340" came back as "3/340", "1/340", "37/340" while the bar was full: the
             // bot ate seven times for nothing. The red fill of the bar decides then.
-            info!("combat: HP read {a}/{b} but the bar is {:.0}% full - taking the bar", fill * 100.0);
+            if self.combat.hp_misread != a {
+                self.combat.hp_misread = a; // once per value: the same misread comes back every second
+                info!("combat: HP read {a}/{b} but the bar is {:.0}% full - taking the bar", fill * 100.0);
+            }
             hp = Some((fill * b as f64).round_ties_even() as i64);
         }
         (v.hp, v.hp_max) = (hp, hp_max);

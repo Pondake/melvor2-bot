@@ -686,6 +686,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         self.combat.last_hp = Some(hp);
         let (max_per_min, reserve) = (self.sub_num("combat", "max_food_per_min", 2.0), self.sub_num("combat", "food_reserve", 5.0) as i64);
+        if self.combat.fight.is_none() && self.current().skill == "Combat" {
+            // A fight that already ran when the bot started: without a record nothing watched its arrows, runes, xp or
+            // food for the rest of the turn.
+            self.combat.fight = Some(FightLog::new(&self.target_name, now(), v.food_count.unwrap_or(0)));
+            self.combat.xp = XpWatch::default();
+        }
         let spent = match (self.combat.fight.as_mut(), v.food_count) {
             (Some(fl), Some(count)) => food_budget_spent(fl, count, now(), max_per_min, reserve),
             _ => None,

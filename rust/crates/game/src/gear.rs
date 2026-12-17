@@ -47,7 +47,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         }
         sleep(Duration::from_secs(4));
         for _ in 0..3 {
-            if let Some(stop) = find(&self.read_union(0.60, 0.55, 1.0, 0.99)?, "Stop", 0.85).cloned() {
+            if let Some(stop) = find(&self.read_union(0.60, 0.25, 1.0, 0.99)?, "Stop", 0.85).cloned() {
                 self.click(&stop, &format!("stop smithing after one {}", r.name), 0.4, true)?;
             }
             if self.status()?.skill.as_deref() != Some("Smithing") {

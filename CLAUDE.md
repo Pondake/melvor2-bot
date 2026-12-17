@@ -197,6 +197,7 @@ behaviour they describe holds for the Rust bot.
   as "25/530" was believed (ten needless meals) and no auto-eat line was read. The bar's ends hold at any UI scale
   (`same_bar`). Check a saved frame with `--example hp_bar`. The recipe card gave "Mthril" for Mithril Arrowtips, so no
   arrows were made and the quiver ran dry: `whole_input`.
+- The Creating panel's "Stop" sits at 0.52 of the height at UI scale 0.659: look for it from 0.25, not 0.55.
 - Out of arrows or runes is seen in the save at once (`out_of_shots`) and the turn picks another spell or arrows with the
   time left; `XpWatch` (four minutes without xp) is the backstop for every other cause.
 - The Ranching badge is also handled during a fight that may wait (`fight_may_wait`), at most every 30 min: with three

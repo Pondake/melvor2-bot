@@ -673,10 +673,11 @@ impl<S: FrameSource + InputTarget> Game<S> {
             return Ok(count);
         }
         pause(count as f64 * seconds_each + 0.5);
-        // Stop must really be pressed (Create runs until the input is gone): look wide, check the status.
+        // Stop must really be pressed (Create runs until the input is gone): look wide, check the status. The smaller
+        // the UI scale, the higher the Creating panel ends: at 0.659 Stop sits at 0.52 of the height.
         let mut stopped = false;
         for _ in 0..3 {
-            if let Some(stop) = find(&self.read_union(0.57, 0.55, 1.0, 0.99)?, "Stop", 0.85).cloned() {
+            if let Some(stop) = find(&self.read_union(0.57, 0.25, 1.0, 0.99)?, "Stop", 0.85).cloned() {
                 self.click(&stop, &format!("stop {skill} after {count} {}", r.name), PAGE_SETTLE, true)?;
             }
             if self.status()?.skill.as_deref() != Some(skill) {
@@ -868,7 +869,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
             return Ok(false);
         }
         for _ in 0..3 {
-            if let Some(stop) = find(&self.read_union(0.57, 0.55, 1.0, 0.99)?, "Stop", 0.85).cloned() {
+            if let Some(stop) = find(&self.read_union(0.57, 0.25, 1.0, 0.99)?, "Stop", 0.85).cloned() {
                 self.click(&stop, &format!("stop {skill}"), PAGE_SETTLE, true)?;
             }
             if self.status()?.skill.as_deref() != Some(skill) {
@@ -881,7 +882,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
 
     /// Firemaking page open: press Stop Burning.
     pub fn stop_burning(&mut self) -> Result<bool> {
-        let Some(stop) = find_vs(&self.read(0.40, 0.70, 0.85, 0.97, 1.0)?, "Stop Burning", "Start Burning", 0.8).cloned() else {
+        let Some(stop) = find_vs(&self.read(0.40, 0.25, 1.0, 0.97, 1.0)?, "Stop Burning", "Start Burning", 0.8).cloned() else {
             return Ok(false);
         };
         self.click(&stop, "stop burning", PAGE_SETTLE, true)?;

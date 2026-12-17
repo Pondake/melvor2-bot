@@ -77,8 +77,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let io = self.g.recipe_io()?;
         let output = io.output.max(1);
         let makes = (amount + output - 1) / output; // each make gives `output` pieces
+        let mut seen: Vec<String> = Vec::new();
         for (read, (qty, have)) in &io.inputs {
             let name = &whole_input(read, item, self.rs.recipe_index.items.keys());
+            if seen.contains(name) {
+                continue; // one input read twice, whole and cut: the arrowtips were made twice
+            }
+            seen.push(name.clone());
             // The card's count is OCR ("3.47K" Stone read as 3, so Stone Arrowtips "needed 29 more stone"); the
             // save's bank count is exact when it can be read.
             let have = self.stock_count(name).map_or(*have, |n| n.max(*have));
