@@ -78,6 +78,12 @@ pub fn fix_roman(name: &str) -> String {
     words.join(" ")
 }
 
+/// The land with the lowest maintenance bar in this reading: (land, percent).
+pub fn lowest_maintenance(lands: &[RanchLand]) -> Option<(String, i64)> {
+    let bars = lands.iter().filter_map(|l| Some((l.land.clone(), *l.stats.get("maintenance")?)));
+    bars.min_by_key(|(_, n)| *n)
+}
+
 impl<S: FrameSource> Game<S> {
     /// Ranching page open: (price, Purchase button) of the next land for sale, or None.
     pub fn ranch_land(&mut self) -> Result<Option<(i64, Line)>> {
@@ -226,8 +232,8 @@ impl<S: FrameSource + InputTarget> Game<S> {
         // was never matched again and the fences went unrepaired with the Ranching badge lit.
         let repair = find(&lines, "Repair All Possible", 0.8).or_else(|| find(&lines, "Repair all", 0.8)).cloned();
         if let Some(repair) = repair {
+            // The click says nothing about the repair: the caller compares the bars (`lowest_maintenance`).
             self.click(&repair, "ranching: repair all", 0.8, true)?;
-            done.push("repaired the enclosures".to_string());
         }
         let pets: u32 = lines
             .iter()
@@ -257,6 +263,18 @@ impl<S: FrameSource + InputTarget> Game<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_worst_fence_decides() {
+        let land = |name: &str, pct: i64| RanchLand {
+            land: name.into(),
+            name: String::new(),
+            animals: None,
+            stats: [("maintenance".to_string(), pct), ("food".to_string(), 1)].into(),
+        };
+        assert_eq!(lowest_maintenance(&[land("Land 1", 100), land("Land 2", 95)]), Some(("Land 2".into(), 95)));
+        assert_eq!(lowest_maintenance(&[]), None);
+    }
 
     #[test]
     fn numbers_go_to_the_bar_by_position() {

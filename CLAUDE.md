@@ -197,6 +197,8 @@ behaviour they describe holds for the Rust bot.
   as "25/530" was believed (ten needless meals) and no auto-eat line was read. The bar's ends hold at any UI scale
   (`same_bar`). Check a saved frame with `--example hp_bar`. The recipe card gave "Mthril" for Mithril Arrowtips, so no
   arrows were made and the quiver ran dry: `whole_input`.
+- "Repair All Possible" also "works" with a material missing: repaired means the maintenance bar went up. Cows & Sheep
+  Pasture VI needs Adamantite Bars besides Normal Logs.
 - A fight may wait for the farm only with a known max hit (`fight_may_wait`). A weak monster has no marker on the HP bar,
   so it comes from its stats panel (`learn_max_hit`); the farm, ranch and mill are also tended before each Combat turn.
 - Magic spends the strong spell first (`turn_damage`): out of runes the turn goes on with the next one. A whole turn of

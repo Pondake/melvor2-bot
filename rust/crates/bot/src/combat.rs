@@ -365,7 +365,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         if old.as_ref().is_none_or(|o| o.0 != task.0) {
             if let Some(o) = &old {
-                self.event("slayer", &format!("Task done: {} ({} kills)", o.0, o.2));
+                // Ranged and Magic turns take another master's task: the one before is then left, not done. The last count
+                // seen can be a minute old.
+                let text = if o.1 * 10 >= o.2 * 7 { format!("Task done: {} ({} kills)", o.0, o.2) } else { format!("Task left for another master's: {} ({} of {})", o.0, o.1, o.2) };
+                self.event("slayer", &text);
             }
             self.event("slayer", &format!("New task: {}, {} of {}", task.0, task.1, task.2));
         }

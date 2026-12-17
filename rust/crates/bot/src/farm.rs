@@ -53,6 +53,8 @@ pub struct FarmRun {
     pub ranch_badge_muted_until: f64,
     last_ranch: f64,
     ranch_warned: f64,
+    /// When the journal last said that a repair material is missing.
+    fence_warned: f64,
     last_mill: f64,
 }
 
@@ -82,6 +84,7 @@ impl Default for FarmRun {
             ranch_badge_muted_until: 0.0,
             last_ranch: 0.0,
             ranch_warned: 0.0,
+            fence_warned: 0.0,
             last_mill: 0.0,
         }
     }
@@ -421,6 +424,19 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         // Per land from the overview (an open enclosure shows none: then the last reading stays).
         let warn_below = self.sub_num("ranching", "warn_below", 60.0) as i64;
         let lands = self.g.ranch_lands()?;
+        // "Repair All Possible" repairs what the materials allow, and the click looks the same when one is missing: the
+        // journal said "repaired" every ten minutes while a pasture needed an Adamantite Bar and went down.
+        let was = self.rs.ranch_lands.iter().filter_map(|l| l.stats.get("maintenance").copied()).min();
+        if let Some((land, pct)) = melvor_game::ranching::lowest_maintenance(&lands)
+            && !self.g.dry_run
+        {
+            if was.is_some_and(|w| pct > w) {
+                self.event("farm", &format!("Ranching: repaired the enclosures ({}% -> {pct}%)", was.unwrap_or(0)));
+            } else if pct < 98 && t - self.farm.fence_warned > 6.0 * 3600.0 {
+                self.farm.fence_warned = t;
+                self.event("warn", &format!("Ranching: {land} stays at {pct}% after a repair - a material is missing (Ranching > Maintenance)"));
+            }
+        }
         if !lands.is_empty() {
             self.rs.ranch_lands = merge_lands(&self.rs.ranch_lands, &lands, warn_below);
             self.save_state();
