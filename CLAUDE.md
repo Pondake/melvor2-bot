@@ -246,6 +246,9 @@ behaviour they describe holds for the Rust bot.
   longest ago (`pick_master`, `master_runs` in the state; `combat.vary_masters` false turns it off), via "Slayer
   Masters" on the Combat page and the card's Fight Now (dark = cannot start, skipped). The popup closes with the red
   "X" top right, above the band `close_popup` reads (`close_masters`). Too strong or none left: the fixed monster.
+- Within one Ranged or Magic turn the master's task goes on after a restart (`turn_master`), and a monster whose known max
+  hit reaches 0.9x the auto-eat line is never picked (Mangrove Mantis, 137 at 131). `RunState.slayer` is Melee's task;
+  the window shows `combat.turn_task` in the other turns.
 - Named recipe steps ("only" or until): the best match only. "Fire Rune" scores 0.82 against "Air Rune", and an "Air
   Rune only" step made Fire Runes; a running other recipe of the skill no longer counts as doing the step.
 - Gear only for the styles the rotation fights with (`combat_styles`): an enabled Combat step means melee
