@@ -173,6 +173,20 @@ fn unix_now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
+/// A timer read without its hours ("13m" for "10h 13m"): the time left by the timer of the last visit (`old`, Unix seconds)
+/// that is whole hours longer. None when the read stands. Such a read called the bot to the farm for nothing twice an hour.
+fn restore_hours(secs: f64, old: &[f64], now: f64) -> Option<f64> {
+    const SLACK: f64 = 75.0; // reads without seconds, and the time between two looks
+    let left: Vec<f64> = old.iter().map(|at| at - now).collect();
+    if secs >= 3600.0 || left.iter().any(|l| (l - secs).abs() <= SLACK) {
+        return None;
+    }
+    left.into_iter().find(|l| {
+        let hours = ((l - secs) / 3600.0).round();
+        hours >= 1.0 && (l - secs - hours * 3600.0).abs() <= SLACK
+    })
+}
+
 /// (remembered ready times still ahead and not read again now, ready times read now), all in Unix seconds.
 /// A remembered time counts as read again when a timer read now lands within 3 minutes of it; a time that has
 /// passed is dropped (the plot was harvested, or this visit found it ripe). Only as many are kept as timers
@@ -432,6 +446,12 @@ impl<S: FrameSource> Game<S> {
             }
         }
         let now = unix_now();
+        for secs in &mut found {
+            if let Some(full) = restore_hours(*secs, self.farm.tab_timers.get(tab).map_or(&[][..], |v| v), now) {
+                seen.push(format!("{}m is {}m without its hours", (*secs / 60.0).floor(), (full / 60.0).floor()));
+                *secs = full;
+            }
+        }
         let (kept, read) = keep_unread_timers(self.farm.tab_timers.get(tab).map_or(&[][..], |v| v), &found, now);
         for at in &kept {
             seen.push(format!("kept {}m (not read now)", ((at - now) / 60.0).floor()));
@@ -825,6 +845,16 @@ mod tests {
 
     fn line(text: &str, x: i32, y: i32, w: i32, h: i32) -> Line {
         Line { text: text.into(), x, y, w, h }
+    }
+
+    #[test]
+    fn lost_hours_come_back() {
+        let now = 1000.0;
+        let old = [now + 613.0 * 60.0, now + 45.0 * 60.0];
+        assert_eq!(restore_hours(13.0 * 60.0, &old, now), Some(613.0 * 60.0));
+        assert_eq!(restore_hours(45.0 * 60.0, &old, now), None); // known as it is
+        assert_eq!(restore_hours(20.0 * 60.0, &old, now), None); // a new plot
+        assert_eq!(restore_hours(613.0 * 60.0, &old, now), None);
     }
 
     #[test]
