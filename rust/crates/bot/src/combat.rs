@@ -339,7 +339,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     fn combat_hard(&self, monster: &str) -> Option<String> {
-        too_hard_now(&self.rs.too_hard, monster, now(), self.sub_num("combat", "too_hard_hours", 24.0))
+        if let Some(why) = too_hard_now(&self.rs.too_hard, monster, now(), self.sub_num("combat", "too_hard_hours", 24.0)) {
+            return Some(why);
+        }
+        // A monster whose known max hit reaches the auto-eat line costs the bot food all the time: Mangrove Mantis
+        // (137 at a line of 131) was tried again every day and left after three minutes and 9 to 12 food.
+        let line = self.thief.auto_line.filter(|a| *a > 0).or_else(|| self.combat.last_hp_max.filter(|m| *m > 0).map(|m| m / 5))?;
+        let hit = self.rs.max_hits.iter().filter(|(k, _)| similar(k, monster) >= 0.85).map(|(_, h)| *h).max()?;
+        (hit as f64 >= line as f64 * 0.9).then(|| format!("hits up to {hit}, auto-eat starts at {line}"))
     }
 
     /// The Combat page's HP and food, the food count checked against the game's save (the chest icon in
@@ -519,6 +526,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         // configured area and monster are the fallback.
         let mut task = if self.combat_mode() == "slayer" { self.g.slayer_task()? } else { None };
         let mut monster = fallback.clone();
+        let mut task_hard = false;
         if let Some(t) = &task {
             self.note_task(t);
             monster = t.0.clone();
@@ -527,7 +535,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if let Some(hard) = self.combat_hard(&monster) {
             if task.is_some() && similar(&fallback, &monster) < 0.8 && self.combat_hard(&fallback).is_none() {
                 info!("combat: {monster} is too strong ({hard}) - fighting {fallback} instead");
-                (task, monster) = (None, fallback.clone());
+                (task, monster, task_hard) = (None, fallback.clone(), true);
             } else {
                 self.skip_reason = format!("{monster} is too strong for now ({hard})");
                 return Ok(false);
@@ -537,7 +545,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         // of the fixed monster: all three styles fought Evil Plant (combat level 5) for days (the user's wish,
         // 2026-12-14). The masters' tasks the bot cannot do (too strong, Fight Now dark) are passed over.
         let mut master_pick: Option<MasterTask> = None;
-        if style != "Melee" && self.combat_flag("vary_masters", true) {
+        // Melee does the same when its own task is too strong: the fixed monster brought no Slayer kill for a whole turn.
+        if (style != "Melee" || task_hard) && self.combat_flag("vary_masters", true) {
             let tasks = self.g.slayer_masters()?;
             if !tasks.is_empty() && !self.g.close_masters()? {
                 // An open popup takes every later click (the loadout list opened Kuren's card instead).
@@ -546,12 +555,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             let melee = self.rs.slayer.as_ref().map(|t| t.0.clone());
             let running = if fighting { tasks.iter().find(|t| t.enabled && similar(&detail, &t.monster) >= 0.8).cloned() } else { None };
-            // A monster whose known max hit reaches the auto-eat line costs the bot food all the time: Mangrove Mantis
-            // (137 at a line of 131) was tried again every day and left after three minutes and 9 to 12 food.
-            let line = self.thief.auto_line.filter(|a| *a > 0).or_else(|| v.hp_max.map(|m| m / 5)).unwrap_or(i64::MAX);
-            let too_hard = |m: &str| {
-                self.combat_hard(m).is_some() || self.rs.max_hits.iter().any(|(k, hit)| similar(k, m) >= 0.85 && *hit as f64 >= line as f64 * 0.9)
-            };
+            let too_hard = |m: &str| self.combat_hard(m).is_some();
             // The turn's own task goes on after a restart or a trip for arrows: the fight is left for those, and the
             // master of longest ago then came first (Scarecrow 69/131 was dropped for Mangrove Mantis).
             let pick = running

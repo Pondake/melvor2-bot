@@ -96,11 +96,46 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 return Ok(false);
             }
         }
-        let made = self.g.make_count(&skill, &category, &recipe.name, makes, io.seconds.unwrap_or(3.0))?;
-        if made > 0 {
-            self.event("game", &format!("Made {} {} {why}", made * output, recipe.name));
+        // Gear takes several steps of a length that varies: Stop came before the first Adamant Platelegs was done, "Made 1"
+        // went into the journal and the old ones stayed on. The save tells what really came in; too little time = longer.
+        let before = self.written_count(item, 0.0);
+        let mut seconds = io.seconds.unwrap_or(3.0);
+        for attempt in 1..=3 {
+            let made = self.g.make_count(&skill, &category, &recipe.name, makes, seconds)?;
+            if made <= 0 {
+                return Ok(false);
+            }
+            let after = if self.g.dry_run { None } else { self.written_count(item, now()) };
+            let got = match (before, after) {
+                (Some(b), Some(a)) => a - b,
+                _ => made * output, // no save to check by
+            };
+            if got > 0 {
+                self.event("game", &format!("Made {got} {} {why}", recipe.name));
+                return Ok(true);
+            }
+            info!("make: no {item} came in after {:.0} s (try {attempt})", makes as f64 * seconds);
+            if makes > 5 {
+                break;
+            }
+            seconds = (seconds * 2.0).max(6.0);
         }
-        Ok(made > 0)
+        Ok(false)
+    }
+
+    /// Pieces in the bank by a save written after `since` (waits up to 25 s for one); None without such a save.
+    fn written_count(&mut self, item: &str, since: f64) -> Option<i64> {
+        let t = now();
+        loop {
+            self.read_save(0.0);
+            if self.save.as_ref().is_some_and(|s| s.header.written_unix > since) {
+                return Some(self.bank_count(item).unwrap_or(0)); // never had one: no slot, so none
+            }
+            if now() - t > 25.0 {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
     }
 }
 

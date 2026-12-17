@@ -132,6 +132,10 @@ fn show_save(st: &melvor_game::Status) -> Result<()> {
     }
     println!("  food:    {}", foods.join(", "));
     println!("  hp:      {} (current; the maximum is not in the save)", save.hp()?);
+    let worn: Vec<String> = save.equipped()?.iter().map(|(slot, item, n)| format!("{slot} {item} x{n}")).collect();
+    println!("  worn:    {}", worn.join(", "));
+    let gear: Vec<String> = save.bank()?.iter().filter(|s| s.item.contains("Adamant")).map(|s| format!("{} x{}", s.item, s.quantity)).collect();
+    println!("  bank:    {}", gear.join(", "));
     let body: Vec<String> = levels.iter().map(|(n, l)| format!("{}: {l}", py_str(n))).collect();
     println!("  levels:  {{{}}}", body.join(", "));
     Ok(())

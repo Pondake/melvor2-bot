@@ -249,6 +249,9 @@ behaviour they describe holds for the Rust bot.
 - Within one Ranged or Magic turn the master's task goes on after a restart (`turn_master`), and a monster whose known max
   hit reaches 0.9x the auto-eat line is never picked (Mangrove Mantis, 137 at 131). `RunState.slayer` is Melee's task;
   the window shows `combat.turn_task` in the other turns.
+- Gear takes several steps of varying length: a Stop after the panel's seconds came before the first piece was done, and
+  "Made 1 Adamant Platelegs" was logged with none made. `make_item` checks the count in the save and tries again with
+  more time. The probe prints what is worn.
 - Named recipe steps ("only" or until): the best match only. "Fire Rune" scores 0.82 against "Air Rune", and an "Air
   Rune only" step made Fire Runes; a running other recipe of the skill no longer counts as doing the step.
 - Gear only for the styles the rotation fights with (`combat_styles`): an enabled Combat step means melee
