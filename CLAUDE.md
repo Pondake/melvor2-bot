@@ -254,6 +254,9 @@ behaviour they describe holds for the Rust bot.
   (`came_in`) and tries again with more time. By the item's name alone every "Mthril Arrovvtips" counted as not made and no
   arrows came: an input that went down counts too. The probe prints what is worn.
 - The game drops to about 6 frames a second while the displays are off: typed amounts need longer pauses (mill).
+- The Cooking category list needs `read_union`: one read left out "Basic Food" at UI scale 0.659 and every Cooking step was
+  skipped as "nothing to cook". `--example cooking` reads the page live without making anything (bot stopped).
+- With every other master's task too strong, a Ranged or Magic turn takes Melee's task instead of the fixed monster.
 - Named recipe steps ("only" or until): the best match only. "Fire Rune" scores 0.82 against "Air Rune", and an "Air
   Rune only" step made Fire Runes; a running other recipe of the skill no longer counts as doing the step.
 - Gear only for the styles the rotation fights with (`combat_styles`): an enabled Combat step means melee

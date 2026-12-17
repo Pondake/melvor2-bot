@@ -560,7 +560,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             // master of longest ago then came first (Scarecrow 69/131 was dropped for Mangrove Mantis).
             let pick = running
                 .or_else(|| turn_master(&tasks, &self.rs.master_runs, self.started_at, &too_hard))
-                .or_else(|| pick_master(&tasks, melee.as_deref(), &self.rs.master_runs, &too_hard));
+                .or_else(|| pick_master(&tasks, melee.as_deref(), &self.rs.master_runs, &too_hard))
+                // Only Melee's task is left: that one too still brings Slayer progress, the fixed monster none.
+                .or_else(|| pick_master(&tasks, None, &self.rs.master_runs, &too_hard));
             if let Some(t) = pick {
                 info!("combat: {style} takes {}'s task {} ({}/{})", t.master, t.monster, t.done.unwrap_or(0), t.total.unwrap_or(0));
                 monster = t.monster.clone();
