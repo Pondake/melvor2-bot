@@ -130,6 +130,18 @@ pub fn rank_survey(survey: &ThiefSurvey, min_success: f64, stun: f64) -> (Option
     (best, others)
 }
 
+type Markers = (Option<i64>, Option<i64>);
+
+/// Did the markers on the HP bar (auto-eat, max hit) really move? A read differs a pixel from the one before: 130 and
+/// 132 in turn filled the log with a line every three seconds.
+fn markers_moved(last: Option<Markers>, read: Markers) -> bool {
+    let same = |a: Option<i64>, b: Option<i64>| match (a, b) {
+        (Some(a), Some(b)) => (a - b).abs() <= 3,
+        (a, b) => a == b,
+    };
+    last.is_none_or(|l| !(same(l.0, read.0) && same(l.1, read.1)))
+}
+
 impl<S: FrameSource + InputTarget> Bot<S> {
     fn thieving_cfg(&self) -> Value {
         self.cfg.rest.get("thieving").cloned().unwrap_or(Value::Object(Default::default()))
@@ -333,7 +345,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.verify = true; // the next tick picks the best NPC; stall_turn now leaves this stall out
             }
         }
-        if self.thief.last_markers != Some((auto, max_hit)) {
+        let moved = markers_moved(self.thief.last_markers, (auto, max_hit));
+        if moved {
             self.thief.last_markers = Some((auto, max_hit));
             info!("HP bar: auto-eat at {auto:?}, max hit {max_hit:?} -> the bot eats below {limit}");
         }
@@ -870,6 +883,14 @@ fn herb_seed_target(tcfg: &Value) -> Option<(String, String, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pixel_is_no_new_marker() {
+        assert!(markers_moved(None, (Some(130), Some(2))));
+        assert!(!markers_moved(Some((Some(130), Some(2))), (Some(132), Some(2))));
+        assert!(markers_moved(Some((Some(130), Some(2))), (Some(132), Some(11))));
+        assert!(markers_moved(Some((Some(130), None)), (Some(130), Some(2))));
+    }
 
     #[test]
     fn herb_seed_turn_config() {

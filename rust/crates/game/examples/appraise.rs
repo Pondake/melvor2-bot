@@ -15,8 +15,8 @@ fn main() -> Result<()> {
         let t = std::time::Instant::now();
         let worth = g.appraise_item(&name)?;
         println!("{name:?}: {worth:?} ({:.1} s)", t.elapsed().as_secs_f64());
-        if worth.is_none() && g.bank_select(&name)?.is_some() {
-            // Not priced: keep the frame and what the Sell block read gave.
+        if worth.is_none_or(|w| w.0 == 0) && g.bank_select(&name)?.is_some() {
+            // No price or no stack: keep the frame and what the Sell block read gave.
             let file = format!("appraise_{}.png", name.replace(' ', "_"));
             g.snap()?.save(&file)?;
             let (rows, offer) = g.sell_rows()?;

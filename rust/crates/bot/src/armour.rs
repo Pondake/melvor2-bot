@@ -125,6 +125,22 @@ pub fn strip_icon_scraps(title: &str) -> String {
     words.join(" ")
 }
 
+/// A gear name as a key: "Mithril Boots (u)" on the bank page is "Mithril Boots U" in the save.
+fn gear_key(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()
+}
+
+/// The normal gear pieces in `names`, per allowed tier.
+pub fn owned_kinds(allowed: &[&str], names: &[String]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut owned: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for tier in allowed {
+        for kind in names.iter().filter_map(|n| gear_kind(n, tier)) {
+            owned.entry(tier.to_string()).or_default().insert(kind);
+        }
+    }
+    owned
+}
+
 /// The kind of a normal gear piece of `tier` ("Iron Scimitar" -> "Scimitar"), or None for anything else.
 pub fn gear_kind(name: &str, tier: &str) -> Option<String> {
     let kind = name.strip_prefix(tier)?.strip_prefix(' ')?;
@@ -245,9 +261,21 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     /// Bank: the panel of `name`, the search cleared after. None when it is not in the bank.
     fn gear_look(&mut self, name: &str) -> Result<Option<GearPanel>> {
+        if self.gear_absent(name) {
+            return Ok(None);
+        }
         let info = self.g.gear_panel(name)?;
         self.g.clear_bank_search()?;
         Ok(info)
+    }
+
+    /// Does a save written in the last minutes show no bank slot for this piece? Searching the bank for a piece that
+    /// is not there clicks every result twice: an armour check took 16 minutes that way.
+    fn gear_absent(&mut self, name: &str) -> bool {
+        let Some(stacks) = self.bank_stacks() else { return false };
+        let fresh = self.save.as_ref().is_some_and(|s| now() - s.header.written_unix < 120.0);
+        let key = gear_key(name);
+        fresh && !stacks.iter().any(|(n, _)| gear_key(n) == key)
     }
 
     fn equip_better(&mut self, name: &str) -> Result<bool> {
@@ -359,7 +387,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             if let Some(worn) = worn_tier.filter(|_| sell_old) {
                 for tier in tiers_below(&worn) {
                     let name = format!("{tier} {piece}");
-                    if self.stock_count(&name) == Some(0) {
+                    if self.stock_count(&name) == Some(0) || self.gear_absent(&name) {
                         continue;
                     }
                     self.sell_one(&name, " (old armour)", &mut |have, _, _| have)?;
@@ -428,8 +456,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         let target = format!("{name} (u)");
         if self.g.upgrade_item(name, &target)? && !self.g.dry_run {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            if self.g.equip_gear(&target, None)? {
+            let t = now();
+            self.await_loadout_save(); // the save tells whether the upgrade happened
+            let written = self.save.as_ref().is_some_and(|s| s.header.written_unix > t);
+            if !(written && self.gear_absent(&target)) && self.g.equip_gear(&target, None)? {
                 self.event("gear", &format!("Upgraded {name} into {target} and put it on"));
                 return Ok(true);
             }
@@ -517,8 +547,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if allowed.len() < 2 {
             return Ok(());
         }
+        let saved = self.bank_stacks();
         let mut owned: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for tier in &allowed {
+        if let Some(stacks) = &saved {
+            let mut names: Vec<String> = stacks.iter().filter(|(_, n)| *n > 0).map(|(n, _)| n.clone()).collect();
+            names.extend(self.worn_items());
+            owned = owned_kinds(&allowed, &names);
+        }
+        // Only without a save: every result of every tier, one by one (a minute and a half).
+        for tier in allowed.iter().filter(|_| saved.is_none()) {
             if !self.g.open_bank()? {
                 return Ok(());
             }
@@ -543,6 +580,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             owned.entry(tier).or_default().insert(kind);
         }
         for name in old_gear_to_sell(&allowed, &owned) {
+            if self.gear_absent(&name) {
+                continue; // worn, not in the bank
+            }
             self.sell_one(&name, " (old gear)", &mut |have, _, _| have)?;
         }
         Ok(())
@@ -575,6 +615,17 @@ mod tests {
         assert!(bar_reserved(&r, "Mithril"));
         assert!(!bar_reserved(&r, "Iron")); // switched off
         assert!(!bar_reserved(&r, "Steel"));
+    }
+
+    #[test]
+    fn gear_names_from_the_save() {
+        assert_eq!(gear_key("Mithril Boots (u)"), gear_key("Mithril Boots U"));
+        assert_ne!(gear_key("Mithril Boots"), gear_key("Mithril Boots U"));
+        let names: Vec<String> = ["Mithril Boots U", "Iron Boots", "Steel 2H Sword", "Iron Bar"].map(String::from).into();
+        let owned = owned_kinds(&["Iron", "Steel", "Mithril"], &names);
+        assert_eq!(owned.get("Iron").unwrap().iter().collect::<Vec<_>>(), ["Boots"]);
+        assert_eq!(owned.get("Steel").unwrap().iter().collect::<Vec<_>>(), ["2H Sword"]);
+        assert!(!owned.contains_key("Mithril"));
     }
 
     #[test]

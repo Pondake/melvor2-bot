@@ -202,6 +202,9 @@ behaviour they describe holds for the Rust bot.
 - A fight may wait for the farm only with a known max hit (`fight_may_wait`). A weak monster has no marker on the HP bar,
   so it comes from its stats panel (`learn_max_hit`); the farm, ranch and mill are also tended before each Combat turn.
   HP only has to be above the auto-eat line (`auto_eat_covers`): it does not regenerate, so 60% was rarely met.
+- The armour check asks the save first (`gear_absent`): a bank search for a piece that is not there clicks every result
+  twice, and the check took 16 minutes. At UI scale 0.659 the Sell block's "All"
+  reads as "AJI" and its header as "sell Item": check a frame with `--example bank_panel`.
 - Magic spends the strong spell first (`turn_damage`): out of runes the turn goes on with the next one. A whole turn of
   Air Strike gave 4,400 Magic xp an hour while runes for 144 Air Waves lay in the bank.
 - Gear names need the same first word (`same_gear`): a worn Fire Battlestaff counted as the Air Battlestaff.

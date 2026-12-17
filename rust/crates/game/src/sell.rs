@@ -18,7 +18,8 @@ use crate::bank::title_price;
 use crate::shop::is_action_button;
 use crate::Game;
 
-static ALL_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bAll\s*$").unwrap());
+// "All but1 AJI" at UI scale 0.659: 9 Hard Leather Cowls and a Silver Topaz Amulet were up for sale for days.
+static ALL_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bA[lIiJj1|]{2}\s*$").unwrap());
 static AMOUNT_FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\d,.]+$").unwrap());
 
 /// What one `sell_item` did.

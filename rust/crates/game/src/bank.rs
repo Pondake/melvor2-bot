@@ -68,8 +68,8 @@ re!(PANEL_TABS, r"\S*lected Item|Bank Settings");
 re!(SPACES, r"\s+");
 re!(STACK_TAIL, r"\s\S{1,2}\s[\d,]+$");
 re!(SEEDS_NAME, r"\bSeeds?$");
-re!(SELL_HEAD, r"Sell Item");
-re!(SELL_BUTTON_END, r"Sell Items\s*$");
+re!(SELL_HEAD, r"(?i)Sell Item"); // "(9 sell Item" at UI scale 0.659
+re!(SELL_BUTTON_END, r"(?i)Sell Items\s*$");
 re!(SELL_OFFER, r"(?i)sell\s+([\d,.]+)\s+for\D{0,3}([\d,.]+)\s*GP");
 re!(HEAD_WORD, r"^[A-Za-z']{3,}");
 re!(PANEL_TAB_WORDS, r"(?i)selected item|bank settings");
@@ -1288,6 +1288,15 @@ mod tests {
         assert_eq!(title_price(&trout, "Trout", &id), Some(66.0));
         assert_eq!(title_price(&[l("o Oak Log 6", 2160, 110, 120, 24)], "Oak Log", &id), Some(6.0));
         assert_eq!(title_price(&[l("Contains 3 Seeds", 2160, 150, 120, 18)], "Bird Nest", &id), None);
+    }
+
+    #[test]
+    fn sell_block_with_a_small_s() {
+        let l = |text: &str, x: i32, y: i32| Line { text: text.into(), x, y, w: 80, h: 13 };
+        let lines = [l("(9 sell Item", 2070, 516), l("All butl All", 2508, 560), l("Sell Items", 2485, 606), l("sell 1 fore 226 GP", 2179, 602)];
+        let (rows, offer) = sell_block(&lines, &|v| v as i32);
+        assert_eq!(offer, Some((1, 226)));
+        assert!(rows.iter().any(|r| r.text == "All butl All"));
     }
 
     #[test]
