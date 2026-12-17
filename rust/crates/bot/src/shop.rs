@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::Result;
 use melvor_game::bank::same_last_word;
 use melvor_game::shop::ShopEntry;
+use melvor_game::text::other_item;
 use melvor_game::{same_item, similar};
 use melvor_store::Step;
 use melvor_window::{FrameSource, InputTarget};
@@ -330,7 +331,7 @@ pub fn sell_candidates(s: &SellSources) -> Vec<(String, i64)> {
     let out: Vec<(String, i64)> = out
         .into_iter()
         .map(|(name, keep)| {
-            let goal = s.goals.iter().find(|(k, _)| similar(k, &name) >= 0.9).map_or(0, |g| g.1);
+            let goal = s.goals.iter().find(|(k, _)| same_item(k, &name, 0.9)).map_or(0, |g| g.1);
             (name, keep.max(goal))
         })
         .collect();
@@ -407,6 +408,22 @@ fn strings(v: Option<&Value>) -> Option<Vec<String>> {
 /// Containers opened in the bank besides `open_items.names` (Hunting gives Small Survey Findings).
 const ALWAYS_OPEN: [&str; 1] = ["Small Survey Findings"];
 
+/// The whole name of a card whose title lost its first letters ("mant Reel"): the known card of the same category and
+/// level that ends with it. The purchase of "mant Reel" failed, since the next look read another part of the title.
+fn full_name<'a>(e: &ShopEntry, catalog: impl Iterator<Item = &'a String>) -> Option<String> {
+    if !e.name.starts_with(char::is_lowercase) {
+        return None;
+    }
+    let level = e.level.map_or(String::new(), |l| l.to_string());
+    let mut hits = catalog.filter_map(|k| {
+        let mut parts = k.split('|');
+        let (cat, name, skill, lvl) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        let same = cat == e.category && skill == e.skill.as_deref().unwrap_or("") && lvl == level;
+        (same && name.starts_with(char::is_uppercase) && name.ends_with(&e.name)).then(|| name.to_string())
+    });
+    hits.next().filter(|_| hits.next().is_none())
+}
+
 impl<S: FrameSource + InputTarget> Bot<S> {
     pub(crate) fn sub_flag(&self, section: &str, key: &str, default: bool) -> bool {
         self.cfg.rest.get(section).and_then(|s| s.get(key)).and_then(Value::as_bool).unwrap_or(default)
@@ -477,7 +494,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let stacks = self.bank_stacks()?;
         let best = stacks
             .iter()
-            .filter(|(n, _)| same_last_word(n, name))
+            .filter(|(n, _)| same_last_word(n, name) && !other_item(n, name))
             .map(|(n, q)| (similar(n, name), *q))
             .filter(|(r, _)| *r >= 0.9)
             .max_by(|a, b| a.0.total_cmp(&b.0));
@@ -511,12 +528,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     pub(crate) fn price_of(&self, name: &str) -> Option<f64> {
-        self.rs.shop.prices.iter().find(|(k, _)| similar(k, name) >= 0.9).map(|(_, p)| *p)
+        self.rs.shop.prices.iter().find(|(k, _)| same_item(k, name, 0.9)).map(|(_, p)| *p)
     }
 
     pub(crate) fn note_price(&mut self, name: &str, price: f64) {
         if price > 0.0 {
-            let key = self.rs.shop.prices.keys().find(|k| similar(k, name) >= 0.9).cloned().unwrap_or_else(|| name.into());
+            let key = self.rs.shop.prices.keys().find(|k| same_item(k, name, 0.9)).cloned().unwrap_or_else(|| name.into());
             self.rs.shop.prices.insert(key, price);
         }
     }
@@ -573,6 +590,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let categories =
             self.sub_list("shop", "categories").unwrap_or_else(|| SHOP_CATEGORIES.iter().map(|s| s.to_string()).collect());
         let mut entries = self.g.survey_shop(&categories)?;
+        for e in &mut entries {
+            if let Some(full) = full_name(e, self.rs.shop.catalog.keys()) {
+                e.name = full;
+            }
+        }
         let ranged = Regex::new(r"(?i)\b(bow|arrows?|quiver|ranged|archer)")?;
         for e in &entries {
             if ranged.is_match(&e.name) && !self.rs.shop.ranged_seen.contains(&e.name) {
@@ -1177,6 +1199,23 @@ mod tests {
         assert_eq!(sell_amount(500, 7.0, 250, false, 0.5, 70), 10);
         assert_eq!(sell_amount(200, 7.0, 250, false, 0.5, 70), 0);
         assert_eq!(sell_amount(500, 0.0, 250, false, 0.5, 70), 0);
+    }
+
+    #[test]
+    fn a_cut_title_gets_its_whole_name() {
+        let known: Vec<String> = ["Fishing|Adamant Reel|Fishing|45", "Fishing|Rune Reel|Fishing|55", "Fishing|mant Reel|Fishing|45"]
+            .map(String::from)
+            .to_vec();
+        let cut = |name: &str, level| ShopEntry {
+            category: "Fishing".into(),
+            name: name.into(),
+            skill: Some("Fishing".into()),
+            level: Some(level),
+            ..Default::default()
+        };
+        assert_eq!(full_name(&cut("mant Reel", 45), known.iter()).as_deref(), Some("Adamant Reel"));
+        assert_eq!(full_name(&cut("mant Reel", 55), known.iter()), None);
+        assert_eq!(full_name(&cut("Rune Reel", 55), known.iter()), None);
     }
 
     #[test]

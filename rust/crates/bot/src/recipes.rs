@@ -11,6 +11,7 @@ use anyhow::Result;
 use std::collections::BTreeMap;
 
 use melvor_game::bank::potion_base;
+use melvor_game::text::other_item;
 use melvor_game::{Recipe, same_item, similar};
 use melvor_store::Step;
 use melvor_window::{FrameSource, InputTarget};
@@ -135,7 +136,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     fn doing(&self, skill: &str, name: &str) -> bool {
-        self.status.as_ref().is_some_and(|st| st.skill.as_deref() == Some(skill) && similar(&st.detail, name) >= 0.8)
+        self.status.as_ref().is_some_and(|st| st.skill.as_deref() == Some(skill) && similar(&st.detail, name) >= 0.8 && !other_item(&st.detail, name))
     }
 
     /// Cook the best-healing food there are ingredients for (or the recipe the step names).
@@ -331,7 +332,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 // running then passed for the new one (Mining Potion P2-B "started" while Melee Potion went on).
                 info!("{skill}: making {} - stopping it to make only what is short", st.detail);
                 self.g.stop_creating(skill)?;
-            } else if !only_named || st.detail.is_empty() || similar(&st.detail, &wanted_only) >= 0.9 {
+            } else if !only_named || st.detail.is_empty() || similar(&st.detail, &wanted_only) >= 0.9 && !other_item(&st.detail, &wanted_only) {
                 info!("{skill}: already making {}", if st.detail.is_empty() { "something" } else { &st.detail });
                 self.target_name = st.detail.clone();
                 return Ok(true);

@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use melvor_game::similar;
+use melvor_game::same_item;
 use melvor_window::{FrameSource, InputTarget};
 use serde::{Deserialize, Serialize};
 use tracing::info;
@@ -51,7 +51,7 @@ pub(crate) fn new_items(seen: &mut BTreeSet<String>, bank: &[String]) -> Vec<Str
 
 impl<S: FrameSource + InputTarget> Bot<S> {
     pub(crate) fn known_item(&self, name: &str) -> bool {
-        self.rs.item_catalog.keys().any(|k| similar(k, name) >= 0.9)
+        self.rs.item_catalog.keys().any(|k| same_item(k, name, 0.9))
     }
 
     /// After a save read: queue the items no earlier save held.

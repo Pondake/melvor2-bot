@@ -545,6 +545,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         }
         let px = self.px_fn()?;
         let lines = self.read_union(0.22, 0.10, 1.0, 0.97)?;
+        let mut seen: Vec<String> = Vec::new();
         for limit in lines.iter().filter(|ln| is_buy_limit(&ln.text)) {
             // The buy button is the last line of a card, about 417 reference px under "Buy limit"; the next
             // row starts at 493.
@@ -556,6 +557,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 .iter()
                 .filter(|ln| ln.h >= px(15.0) && ln.cy() - limit.cy() < px(60.0) && WORD3.is_match(&ln.text))
                 .min_by_key(|ln| ln.cy());
+            seen.push(title.map_or("?".into(), |t| t.text.clone()));
             let Some(title) = title.filter(|t| similar(&t.text, &entry.name) >= 0.85) else { continue };
             // Several cards share a name ("+25 Bank Slots"): the level requirement tells them apart.
             if let (Some(skill), Some(level)) = (&entry.skill, entry.level) {
@@ -590,7 +592,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
             }
             return Ok(true);
         }
-        info!("shop: card for {} not found", entry.name);
+        info!("shop: card for {} not found (titles: {})", entry.name, seen.join(", "));
         Ok(false)
     }
 

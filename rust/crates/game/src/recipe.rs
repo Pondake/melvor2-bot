@@ -742,7 +742,13 @@ impl<S: FrameSource + InputTarget> Game<S> {
         self.recipes.cooking_locked.clear();
         let mut found = Vec::new();
         for category in categories {
-            for mut r in self.cooking_recipes(category)? {
+            let mut recipes = self.cooking_recipes(category)?;
+            if recipes.is_empty() {
+                // Right after the page opened the category list was not drawn yet, and the Cooking step was skipped.
+                pause(2.0);
+                recipes = self.cooking_recipes(category)?;
+            }
+            for mut r in recipes {
                 self.click(&r.line, &format!("look at recipe {}", r.name), 0.6, false)?;
                 (r.heals, r.stock) = self.recipe_panel()?;
                 if r.heals.is_none() {

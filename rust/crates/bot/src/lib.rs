@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use melvor_game::grid::grid;
+use melvor_game::text::other_item;
 use melvor_game::{Game, Status, UserActive, same_item, similar};
 use melvor_store::{Config, Step};
 use melvor_window::{FrameSource, InputTarget, WindowError, WindowErrorKind};
@@ -432,7 +433,8 @@ pub fn known_card(known: &[String], target: &str) -> Option<String> {
 pub fn card_mismatch(want: &str, detail: &str) -> bool {
     // OCR reads "m" as "rn" ("Norrnal Tree"): the watchdog restarted a running Normal Tree for it.
     let squash = |s: &str| s.to_lowercase().replace(' ', "").replace("rn", "m");
-    !want.is_empty() && !detail.is_empty() && similar(detail, want) < 0.9 && !squash(detail).contains(&squash(want))
+    let other = similar(detail, want) < 0.9 || other_item(detail, want);
+    !want.is_empty() && !detail.is_empty() && other && !squash(detail).contains(&squash(want))
 }
 
 /// "Mining best": a step's skill and target, as the window and the skip notes name it.
@@ -696,8 +698,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let stacks = save.bank().ok()?;
         let best = stacks
             .iter()
-            .map(|s| (similar(&melvor_save::display_name(&s.item), item), s))
-            .filter(|(r, _)| *r >= 0.9)
+            .map(|s| (melvor_save::display_name(&s.item), s))
+            .filter(|(n, _)| same_item(n, item, 0.9))
+            .map(|(n, s)| (similar(&n, item), s))
             .max_by(|a, b| a.0.total_cmp(&b.0))?;
         let name = best.1.item.clone();
         save.bank_count(&name).ok()
@@ -1639,6 +1642,7 @@ mod tests {
 
     #[test]
     fn watchdog_sees_another_card() {
+        assert!(card_mismatch("Death Rune", "Earth Rune"));
         assert!(card_mismatch("Teak Tree", "Oak Tree"));
         assert!(!card_mismatch("Teak Tree", "Teak Tree"));
         assert!(!card_mismatch("Copper Ore", "Copper Ore Ill"));

@@ -178,7 +178,33 @@ pub fn same_item(a: &str, b: &str, cut: f64) -> bool {
     }
     let (na, nb) = (norm(a), norm(b));
     let (wa, wb): (Vec<&str>, Vec<&str>) = (na.split_whitespace().collect(), nb.split_whitespace().collect());
-    wa.len() < 2 || wb.len() < 2 || similar(wa[0], wb[0]) >= 0.75
+    wa.len() < 2 || wb.len() < 2 || similar(wa[0], wb[0]) >= 0.75 && !other_word(wa[0], wb[0])
+}
+
+/// Short words more than one edit apart are two words, not a misread: "Death" and "Earth" score 0.8.
+fn other_word(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().max(b.len()) > 6 {
+        return false;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut left = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let cost = (row[j] + usize::from(x != y)).min(row[j + 1] + 1).min(left + 1);
+            row[j] = left;
+            left = cost;
+        }
+        row[b.len()] = left;
+    }
+    row[b.len()] > 1
+}
+
+/// Two full names that read alike but start with another word ("Death Rune", "Earth Rune"). An extra word (an icon
+/// read as a letter) says nothing.
+pub fn other_item(a: &str, b: &str) -> bool {
+    let words = |s: &str| norm(s).split_whitespace().count();
+    words(a) == words(b) && similar(a, b) >= 0.8 && !same_item(a, b, 0.8)
 }
 
 pub const SKILLS: &[&str] = &[
@@ -248,6 +274,15 @@ mod tests {
         let long_a = "abcabcabc".repeat(30);
         let long_b = "abcabcabd".repeat(30);
         assert!(close(similar(&long_a, &long_b), 0.02962962962962963), "autojunk");
+    }
+
+    #[test]
+    fn death_is_not_earth() {
+        assert!(!same_item("Death Rune", "Earth Rune", 0.9));
+        assert!(other_item("Death Rune", "Earth Rune") && other_item("Fire Rune", "Air Rune"));
+        assert!(same_item("lron Bar", "Iron Bar", 0.8) && same_item("Deat Rune", "Death Rune", 0.9));
+        assert!(same_item("Mthril Arrowtips", "Mithril Arrowtips", 0.9));
+        assert!(!other_item("I Death Rune", "Death Rune") && !other_item("Norrnal Tree", "Normal Tree"));
     }
 
     #[test]
