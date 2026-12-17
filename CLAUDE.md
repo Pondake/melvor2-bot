@@ -193,6 +193,12 @@ behaviour they describe holds for the Rust bot.
   Corn counted as a crop without stock and won every plot. `known_tip` takes the crop by name, else by its seed count in
   the save. A lost click on Select left the picker closed and the plot was passed over for 6 h: it is checked and clicked
   again, and a picker that stays closed rests nothing.
+- UI scale 0.659 (2026-12-17): `bar_extent` was thrown away because the scaled frame had another width, so "298/530" read
+  as "25/530" was believed (ten needless meals) and no auto-eat line was read. The bar's ends hold at any UI scale
+  (`same_bar`). Check a saved frame with `--example hp_bar`. The recipe card gave "Mthril" for Mithril Arrowtips, so no
+  arrows were made and the quiver ran dry: `whole_input`.
+- Out of arrows or runes is seen in the save at once (`out_of_shots`) and the turn picks another spell or arrows with the
+  time left; `XpWatch` (four minutes without xp) is the backstop for every other cause.
 - The Ranching badge is also handled during a fight that may wait (`fight_may_wait`), at most every 30 min: with three
   Combat steps in a row the fences waited for two hours.
 - The status bar also shows "Ranching" while its page is open (`PAGE_SKILLS`): a fight looked ended when the user had

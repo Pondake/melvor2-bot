@@ -50,6 +50,7 @@ pub struct TooHard {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FightLog {
     pub monster: String,
+    pub started: f64,
     /// When the count below was taken as the baseline.
     pub t: f64,
     /// Food equipped at `t`.
@@ -62,7 +63,7 @@ pub struct FightLog {
 
 impl FightLog {
     pub fn new(monster: &str, t: f64, food: i64) -> Self {
-        Self { monster: monster.into(), t, food, low: 0, up: None }
+        Self { monster: monster.into(), started: t, t, food, low: 0, up: None }
     }
 }
 
@@ -81,6 +82,8 @@ pub struct CombatRun {
     pub last_emergency: f64,
     /// "Air Strike with Air Wand": the journal names a Magic setup once.
     pub magic_doing: String,
+    /// Runes per cast of the selected spell.
+    pub spell_cost: Vec<(String, i64)>,
     /// No loadout named "Magic" was found: Magic is cast from the Ranged loadout until then.
     pub no_magic_loadout_until: f64,
     /// Staves and wands that could not be put on, and when.
@@ -619,6 +622,23 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.combat.xp.stalled(xp, now())
     }
 
+    /// Out of arrows or runes, by a save written since this fight began. Waiting for `XpWatch` left the character idle
+    /// for four minutes each time.
+    fn out_of_shots(&mut self) -> bool {
+        let style = step_style(self.current());
+        let Some(since) = self.combat.fight.as_ref().map(|f| f.started) else { return false };
+        self.read_save(15.0);
+        let Some(save) = self.save.as_ref().filter(|s| s.header.written_unix > since + 30.0) else { return false };
+        match style {
+            "Ranged" => save.equipped().is_ok_and(|e| !e.iter().any(|(slot, _, n)| slot == "Ammo" && *n > 0)),
+            "Magic" => {
+                let cost = self.combat.spell_cost.clone();
+                cost.iter().any(|(rune, n)| *n > 0 && self.bank_by_id(rune).is_some_and(|have| have < *n))
+            }
+            _ => false,
+        }
+    }
+
     /// Mark the monster as too hard: it is kept out for `too_hard_hours`.
     fn mark_too_hard(&mut self, monster: &str, why: &str) {
         self.rs.too_hard.insert(monster.to_string(), TooHard { t: now(), why: why.to_string() });
@@ -696,11 +716,16 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.next_activity("out of food")?;
             return Ok(true);
         }
-        if self.combat.fight.is_some() && many && !self.g.dry_run && self.fight_stalled() {
+        let out = many && !self.g.dry_run && self.out_of_shots();
+        if self.combat.fight.is_some() && many && !self.g.dry_run && (out || self.fight_stalled()) {
             let left = self.started_at + self.duration - now();
             let again = self.combat.stalled_turn != self.started_at && self.duration > 0.0 && left > 300.0;
-            warn!("combat: no combat xp from {monster} for {:.0} min", NO_XP_SECONDS / 60.0);
-            self.event("warn", &format!("No damage done to {monster} for {:.0} min (out of arrows or runes?)", NO_XP_SECONDS / 60.0));
+            if out {
+                info!("combat: out of arrows or runes against {monster}");
+            } else {
+                warn!("combat: no combat xp from {monster} for {:.0} min", NO_XP_SECONDS / 60.0);
+                self.event("warn", &format!("No damage done to {monster} for {:.0} min (out of arrows or runes?)", NO_XP_SECONDS / 60.0));
+            }
             self.run_from_fight()?;
             self.ranged.ammo_at = 0.0; // look at the arrows again
             if again {
@@ -708,7 +733,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.combat.stalled_turn = self.started_at;
                 self.try_start()?;
             } else {
-                self.next_activity("the fight did no damage")?;
+                self.next_activity(if out { "out of arrows or runes" } else { "the fight did no damage" })?;
             }
             return Ok(true);
         }

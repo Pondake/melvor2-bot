@@ -184,7 +184,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     /// Pieces of an item in the bank by its game id without prefix ("AirRune"), from the save.
-    fn bank_by_id(&mut self, id: &str) -> Option<i64> {
+    pub(crate) fn bank_by_id(&mut self, id: &str) -> Option<i64> {
         self.read_save(30.0);
         let save = self.save.as_ref()?;
         save.bank_count(&format!("MelvorBase:{id}")).ok()
@@ -227,8 +227,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let spells: Vec<SpellData> =
             data.spells.iter().filter(|sp| !failed.contains(&format!("spell:{}", sp.name))).cloned().collect();
         let min_casts = self.sub_num("magic", "min_casts", 50.0) as i64;
-        // About one cast per 3 s for the whole turn.
-        let want_casts = (self.duration / 3.0) as i64;
+        // About one cast per 3 s for what is left of the turn.
+        let left = if self.duration > 0.0 { (self.started_at + self.duration - t).clamp(0.0, self.duration) } else { 0.0 };
+        let want_casts = (left / 3.0) as i64;
         let plan = match plan_magic(&spells, &data.magic_weapons, level, &have, &owned, min_casts, want_casts) {
             // The grid index counts every standard spell, also the ones passed over.
             Ok(mut p) => {
@@ -257,6 +258,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         for _ in 0..2 {
             if self.g.select_spell(plan.index, &plan.spell.name)? {
+                self.combat.spell_cost = cost_with(&plan.spell, &plan.weapon);
                 let doing = format!("{} with {}", plan.spell.name, plan.weapon.name);
                 if self.combat.magic_doing != doing {
                     self.event("activity", &format!("Magic: casting {doing} ({casts})"));

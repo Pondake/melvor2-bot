@@ -349,7 +349,7 @@ impl<S: FrameSource> Game<S> {
     pub fn hp_fill(&mut self, page: &str) -> Result<Option<f64>> {
         let Some(&(left, right, w, y)) = self.bar_extent.get(page) else { return Ok(None) };
         let img = self.frame()?;
-        if w != img.width() || !(0..img.height() as i32).contains(&y) {
+        if !same_bar(w, img.width()) || !(0..img.height() as i32).contains(&y) {
             return Ok(None);
         }
         let d = self.px(4.0)?;
@@ -376,7 +376,7 @@ impl<S: FrameSource> Game<S> {
             return Ok((None, None));
         }
         let above = self.px(80.0)?;
-        let text = self
+        let mut text = self
             .read(0.11, 0.04, 0.60, 0.20, 1.0)?
             .into_iter()
             .find(|ln| HP_ONLY.is_match(ln.text.trim()) && ln.cy() > above); // not the bank count "145/270" in the top bar
@@ -387,7 +387,14 @@ impl<S: FrameSource> Game<S> {
             if eat.is_none() {
                 eat = self.eat_header()?.1;
             }
-            if eat.is_none() {
+        }
+        if text.is_none() && eat.is_none() {
+            // One pass loses digits at a small UI scale ("298 / 530" as "98 / 53").
+            text = self
+                .read_union(0.11, 0.04, 0.60, 0.20)?
+                .into_iter()
+                .find(|ln| HP_ONLY.is_match(ln.text.trim()) && ln.cy() > above);
+            if text.is_none() {
                 return Ok((None, None));
             }
         }
@@ -436,7 +443,7 @@ impl<S: FrameSource> Game<S> {
             }
         }
         let Some(&(left, right, ew, ey)) = self.bar_extent.get(page) else { return Ok((None, None)) };
-        if ew != w || (ey - y).abs() > self.px(6.0)? {
+        if !same_bar(ew, w) || (ey - y).abs() > self.px(6.0)? {
             return Ok((None, None));
         }
         let right = right + 1;
@@ -554,12 +561,25 @@ impl<S: FrameSource + InputTarget> Game<S> {
     }
 }
 
+/// Do a bar's remembered ends still hold in a frame this wide? The frame is scaled to one UI scale, so another UI
+/// scale in the game changes its width and leaves the bar where it was, within 1%. Asking for the same width threw the
+/// ends away: three-digit HP read as "25/530" went unnoticed and the markers were not read for a night.
+fn same_bar(then: u32, now: u32) -> bool {
+    then.abs_diff(now) as f64 <= then as f64 * 0.25
+}
+
 /// Bar ends per page, as kept in the state file.
 pub type BarExtents = HashMap<String, BarExtent>;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_ends_survive_another_ui_scale() {
+        assert!(same_bar(2386, 2386) && same_bar(2386, 2650));
+        assert!(!same_bar(2386, 1400));
+    }
 
     #[test]
     fn chances_as_read() {

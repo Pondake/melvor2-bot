@@ -116,7 +116,7 @@ pub enum TurnEnd {
 }
 
 pub fn turn_end(reason: &str) -> TurnEnd {
-    const RAN: &[&str] = &["min done", "topped up", "down to the reserve", "every potion stocked"];
+    const RAN: &[&str] = &["min done", "topped up", "down to the reserve", "every potion stocked", "out of arrows or runes"];
     const IDLE: &[&str] = &[
         "reached",
         "enough (goal",

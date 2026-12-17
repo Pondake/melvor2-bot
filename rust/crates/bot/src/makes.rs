@@ -77,7 +77,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let io = self.g.recipe_io()?;
         let output = io.output.max(1);
         let makes = (amount + output - 1) / output; // each make gives `output` pieces
-        for (name, (qty, have)) in &io.inputs {
+        for (read, (qty, have)) in &io.inputs {
+            let name = &whole_input(read, item, self.rs.recipe_index.items.keys());
             // The card's count is OCR ("3.47K" Stone read as 3, so Stone Arrowtips "needed 29 more stone"); the
             // save's bank count is exact when it can be read.
             let have = self.stock_count(name).map_or(*have, |n| n.max(*have));
@@ -98,9 +99,29 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 }
 
+/// An input name of which only the first word was read ("Mthril" on the card of Mithril Arrows): the part made for this
+/// very item ("Mithril Arrowtips"), when the index knows one. Otherwise the name as read.
+fn whole_input<'a>(read: &str, item: &str, mut known: impl Iterator<Item = &'a String>) -> String {
+    let tier = item.split_whitespace().next().unwrap_or(item);
+    if read.split_whitespace().count() != 1 || item.split_whitespace().count() < 2 || similar(read, tier) < 0.75 {
+        return read.to_string();
+    }
+    let stem = item.trim_end_matches('s');
+    known.find(|k| k.starts_with(stem) && k.as_str() != item && k.as_str() != stem).cloned().unwrap_or_else(|| read.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_input_is_the_part_for_the_item() {
+        let known: Vec<String> = ["Iron Arrowtips", "Mithril Arrows", "Mithril Arrowtips", "Mithril Bar"].map(String::from).to_vec();
+        assert_eq!(whole_input("Mthril", "Mithril Arrows", known.iter()), "Mithril Arrowtips");
+        assert_eq!(whole_input("Headless Arrow", "Mithril Arrows", known.iter()), "Headless Arrow");
+        assert_eq!(whole_input("Feathers", "Mithril Arrows", known.iter()), "Feathers");
+        assert_eq!(whole_input("Mithril", "Mithril Platebody", known.iter()), "Mithril");
+    }
 
     #[test]
     fn index_lookup_needs_the_same_item() {
