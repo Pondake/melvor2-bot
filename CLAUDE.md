@@ -177,6 +177,10 @@ behaviour they describe holds for the Rust bot.
   stays at the step the turn stands before: use `current()` for what runs. Supplies are never sold below their goal, and
   ore in the list counts like an ore row for the bars (`feeds::kept`). `turn_over` sorts the reasons a step ends with in
   `turn_end`: a new skip reason that is no failure belongs in its `IDLE` list.
+- Shop at UI scale 0.659 (2026-12-17): the first card column was cut off and the bright green "Buy" was not read, so an
+  upgrade in reach was "not found" at every look. Cards are read from `CARDS_X`, green buttons on their own.
+- "Death Rune" and "Earth Rune" score 0.9: compare item names with `same_item` / `other_item`, never `similar` alone.
+- `cargo build --examples -p melvor-gui` builds no exe: build `-p melvor-gui` on its own before an install.
 - The sidebar names the list (tag Rotation or Supplies), the item and how far it is (`lane_text`); `publish` also runs when
   a turn starts, because a start can take minutes.
 - Recipe counts at UI scale 0.73: "1K / 1" read as "1K/l" or not at all, so Air, Mind and Body Rune and half of the
