@@ -213,13 +213,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         let mill_now = self.section_flag("mill", "enabled", true)
             && t - self.farm.last_mill >= self.sub_num("mill", "check_minutes", 30.0) * 60.0
-            && !matches!(skill.as_str(), "Thieving" | "Combat");
+            && skill != "Thieving"; // a fight gets here only when it may wait
         let ranch_round = t - self.farm.last_ranch >= self.num("errand_minutes", 10.0) * 60.0;
         // Thieving needs the bot on its own page. A fight gets here only when it may wait (as for the farm), and then
         // only for the badge: with three Combat steps in a row the fences went unrepaired for two hours.
         let ranch_now = match skill.as_str() {
             "Thieving" => false,
-            "Combat" => self.farm.ranch_due,
+            "Combat" if fighting => self.farm.ranch_due,
             _ => farm_due || ranch_round || self.farm.ranch_due,
         } && self.section_flag("ranching", "enabled", true);
         if !farm_due && !ranch_now && !mill_now {

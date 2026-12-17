@@ -94,6 +94,8 @@ pub struct CombatRun {
     pub xp: XpWatch,
     /// The turn (`started_at`) that was started again once because it did no damage.
     pub stalled_turn: f64,
+    /// The last look at the monster's stats panel: (time, monster, max hit).
+    pub panel_hit: (f64, String, i64),
     /// The loadout of a running fight was compared with the step's once since the start.
     pub loadout_checked: bool,
     /// Activity -> the last food count the save gave, and when (the save is not readable on every look).
@@ -627,6 +629,30 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
     }
 
+    /// The max hit of a monster not met before, from its stats panel; believed when two looks agree. A weak monster has
+    /// no marker on the HP bar: without a max hit the farm, the fences and the mill waited through an hour of fights
+    /// with Giant Chicken and Golbin.
+    fn learn_max_hit(&mut self) -> Result<()> {
+        let who = self.target_name.clone();
+        if who.is_empty()
+            || self.current().skill != "Combat"
+            || now() - self.combat.panel_hit.0 < 5.0
+            || self.rs.max_hits.keys().any(|k| similar(k, &who) >= 0.85)
+        {
+            return Ok(());
+        }
+        self.combat.panel_hit.0 = now();
+        let Some(hit) = self.g.enemy_max_hit()? else { return Ok(()) };
+        if self.combat.panel_hit.1 == who && self.combat.panel_hit.2 == hit {
+            info!("combat: {who} hits up to {hit} by its stats panel");
+            self.rs.max_hits.insert(who, hit);
+            self.save_state();
+        } else {
+            self.combat.panel_hit = (now(), who, hit);
+        }
+        Ok(())
+    }
+
     /// No combat xp came in for a while, by a save that is being written.
     fn fight_stalled(&mut self) -> bool {
         self.read_save(15.0);
@@ -682,6 +708,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         // backup: below that line or within reach of the monster's max hit (orange marker). Eating up to 2.2
         // times the worst drop between two looks ate 72 pieces in nine minutes.
         let limit = self.backup_eat_limit(&v, eat_below)?;
+        self.learn_max_hit()?;
         self.g.win.reuse = None; // the reads of this look are done: what follows waits for the screen to change
         let mut eaten = 0;
         while (hp as f64) < limit && v.food_count.unwrap_or(0) > 0 && eaten < 2 {

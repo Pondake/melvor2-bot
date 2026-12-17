@@ -103,6 +103,23 @@ impl CombatMemory {
     }
 }
 
+/// The number on the "Max Hit" row of a stats panel, in the label's own line or right of it.
+pub fn panel_max_hit(lines: &[Line], px: &dyn Fn(f64) -> i32) -> Option<i64> {
+    let number = |s: &str| s.trim().replace([',', '.'], "").parse::<i64>().ok().filter(|n| *n > 0);
+    let is_label = |s: &str| similar(s.trim(), "Max Hit") >= 0.85;
+    lines.iter().find_map(|ln| {
+        if is_label(&ln.text) {
+            return lines
+                .iter()
+                .filter(|o| o.x > ln.x + ln.w && (o.cy() - ln.cy()).abs() < px(8.0))
+                .min_by_key(|o| o.x)
+                .and_then(|o| number(&o.text));
+        }
+        let (label, value) = ln.text.trim().rsplit_once(' ')?;
+        if is_label(label) { number(value) } else { None }
+    })
+}
+
 /// "336 / 340" as (HP, max). Not a level: the sidebar's "15/99" looks just like an HP reading, so a max of
 /// 99 never counts, and HP above its max is a misread.
 pub fn parse_hp(text: &str, whole: bool) -> Option<(i64, i64)> {
@@ -554,6 +571,12 @@ impl<S: FrameSource + InputTarget> Game<S> {
         Ok(style_from_lines(&self.read_union(0.24, 0.18, 0.40, 0.32)?, &px))
     }
 
+    /// The monster's "Max Hit" in its stats panel on the right. None while the next one spawns ("-").
+    pub fn enemy_max_hit(&mut self) -> Result<Option<i64>> {
+        let px = self.px_fn()?;
+        Ok(panel_max_hit(&self.read_union(0.72, 0.15, 1.0, 0.42)?, &px))
+    }
+
     /// The "Standard Spells" button of the Magic Spells tab, when that tab shows.
     fn standard_spells(&mut self) -> Result<Option<Line>> {
         let lines = self.read_union(0.22, 0.16, 0.42, 0.34)?;
@@ -843,6 +866,11 @@ mod tests {
     #[test]
     fn a_new_max_needs_three_reads() {
         let mut m = CombatMemory::default();
+        let row = |t: &str, x| Line { text: t.into(), x, y: 365, w: 40, h: 12 };
+        let px = |v: f64| v as i32;
+        assert_eq!(panel_max_hit(&[row("Min Hit", 1744), row("Max Hit", 1744), row("11", 1950)], &px), Some(11));
+        assert_eq!(panel_max_hit(&[row("Max Hit 1,137", 1744)], &px), Some(1137));
+        assert_eq!(panel_max_hit(&[row("Max Hit", 1744), row("-", 1950)], &px), None); // the next one spawns
         assert!(m.accept_max(390));
         assert!(!m.accept_max(90)); // "3/90" in a fight at 390
         assert!(m.accept_max(390));

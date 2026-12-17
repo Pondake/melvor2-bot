@@ -984,6 +984,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     fn try_start(&mut self) -> Result<()> {
         self.skip_reason.clear();
+        // Between two fights nothing has to wait: the farm, the fences and the mill get their turn here, also when
+        // the monsters of the rotation are too strong to leave alone.
+        if self.current().skill == "Combat" && !self.fighting() {
+            self.farm_errand()?;
+        }
         if self.start_current()? {
             (self.failures, self.skips) = (0, 0);
             let key = step_key(self.current());
