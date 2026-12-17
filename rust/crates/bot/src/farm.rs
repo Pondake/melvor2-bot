@@ -330,7 +330,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 return Ok(());
             }
         };
-        info!("tending the mill ({product}, {keep} {input} inside)");
+        info!("tending the mill ({product}, refilled to {keep} {input})");
         let mut state = MillState { product: product.clone(), input: input.clone(), at: t, ..Default::default() };
         if !self.g.open_mill()? {
             state.problem = "the mill page did not open".into();
@@ -338,6 +338,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(());
         }
         let mut view = self.g.read_mill()?;
+        info!("mill: {:?} {input} inside", view.input(&input).and_then(|i| i.stored));
         if view.selected().map(|p| p.name.as_str()) != Some(product.as_str()) {
             let Some(card) = view.products.iter().find(|p| p.name == product).cloned() else {
                 warn!("mill: no card for {product} (locked?)");

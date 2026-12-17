@@ -338,46 +338,49 @@ impl<S: FrameSource + InputTarget> Game<S> {
         if let Some(guard) = self.guard.as_mut() {
             guard()?; // the user is playing: stand back before typing into their game
         }
-        self.win.click(
-            field.cx() as f64,
-            field.cy() as f64,
-            Duration::from_millis(100),
-        )?;
-        pause(0.3);
-        for _ in 0..8 {
-            self.win.key(Key::Backspace)?;
-        }
-        self.win.type_text(&amount.to_string())?;
-        pause(0.4);
-        // The box must show the amount before Deposit is pressed (else the default 24,000 would go in).
-        // The blinking text cursor behind the digits reads as an extra digit ("1004"): read again, a read
-        // between blinks shows the amount alone.
         let mut near: Vec<String> = Vec::new();
-        for attempt in 0..4 {
-            if attempt > 0 {
-                pause(0.35);
+        // Twice: with the displays off the game ran at 6 frames a second and the box stayed empty after the typing.
+        'typing: for slow in [1.0, 4.0] {
+            self.win.click(
+                field.cx() as f64,
+                field.cy() as f64,
+                Duration::from_millis(100),
+            )?;
+            pause(0.3 * slow);
+            for _ in 0..8 {
+                self.win.key(Key::Backspace)?;
             }
-            let check = self.read_union(0.05, 0.05, 0.98, 0.98)?;
-            near = check
-                .iter()
-                .filter(|l| (l.cy() - field.cy()).abs() < 12 && (l.x - field.x).abs() < 60)
-                .map(|l| l.text.clone())
-                .collect();
-            if near.is_empty() {
-                // The page read missed the box: read just the box (an enlarged small crop).
-                let (w, h) = self.win.size()?;
-                let (w, h) = (w as f64, h as f64);
-                let p = self.px(14.0)? as f64;
-                let crop = self.read_union(
-                    ((field.x as f64 - p) / w).max(0.0),
-                    ((field.y as f64 - p) / h).max(0.0),
-                    ((field.x + field.w) as f64 + 4.0 * p).min(w) / w,
-                    ((field.y + field.h) as f64 + p).min(h) / h,
-                )?;
-                near = crop.iter().map(|l| l.text.clone()).collect();
-            }
-            if near.iter().any(|t| box_shows(t, amount)) {
-                break;
+            self.win.type_text(&amount.to_string())?;
+            pause(0.4 * slow);
+            // The box must show the amount before Deposit is pressed (else the default 24,000 would go in).
+            // The blinking text cursor behind the digits reads as an extra digit ("1004"): read again, a read
+            // between blinks shows the amount alone.
+            for attempt in 0..4 {
+                if attempt > 0 {
+                    pause(0.35);
+                }
+                let check = self.read_union(0.05, 0.05, 0.98, 0.98)?;
+                near = check
+                    .iter()
+                    .filter(|l| (l.cy() - field.cy()).abs() < 12 && (l.x - field.x).abs() < 60)
+                    .map(|l| l.text.clone())
+                    .collect();
+                if near.is_empty() {
+                    // The page read missed the box: read just the box (an enlarged small crop).
+                    let (w, h) = self.win.size()?;
+                    let (w, h) = (w as f64, h as f64);
+                    let p = self.px(14.0)? as f64;
+                    let crop = self.read_union(
+                        ((field.x as f64 - p) / w).max(0.0),
+                        ((field.y as f64 - p) / h).max(0.0),
+                        ((field.x + field.w) as f64 + 4.0 * p).min(w) / w,
+                        ((field.y + field.h) as f64 + p).min(h) / h,
+                    )?;
+                    near = crop.iter().map(|l| l.text.clone()).collect();
+                }
+                if near.iter().any(|t| box_shows(t, amount)) {
+                    break 'typing;
+                }
             }
         }
         if !near.iter().any(|t| box_shows(t, amount)) {
@@ -386,6 +389,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 "mill: wanted {amount} in the {} box but it shows {shown:?} - not depositing",
                 input.name
             );
+            self.keep_picture("mill_box.png");
             return Ok(None);
         }
         info!(

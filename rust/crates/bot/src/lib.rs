@@ -507,6 +507,8 @@ pub struct Bot<S: FrameSource + InputTarget> {
     pub levels: BTreeMap<String, u32>,
     save: Option<melvor_save::Save>,
     save_read_at: f64,
+    /// The bank's size as the top bar showed it last.
+    bank_size: Option<u64>,
     /// When the user last had the game in front with recent input (ms since the epoch), set by a thread.
     pub game_front_at: Arc<AtomicU64>,
     /// Last look at the log count while burning.
@@ -595,6 +597,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             levels: BTreeMap::new(),
             save: None,
             save_read_at: 0.0,
+            bank_size: None,
             game_front_at: Arc::new(AtomicU64::new(0)),
             fire_look: 0.0,
             fire_logs: Vec::new(),
@@ -1175,6 +1178,16 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let own = self.current().skill.clone();
             self.g.open_skill(&own)?;
             st = self.g.status()?;
+        }
+        // The bank counter is not read on every frame ("321 / 745" gave nothing for an hour, and the bank guard then knew
+        // nothing): the save counts the stacks, the size is the one read last.
+        match (st.bank_max, self.bank_size) {
+            (Some(max), _) => self.bank_size = Some(max),
+            (None, Some(max)) => {
+                st.bank_used = self.save.as_ref().and_then(|s| s.bank().ok()).map(|b| b.len() as u64);
+                st.bank_max = st.bank_used.map(|_| max);
+            }
+            _ => {}
         }
         self.status = Some(st.clone());
         self.note_gp_sample();
