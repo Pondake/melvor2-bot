@@ -250,8 +250,10 @@ behaviour they describe holds for the Rust bot.
   hit reaches 0.9x the auto-eat line is never picked (Mangrove Mantis, 137 at 131). `RunState.slayer` is Melee's task;
   the window shows `combat.turn_task` in the other turns.
 - Gear takes several steps of varying length: a Stop after the panel's seconds came before the first piece was done, and
-  "Made 1 Adamant Platelegs" was logged with none made. `make_item` checks the count in the save and tries again with
-  more time. The probe prints what is worn.
+  "Made 1 Adamant Platelegs" was logged with none made. `make_item` compares the bank in the save before and after
+  (`came_in`) and tries again with more time. By the item's name alone every "Mthril Arrovvtips" counted as not made and no
+  arrows came: an input that went down counts too. The probe prints what is worn.
+- The game drops to about 6 frames a second while the displays are off: typed amounts need longer pauses (mill).
 - Named recipe steps ("only" or until): the best match only. "Fire Rune" scores 0.82 against "Air Rune", and an "Air
   Rune only" step made Fire Runes; a running other recipe of the skill no longer counts as doing the step.
 - Gear only for the styles the rotation fights with (`combat_styles`): an enabled Combat step means melee

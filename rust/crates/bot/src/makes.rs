@@ -98,16 +98,16 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         // Gear takes several steps of a length that varies: Stop came before the first Adamant Platelegs was done, "Made 1"
         // went into the journal and the old ones stayed on. The save tells what really came in; too little time = longer.
-        let before = self.written_count(item, 0.0);
+        let before = self.written_stacks(0.0);
         let mut seconds = io.seconds.unwrap_or(3.0);
         for attempt in 1..=3 {
             let made = self.g.make_count(&skill, &category, &recipe.name, makes, seconds)?;
             if made <= 0 {
                 return Ok(false);
             }
-            let after = if self.g.dry_run { None } else { self.written_count(item, now()) };
-            let got = match (before, after) {
-                (Some(b), Some(a)) => a - b,
+            let after = if self.g.dry_run { None } else { self.written_stacks(now()) };
+            let got = match (&before, &after) {
+                (Some(b), Some(a)) => came_in(b, a, item, io.inputs.keys(), made * output),
                 _ => made * output, // no save to check by
             };
             if got > 0 {
@@ -123,13 +123,17 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         Ok(false)
     }
 
-    /// Pieces in the bank by a save written after `since` (waits up to 25 s for one); None without such a save.
-    fn written_count(&mut self, item: &str, since: f64) -> Option<i64> {
+    /// Pieces per item in the bank by a save written after `since` (waits up to 25 s for one); None without such a save.
+    fn written_stacks(&mut self, since: f64) -> Option<BTreeMap<String, i64>> {
         let t = now();
         loop {
             self.read_save(0.0);
-            if self.save.as_ref().is_some_and(|s| s.header.written_unix > since) {
-                return Some(self.bank_count(item).unwrap_or(0)); // never had one: no slot, so none
+            if let Some(save) = self.save.as_ref().filter(|s| s.header.written_unix > since) {
+                let mut out = BTreeMap::new();
+                for s in save.bank().ok()? {
+                    *out.entry(melvor_save::display_name(&s.item)).or_default() += s.quantity as i64;
+                }
+                return Some(out);
             }
             if now() - t > 25.0 {
                 return None;
@@ -137,6 +141,23 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
     }
+}
+
+/// How many pieces of `item` a make brought in, from the bank before and after. `item` and the inputs are names off the
+/// screen and can be misread ("Mthril Arrovvtips"), and a piece never had before has no stack: an input that went down
+/// means it was made too (then `planned`, the count asked for).
+fn came_in<'a>(before: &BTreeMap<String, i64>, after: &BTreeMap<String, i64>, item: &str, inputs: impl Iterator<Item = &'a String>, planned: i64) -> i64 {
+    let count = |m: &BTreeMap<String, i64>, k: &str| m.get(k).copied().unwrap_or(0);
+    if let Some((k, _)) = after.iter().find(|(k, _)| k.eq_ignore_ascii_case(item))
+        && count(after, k) > count(before, k)
+    {
+        return count(after, k) - count(before, k);
+    }
+    let fell = inputs.into_iter().any(|input| {
+        let best = before.keys().filter(|k| same_item(k, input, 0.8)).max_by(|a, b| similar(a, input).total_cmp(&similar(b, input)));
+        best.is_some_and(|k| count(after, k) < count(before, k))
+    });
+    if fell { planned } else { 0 }
 }
 
 /// An input name of which only the first word was read ("Mthril" on the card of Mithril Arrows): the part made for this
@@ -153,6 +174,21 @@ fn whole_input<'a>(read: &str, item: &str, mut known: impl Iterator<Item = &'a S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn made_shows_in_the_item_or_its_inputs() {
+        let bank = |list: &[(&str, i64)]| list.iter().map(|(k, n)| (k.to_string(), *n)).collect::<BTreeMap<String, i64>>();
+        let bars = ["Mithril Bar".to_string()];
+        let before = bank(&[("Mithril Bar", 100), ("Mithril Arrowtips", 5)]);
+        let after = bank(&[("Mithril Bar", 90), ("Mithril Arrowtips", 105)]);
+        assert_eq!(came_in(&before, &after, "Mithril Arrowtips", bars.iter(), 99), 100);
+        assert_eq!(came_in(&before, &after, "Mthril Arrovvtips", bars.iter(), 99), 99); // misread: the bars tell
+        assert_eq!(came_in(&before, &before, "Mthril Arrovvtips", bars.iter(), 99), 0);
+        // Worn arrows have no stack, and the tips that went down are not the arrows.
+        let tips = ["Mithril Arrowtips".to_string()];
+        let used = bank(&[("Mithril Bar", 100), ("Mithril Arrowtips", 1)]);
+        assert_eq!(came_in(&before, &used, "Mithril Arrows", tips.iter(), 40), 40);
+    }
 
     #[test]
     fn a_cut_input_is_the_part_for_the_item() {
