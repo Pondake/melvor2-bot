@@ -48,6 +48,7 @@ fn kind_label(kind: &str) -> &str {
         "gold" => "Gold",
         "game" => "Game",
         "learn" => "Learned",
+        "supply" => "Supplies",
         other => other,
     }
 }
