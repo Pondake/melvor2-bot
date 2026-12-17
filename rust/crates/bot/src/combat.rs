@@ -335,6 +335,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// The Combat page's HP and food, the food count checked against the game's save (the chest icon in
     /// front of the count reads as a digit, as on the Thieving header).
     pub(crate) fn fight_vitals(&mut self) -> Result<Vitals> {
+        self.g.combat.hp_max_level = self.levels.get("Hitpoints").map(|l| *l as i64 * 10);
         let mut v = self.g.combat_vitals()?;
         if let Some(saved) = self.slot_food("Combat")
             && v.food_count.is_none_or(|n| n > saved + 50)
@@ -614,6 +615,18 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         Ok(())
     }
 
+    /// The monster the save names. A finished Slayer task goes on with the next one by itself: Rainbow Slime ate the
+    /// food, and Blue Slime, the task before it, was kept out for a day.
+    fn name_fight(&mut self) {
+        self.read_save(5.0);
+        let since = self.combat.fight.as_ref().map_or(now() - 30.0, |f| f.started);
+        let Some(head) = self.save.as_ref().map(|s| &s.header).filter(|h| h.written_unix > since) else { return };
+        if head.active_entity == "Combat" && !head.active_action.is_empty() && head.active_action != self.target_name {
+            info!("combat: the fight is with {} (was {})", head.active_action, self.target_name);
+            self.target_name = head.active_action.clone();
+        }
+    }
+
     /// No combat xp came in for a while, by a save that is being written.
     fn fight_stalled(&mut self) -> bool {
         self.read_save(15.0);
@@ -652,6 +665,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if !self.g.open_combat()? {
             return Ok(false);
         }
+        self.name_fight();
         let mut v = self.fight_vitals()?;
         self.combat.vitals = Some(v);
         let (Some(mut hp), Some(hp_max)) = (v.hp, v.hp_max.filter(|m| *m > 0)) else {

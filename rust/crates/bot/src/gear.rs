@@ -82,6 +82,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             .and_then(|v| v.as_str())
             .unwrap_or("Normal Scarecrow")
             .to_string();
+        // The save knows what sits in a Toolbelt slot: no bank visit for it.
+        self.read_save(30.0);
+        if self.save.as_ref().is_some_and(|s| on_toolbelt(&s.toolbelt(), &name)) {
+            self.gear.scarecrow_worn = true;
+            return Ok(());
+        }
         if !self.g.open_bank()? {
             return Ok(());
         }
@@ -294,6 +300,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 }
 
+/// Is this item in a Toolbelt slot, by the save (skill, slot, item id, pieces)?
+fn on_toolbelt(slots: &[(String, String, String, i32)], name: &str) -> bool {
+    slots.iter().any(|(_, _, item, n)| *n > 0 && melvor_save::display_name(item).eq_ignore_ascii_case(name))
+}
+
 fn jar_name(skill: &str) -> String {
     format!("Fireflies in a Jar ({skill})")
 }
@@ -302,4 +313,16 @@ fn jar_name(skill: &str) -> String {
 /// took the one Farming Utility slot from the Normal Scarecrow, and the plots lost their pest protection.
 fn keep_non_jar(worn: &str) -> bool {
     !worn.trim().is_empty() && !worn.to_lowercase().contains("firefl")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_toolbelt;
+
+    #[test]
+    fn a_worn_scarecrow_needs_no_bank_visit() {
+        let slot = |id: &str, n| ("Farming".to_string(), "FarmingUtility1".to_string(), format!("MelvorBase:{id}"), n);
+        assert!(on_toolbelt(&[slot("NormalScarecrow", 1)], "Normal Scarecrow"));
+        assert!(!on_toolbelt(&[slot("NormalScarecrow", 0), slot("StrawHat", 1)], "Normal Scarecrow"));
+    }
 }

@@ -197,6 +197,10 @@ behaviour they describe holds for the Rust bot.
   as "25/530" was believed (ten needless meals) and no auto-eat line was read. The bar's ends hold at any UI scale
   (`same_bar`). Check a saved frame with `--example hp_bar`. The recipe card gave "Mthril" for Mithril Arrowtips, so no
   arrows were made and the quiver ran dry: `whole_input`.
+- The running monster comes from the save header (`name_fight`): a finished Slayer task goes on with the next one by
+  itself, and the status bar cuts names ("IL"). Rainbow Slime ate the food and Blue Slime was kept out for a day.
+- Max HP in a fight is checked against the Hitpoints level (`hp_max_level`): "25/50" at 530 came back three times.
+- "Will Replace" reads as "WII Replace" at UI scale 0.659 (`WILL_REPLACE`): the worn scarecrow was put on every 10 min.
 - The Creating panel's "Stop" sits at 0.52 of the height at UI scale 0.659: look for it from 0.25, not 0.55.
 - Out of arrows or runes is seen in the save at once (`out_of_shots`) and the turn picks another spell or arrows with the
   time left; `XpWatch` (four minutes without xp) is the backstop for every other cause.

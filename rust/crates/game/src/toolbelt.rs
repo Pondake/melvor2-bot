@@ -60,7 +60,7 @@ static EQUIP_SKILL: LazyLock<Regex> =
 static BONUS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-]?\d").unwrap());
 static OFFER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)sell\s+(\d+)\s+for\D{0,3}[\d,.]+\s*GP").unwrap());
 static EQUIP_TO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)Equip To\W").unwrap());
-static REPLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)^.*Will Replace\W*").unwrap());
+static REPLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)^.*\bW[il1|]{2,3}\s*Replace\W*").unwrap());
 /// "(1)" after a worn item is its count; OCR reads the 1 as "I" or "l".
 static COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\([\dIl|]+\)\s*$").unwrap());
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d)\s*$").unwrap());

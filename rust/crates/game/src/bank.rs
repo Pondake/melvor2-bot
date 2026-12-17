@@ -59,7 +59,8 @@ re!(LEVEL_NEED, r"(Defence|Attack|Strength|Ranged|Magic) Level\s*(\d+)");
 re!(EQUIP_TO, r"(?i)Equip To\W");
 re!(LOCKED_SLOT, r"Purchase|Achieve|Requires|Unlock");
 re!(SELL_N, r"(?i)sell\s+(\d+)\s+for");
-re!(WILL_REPLACE, r"^.*Will Replace\W*");
+// "WII Replace" is how OCR reads it at small UI scales.
+re!(WILL_REPLACE, r"(?i)^.*\bW[il1|]{2,3}\s*Replace\W*");
 re!(COUNT_SUFFIX, r"\s*\(\d+\)\s*$");
 re!(UPGRADE_WORDS, r"Upgrades into|Upgrade Item|Select Upgrade");
 re!(DESC_STOP, r"Found in|Stack Value|Sell Item");
@@ -318,7 +319,7 @@ pub fn ammo_controls(panel: &[Line], px: &dyn Fn(f64) -> i32) -> Option<(Option<
 
 pub fn worn_in_panel(panel: &[Line], name: &str, px: &dyn Fn(f64) -> i32) -> bool {
     for ln in panel {
-        if !ln.text.to_lowercase().contains("will replace") {
+        if !WILL_REPLACE.is_match(&ln.text) {
             continue;
         }
         let near = std::iter::once(ln).chain(
@@ -397,7 +398,7 @@ pub fn read_gear_panel(panel: &[Line], name: &str, px: &dyn Fn(f64) -> i32) -> G
         .find_map(|ln| SELL_N.captures(&ln.text).and_then(|c| c[1].parse::<i64>().ok()))
         .unwrap_or(0);
     // What is in that slot now ("Will Replace: Mithril Boots (u)").
-    let replace_line = block.iter().find(|ln| ln.text.to_lowercase().contains("will replace"));
+    let replace_line = block.iter().find(|ln| WILL_REPLACE.is_match(&ln.text));
     let mut replaces = replace_line
         .map(|ln| COUNT_SUFFIX.replace(&WILL_REPLACE.replace(&ln.text, ""), "").trim().to_string())
         .unwrap_or_default();
@@ -1230,6 +1231,11 @@ mod tests {
         assert!(g.can_equip());
         assert_eq!(g.replaces, "Iron Platebody");
         assert!(g.upgradable);
+        let mut small = panel.clone();
+        small[5].text = "WII Replace: Iron Platebody (1)".into(); // UI scale 0.659
+        let g = read_gear_panel(&small, "Iron Platebody", &id);
+        assert!(g.worn);
+        assert_eq!(g.replaces, "Iron Platebody");
         // A locked Toolbelt slot is no place to equip.
         let locked = [
             l("Equip to Toolbelt", 2100, 300, 160, 20),

@@ -281,7 +281,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         // started, against the names already known. With no key the limit fell back to 60% of max HP
         // (2026-12-06: eating at 234/400 at the Craftsman, max hit 53).
         let detail = self.status.as_ref().map(|s| s.detail.clone()).unwrap_or_default();
-        let key = max_hit_key(&self.rs.max_hits, &[detail, self.target_name.clone()]);
+        // In a fight the target is the monster the save names; the status bar is cut there ("IL", "Damage:").
+        let fight = self.current().skill == "Combat" && !self.target_name.is_empty();
+        let names = if fight { vec![self.target_name.clone()] } else { vec![detail, self.target_name.clone()] };
+        let key = max_hit_key(&self.rs.max_hits, &names);
         if !key.is_empty() {
             match max_hit {
                 Some(m) if m > 0 => {

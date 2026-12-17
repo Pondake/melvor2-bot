@@ -70,6 +70,8 @@ pub struct CombatMemory {
     pub hp_max_seen: Option<i64>,
     /// (new max, reads in a row) while a different max keeps coming back.
     pub hp_max_new: (Option<i64>, u32),
+    /// Max HP by the Hitpoints level in the save (10 per level); None without a save.
+    pub hp_max_level: Option<i64>,
     /// The last HP read that the bar's fill contradicted (logged once per value).
     pub hp_misread: i64,
 }
@@ -77,7 +79,12 @@ pub struct CombatMemory {
 impl CombatMemory {
     /// Is this max HP believable? A max that differs from the one seen before is a misread ("3/90" in a
     /// fight at 390 max HP), unless the same new max comes back three times (Hitpoints went up).
+    /// With the Hitpoints level known, a max far from it is never right, however often it comes back: "25/50" at 530
+    /// was read three times, the bot ate at half HP and noted an auto-eat line of 12.
     pub fn accept_max(&mut self, hp_max: i64) -> bool {
+        if self.hp_max_level.is_some_and(|known| known > 0 && (hp_max * 3 < known * 2 || hp_max * 2 > known * 3)) {
+            return false;
+        }
         match self.hp_max_seen {
             Some(seen) if seen != hp_max => {
                 let streak = if self.hp_max_new.0 == Some(hp_max) { self.hp_max_new.1 + 1 } else { 1 };
@@ -296,6 +303,10 @@ impl<S: FrameSource> Game<S> {
             && !self.combat.accept_max(m)
         {
             (hp, hp_max) = (None, None);
+            // The bar is there, its text is cut: its fill and the Hitpoints level still give HP.
+            if let (Some(known), Some(fill)) = (self.combat.hp_max_level, self.hp_fill("combat")?) {
+                (hp, hp_max) = (Some((fill * known as f64).round_ties_even() as i64), Some(known));
+            }
         }
         let fill = self.hp_fill("combat")?;
         if let (Some(a), Some(b), Some(fill)) = (hp, hp_max, fill)
@@ -838,6 +849,10 @@ mod tests {
         assert!(!m.accept_max(400));
         assert!(!m.accept_max(400));
         assert!(m.accept_max(400)); // Hitpoints went up
+        let mut k = CombatMemory { hp_max_level: Some(530), ..Default::default() };
+        assert!((0..5).all(|_| !k.accept_max(50))); // "25/50" at 530, three looks in a row
+        assert!((0..5).all(|_| !k.accept_max(5207)));
+        assert!(k.accept_max(530));
         assert!(m.accept_max(400));
         assert!(!m.accept_max(390));
     }
