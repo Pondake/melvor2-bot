@@ -340,6 +340,9 @@ pub struct RustState {
     /// exists; the next Ranged turn puts the bow back).
     #[serde(default)]
     pub magic_weapons: BTreeMap<String, String>,
+    /// Runes per cast of the selected spell. Kept over a restart: without it running out was noticed four minutes late.
+    #[serde(default)]
+    pub spell_cost: Vec<(String, i64)>,
     /// Element of the spell -> when the wizard gear for it was last checked on the Magic loadout.
     #[serde(default)]
     pub magic_armour_at: BTreeMap<String, f64>,

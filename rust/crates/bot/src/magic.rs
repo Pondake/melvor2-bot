@@ -278,7 +278,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         for _ in 0..2 {
             if self.g.select_spell(plan.index, &plan.spell.name)? {
-                self.combat.spell_cost = cost_with(&plan.spell, &plan.weapon);
+                self.rs.spell_cost = cost_with(&plan.spell, &plan.weapon);
+                self.save_state();
                 let doing = format!("{} with {}", plan.spell.name, plan.weapon.name);
                 if self.combat.magic_doing != doing {
                     self.event("activity", &format!("Magic: casting {doing} ({casts})"));

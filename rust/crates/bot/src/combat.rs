@@ -82,8 +82,6 @@ pub struct CombatRun {
     pub last_emergency: f64,
     /// "Air Strike with Air Wand": the journal names a Magic setup once.
     pub magic_doing: String,
-    /// Runes per cast of the selected spell.
-    pub spell_cost: Vec<(String, i64)>,
     /// No loadout named "Magic" was found: Magic is cast from the Ranged loadout until then.
     pub no_magic_loadout_until: f64,
     /// Staves and wands that could not be put on, and when.
@@ -674,7 +672,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         match style {
             "Ranged" => save.equipped().is_ok_and(|e| !e.iter().any(|(slot, _, n)| slot == "Ammo" && *n > 0)),
             "Magic" => {
-                let cost = self.combat.spell_cost.clone();
+                let cost = self.rs.spell_cost.clone();
                 cost.iter().any(|(rune, n)| *n > 0 && self.bank_by_id(rune).is_some_and(|have| have < *n))
             }
             _ => false,
