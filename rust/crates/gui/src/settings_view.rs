@@ -30,8 +30,8 @@ const ROTATION_HELP: &str = "Untick to skip a step. Target: 'best' = highest unl
     time between the two numbers (0 = stay); 'until' runs until the bank holds that many of the target.";
 
 const SUPPLIES_HELP: &str = "Items the bank should never run out of. Minimum: under this the item is short. Goal: how many there \
-    should be after it is made again. The bot only watches this list: the journal warns when an item stays short for two rounds \
-    of the rotation, or when three turns of its step bring nothing in. Making it still takes a step in the rotation.";
+    should be after it is made again. The bot does this by itself, also without a step in the rotation: a short item gets a \
+    turn of at most 20 minutes between two steps, until its goal is in. Bars mine their own ore first.";
 
 /// What the window has to do after a frame of the Settings tab.
 pub enum Action {
@@ -88,6 +88,7 @@ impl SettingsView {
 
     /// The sub-tab by its title ("Rotation", "General", ...), for `--page`.
     pub fn select(&mut self, title: &str) {
+        let title = if title.eq_ignore_ascii_case(settings::SUPPLIES) { "Rotation" } else { title };
         let titles: Vec<&str> = std::iter::once("Rotation").chain(PAGES.iter().map(|p| p.title)).collect();
         if let Some(i) = titles.iter().position(|t| t.eq_ignore_ascii_case(title)) {
             self.page = i;
@@ -179,11 +180,11 @@ impl SettingsView {
                 if let Some(a) = self.rotation_page(ui, t, snap, running) {
                     action = Some(a);
                 }
+                ui.add_space(22.0);
+                self.supplies(ui, t, snap, running);
+                ui.add_space(14.0);
             } else {
                 let page = &PAGES[self.page - 1];
-                if page.title == settings::SUPPLIES {
-                    self.supplies(ui, t, snap, running);
-                }
                 for group in page.groups {
                     self.group(ui, t, group);
                     if group.title == "Smelting" {
@@ -387,7 +388,7 @@ impl SettingsView {
                 cell(ui, COL_W, &mut |ui| {
                     let label = ui.label(RichText::new(&stock).color(colour));
                     if let Some(source) = n.as_ref().and_then(|n| n.source.as_ref()) {
-                        label.on_hover_text(format!("Made by {source}"));
+                        label.on_hover_text(format!("The bot makes it with {source}"));
                     }
                 });
                 cell(ui, COL_W + 30.0, &mut |ui| {
@@ -398,6 +399,13 @@ impl SettingsView {
                 }
             });
             // What needs attention, under its row.
+            let turn = n.as_ref().and_then(|n| supply_turn_text(n, snap));
+            if let Some((text, now)) = turn {
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(text).color(if now { t.good_text } else { t.muted }).size(13.0));
+                });
+            }
             if let Some(text) = n.as_ref().and_then(supply_remark) {
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
@@ -701,6 +709,7 @@ impl SettingsView {
                         });
                     if mode.clicked() {
                         row.until_mode = !row.until_mode;
+                        row.mine = row.can_mine(); // the usual wish for a stock of bars; the line under the row unticks it
                     }
                     // The amount fields take one width in both modes, so the next controls line up.
                     let x0 = ui.cursor().left();
@@ -742,6 +751,25 @@ impl SettingsView {
                         }
                     }
                 });
+                // The ore of a bar row, as a line of its own under it: it moves and goes with the row.
+                if row.can_mine() {
+                    let feed = find_step(snap, row).filter(|_| running).and_then(|j| snap.feeds.get(j).cloned().flatten());
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(44.0, 30.0), Sense::hover());
+                        let line = Stroke::new(2.0, t.muted);
+                        let (x, y) = (rect.left() + 32.0, rect.center().y);
+                        ui.painter().vline(x, rect.top()..=y, line);
+                        ui.painter().hline(x..=rect.right(), y, line);
+                        ui.checkbox(&mut row.mine, "Mine the ore for these bars first").on_hover_text(
+                            "Mines what the bars still short need, right before smelting them. An ore row of its own comes on \
+                             top: 50 bars and a row with 100 ore make 150 ore, and the 100 stay. Armour and repairs may use \
+                             these bars; the next round makes them again.",
+                        );
+                        if row.mine && let Some(text) = feed {
+                            ui.label(RichText::new(text).color(t.muted));
+                        }
+                    });
+                }
             });
             rects.push(inner.response.rect);
         }
@@ -779,12 +807,16 @@ impl SettingsView {
     }
 }
 
-/// The bot's note for a row: the step of the bot's rotation with the same skill and target.
+/// The bot's note for a row.
 fn find_note(snap: &Snapshot, row: &RotRow) -> Option<StepNote> {
+    snap.notes.get(find_step(snap, row)?).cloned().flatten()
+}
+
+/// The step of the bot's rotation with the same skill and target as a row.
+fn find_step(snap: &Snapshot, row: &RotRow) -> Option<usize> {
     let style = row.extra.get("loadout").and_then(Value::as_str).filter(|s| row.skill == "Combat" && *s != "Melee");
     let target = style.unwrap_or(row.target.trim());
-    let j = snap.steps.iter().position(|(s, tg, _)| *s == row.skill && (tg == target || (tg.is_empty() && target.starts_with("auto"))))?;
-    snap.notes.get(j).cloned().flatten()
+    snap.steps.iter().position(|(s, tg, _)| *s == row.skill && (tg == target || (tg.is_empty() && target.starts_with("auto"))))
 }
 
 /// Short text for the row (the full text is the tooltip): the rows are already wide.
@@ -800,6 +832,24 @@ fn note_text(note: &StepNote) -> (String, Option<egui::Color32>) {
     }
 }
 
+/// What the bot does about a supply, and whether that is now.
+fn supply_turn_text(n: &SupplyNote, snap: &Snapshot) -> Option<(String, bool)> {
+    if snap.supply.as_ref().is_some_and(|s| s.item == n.item) {
+        return Some(("Being made now.".into(), true));
+    }
+    if !n.filling || n.source.is_none() {
+        return None;
+    }
+    let text = if n.rest_until > now() {
+        format!("Its last turn brought nothing in. Again after {}.", when(n.rest_until))
+    } else if snap.next_supply.as_ref() == Some(&n.item) {
+        "Gets its turn after the current step.".into()
+    } else {
+        "Waits for its turn.".into()
+    };
+    Some((text, false))
+}
+
 /// What needs attention about a supply, for the line under its row.
 fn supply_remark(n: &SupplyNote) -> Option<String> {
     let mut parts = Vec::new();
@@ -807,7 +857,7 @@ fn supply_remark(n: &SupplyNote) -> Option<String> {
         parts.push(format!("Short: {}.", n.low_kinds.join(", ")));
     }
     if n.source.is_none() {
-        parts.push("No step in the rotation makes this.".into());
+        parts.push("The bot does not know how to make this.".into());
     }
     if n.fails > 0 {
         let turns = if n.fails == 1 { "The last turn".to_string() } else { format!("The last {} turns", n.fails) };

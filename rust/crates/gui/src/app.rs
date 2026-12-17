@@ -57,7 +57,7 @@ const FILTERS: [(&str, &[&str]); 5] = [
     ("All", &[]),
     ("Sold, bought and gold", &["sold", "bought", "gold"]),
     ("Received and opened", &["loot", "open", "farm", "learn"]),
-    ("Activity and levels", &["activity", "level", "smelt", "gear", "slayer", "game"]),
+    ("Activity and levels", &["activity", "supply", "level", "smelt", "gear", "slayer", "game"]),
     ("Skipped and warnings", &["skip", "warn"]),
 ];
 
@@ -249,10 +249,11 @@ impl App {
             "Waiting" => ("Waiting", "The game window cannot be read right now; the bot tries again.".into(), t.amber),
             "" | "Starting" => ("Starting", "Reading the game.".into(), t.grey),
             _ => {
-                let step = snap.steps.get(snap.idx).map_or(String::new(), |(skill, target, _)| {
-                    let target = if target.is_empty() { String::new() } else { format!(" ({target})") };
-                    format!("Rotation step {}: {skill}{target}", snap.idx + 1)
-                });
+                let step = match &snap.supply {
+                    Some(s) => format!("Filling supplies: {}", s.item),
+                    None if snap.started_at <= 0.0 => "Looking where it was".to_string(),
+                    None => format!("Rotation, step {} of {}", snap.idx + 1, snap.steps.len()),
+                };
                 let dry = if snap.dry_run { " (dry run)" } else { "" };
                 ("Running", format!("{step}{dry}"), t.green_hover)
             }
@@ -355,9 +356,19 @@ impl App {
                 _ => "Not started yet".into(),
             };
             ui.label(RichText::new(now_doing).font(semibold(20.0)));
+            // Until its first look at the game the bot does not know where the rotation was.
+            let known = running && !snap.steps.is_empty() && snap.started_at > 0.0;
+            if known {
+                ui.add_space(6.0);
+                lane(ui, snap, &t);
+            }
             ui.add_space(8.0);
             let elapsed = now() - snap.started_at;
-            let until = snap.until.as_ref().filter(|_| running && snap.duration <= 0.0);
+            // With a count to reach the bar is the bank against the goal, also when the turn has a time limit too.
+            let counts = snap.duration <= 0.0 || snap.sub.is_some() || snap.supply.is_some();
+            let turn = snap.supply.as_ref().filter(|_| snap.sub.is_none()).map(|s| (s.item.clone(), s.have, s.goal));
+            let goal = turn.or_else(|| snap.until.clone()).filter(|_| running && counts);
+            let until = goal.as_ref();
             let share = if let Some((_, have, goal)) = until {
                 // An "until" step: the bar is the bank against the goal.
                 (have.unwrap_or(0) as f64 / (*goal).max(1) as f64).clamp(0.0, 1.0)
@@ -368,11 +379,11 @@ impl App {
             };
             bar(ui, share as f32, &t);
             let mut until_text: Option<String> = None;
-            if running && !snap.steps.is_empty() {
-                let next = next_enabled(&snap.steps, snap.idx).map_or("-".to_string(), |(s, tg)| {
-                    if tg.is_empty() { s } else { format!("{s} ({tg})") }
-                });
-                let when = if snap.duration > 0.0 {
+            if known {
+                let next = next_up(snap);
+                let when = if snap.duration > 0.0 && until.is_some() {
+                    format!(", in {} at the latest", fmt_secs((snap.started_at + snap.duration - now()).max(0.0)))
+                } else if snap.duration > 0.0 {
                     format!(" in {}", fmt_secs((snap.started_at + snap.duration - now()).max(0.0)))
                 } else if let Some((item, have, goal)) = until {
                     let have = have.map_or("?".to_string(), thousands);
@@ -382,7 +393,7 @@ impl App {
                     " once this step's goal is reached".into()
                 };
                 // As Python: a turn that is over, or a step the game has not taken up yet, says so.
-                let cur = snap.steps.get(snap.idx).map(|(s, _, _)| s.clone()).unwrap_or_default();
+                let cur = current_skill(snap);
                 let smelting = snap.facts.smelting == "running";
                 let left = snap.started_at + snap.duration - now();
                 if snap.duration > 0.0 && left <= 0.0 {
@@ -869,12 +880,70 @@ fn action_block(ui: &mut Ui, text: &str, t: &Theme) {
     ui.painter().rect_filled(bar, 0.0, t.amber);
 }
 
+/// Which list the bot works on now, what of it, and how far it is: a tag (Rotation or Supplies) and a line or two.
+fn lane(ui: &mut Ui, snap: &Snapshot, t: &Theme) {
+    let (tag, text) = lane_text(snap);
+    let fill = if snap.supply.is_some() { t.focus } else { t.parchment };
+    ui.horizontal_wrapped(|ui| {
+        Frame::new().fill(fill).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+            ui.label(RichText::new(tag).font(semibold(14.0)).color(t.ink));
+        });
+        ui.label(RichText::new(text).font(semibold(15.0)));
+    });
+    if let (Some(_), Some((item, have, goal))) = (&snap.sub, &snap.until) {
+        let have = have.map_or("?".to_string(), thousands);
+        ui.label(format!("First its ore: {have} of {} {item}", thousands(*goal)));
+    }
+}
+
+/// ("Supplies", "Adamantite Bar: 45 of 100") or ("Rotation", "Step 3 of 9: Combat (Ranged)").
+fn lane_text(snap: &Snapshot) -> (&'static str, String) {
+    if let Some(s) = &snap.supply {
+        let have = s.have.map_or("?".to_string(), thousands);
+        if s.item.eq_ignore_ascii_case("all potions") {
+            return ("Supplies", format!("Potions: the scarcest {have} of {}", thousands(s.goal)));
+        }
+        return ("Supplies", format!("{}: {have} of {}", s.item, thousands(s.goal)));
+    }
+    let step = snap.steps.get(snap.idx).map_or(String::new(), |(s, tg, _)| named(s, tg));
+    ("Rotation", format!("Step {} of {}: {step}", snap.idx + 1, snap.steps.len()))
+}
+
+fn named(skill: &str, target: &str) -> String {
+    if target.is_empty() { skill.to_string() } else { format!("{skill} ({target})") }
+}
+
+/// The skill the bot wants the game to train now.
+fn current_skill(snap: &Snapshot) -> String {
+    let step = || snap.steps.get(snap.idx).map(|(s, _, _)| s.clone());
+    snap.sub.as_ref().map(|s| s.0.clone()).or_else(|| snap.supply.as_ref().map(|s| s.skill.clone())).or_else(step).unwrap_or_default()
+}
+
+/// What comes after the current turn: the bars after their ore, the step a supply turn stood before, a short supply, or
+/// the next step.
+fn next_up(snap: &Snapshot) -> String {
+    if snap.sub.is_some() {
+        return match &snap.supply {
+            Some(s) => format!("making {}", s.item),
+            None => snap.steps.get(snap.idx).map_or("-".into(), |(s, tg, _)| named(s, tg)),
+        };
+    }
+    if snap.supply.is_some() {
+        let i = (0..snap.steps.len()).map(|i| (snap.idx + i) % snap.steps.len()).find(|i| snap.steps[*i].2).unwrap_or(snap.idx);
+        return snap.steps.get(i).map_or("-".into(), |(s, tg, _)| format!("rotation step {}, {}", i + 1, named(s, tg)));
+    }
+    if let Some(item) = &snap.next_supply {
+        return format!("supplies, {item}");
+    }
+    next_enabled(&snap.steps, snap.idx).map_or("-".into(), |(s, tg)| named(&s, &tg))
+}
+
 fn facts(ui: &mut Ui, snap: &Snapshot, running: bool, t: &Theme) {
     let f = &snap.facts;
     let some = |s: &String| (!s.is_empty()).then(|| s.clone());
-    let rotation = snap.steps.get(snap.idx).filter(|_| running).map(|(skill, target, _)| {
-        let target = if target.is_empty() { String::new() } else { format!(" ({target})") };
-        format!("{} of {}: {skill}{target}", snap.idx + 1, snap.steps.len())
+    let rotation = snap.steps.get(snap.idx).filter(|_| running && snap.started_at > 0.0).map(|(skill, target, _)| {
+        let waits = if snap.supply.is_some() { "waits at " } else { "" };
+        format!("{waits}{} of {}: {}", snap.idx + 1, snap.steps.len(), named(skill, target))
     });
     let skipped = some(&snap.skip_reason);
     let gold = snap.gold.map(|g| format!("{} GP", thousands(g)));
@@ -1090,6 +1159,24 @@ fn thousands(n: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_names_the_list_the_item_and_how_far() {
+        let mut snap = Snapshot {
+            steps: vec![("Mining".into(), "Coal".into(), true), ("Combat".into(), "Ranged".into(), true)],
+            idx: 1,
+            ..Default::default()
+        };
+        assert_eq!(lane_text(&snap), ("Rotation", "Step 2 of 2: Combat (Ranged)".to_string()));
+        assert_eq!(next_up(&snap), "Mining (Coal)");
+        snap.next_supply = Some("Normal Log".into());
+        assert_eq!(next_up(&snap), "supplies, Normal Log");
+        snap.supply = Some(melvor_bot::SupplyTurn { item: "Iron Bar".into(), skill: "Smithing".into(), have: Some(45), goal: 1000 });
+        assert_eq!(lane_text(&snap), ("Supplies", "Iron Bar: 45 of 1,000".to_string()));
+        assert_eq!((next_up(&snap).as_str(), current_skill(&snap).as_str()), ("rotation step 2, Combat (Ranged)", "Smithing"));
+        snap.sub = Some(("Mining".into(), "Iron Ore".into()));
+        assert_eq!((next_up(&snap).as_str(), current_skill(&snap).as_str()), ("making Iron Bar", "Mining"));
+    }
 
     #[test]
     fn small_helpers() {

@@ -41,12 +41,11 @@ pub const AUTOSTART: &str = "@autostart";
 
 pub const THEMES: &[(&str, &str)] = &[("game", "Game (dark, the game's colours)"), ("light", "Light")];
 
-/// The page drawn by `SettingsView::supplies` instead of from its fields.
+/// The supplies list, under the rotation on its page (`SettingsView::supplies`).
 pub const SUPPLIES: &str = "Supplies";
 
-/// The pages after Rotation, in the order of the Python window (Supplies is the Rust bot's own).
+/// The pages after Rotation, in the order of the Python window.
 pub const PAGES: &[Page] = &[
-    Page { title: SUPPLIES, groups: &[] },
     Page {
         title: "General",
         groups: &[Group {
@@ -436,6 +435,8 @@ pub struct RotRow {
     pub until_mode: bool,
     pub until: i64,
     pub anvil: bool,
+    /// A bar row with "until": mine the ore its bars need first.
+    pub mine: bool,
     pub on: bool,
     /// Keys the form has no field for (only_while_below, categories, item ...) ride along.
     pub extra: Map<String, Value>,
@@ -519,7 +520,7 @@ impl RotRow {
         } else if OWN_RULES.contains(&skill.as_str()) && target.trim().is_empty() {
             target = "auto".into();
         }
-        let known = ["skill", "target", "minutes", "enabled", "until", "anvil"];
+        let known = ["skill", "target", "minutes", "enabled", "until", "anvil", "mine"];
         Self {
             target,
             lo: if until.is_some() { 20 } else { lo },
@@ -527,6 +528,7 @@ impl RotRow {
             until_mode: until.is_some(),
             until: until.unwrap_or(1000),
             anvil: step.get("anvil").and_then(Value::as_bool).unwrap_or(false),
+            mine: step.get("mine").and_then(Value::as_bool).unwrap_or(false),
             on: step.get("enabled").and_then(Value::as_bool).unwrap_or(true),
             extra: step
                 .as_object()
@@ -535,6 +537,11 @@ impl RotRow {
             skill,
             uid,
         }
+    }
+
+    /// Smithing a bar until a count: the row can mine its ore too.
+    pub fn can_mine(&self) -> bool {
+        self.skill == "Smithing" && self.until_mode && self.target.trim().ends_with(" Bar")
     }
 
     /// The step as `config.json` keeps it (Python `_rows_to_rotation`); `i` counts from 1 for the messages.
@@ -567,6 +574,9 @@ impl RotRow {
         }
         if skill == "Smithing" && self.anvil && !act.contains_key("until") {
             act.insert("anvil".into(), json!(true)); // pure xp: outputs destroyed for their sale value
+        }
+        if self.mine && self.can_mine() {
+            act.insert("mine".into(), json!(true));
         }
         if !self.on {
             act.insert("enabled".into(), json!(false));
@@ -951,6 +961,11 @@ mod tests {
         // A skill that chooses itself drops "auto" targets.
         form.rows[3].target = "auto: best spot".into();
         assert!(form.rotation().unwrap()[3].get("target").is_none());
+        // Mining for the bars only for a bar with a goal.
+        let bar = RotRow::from_step(&json!({"skill": "Smithing", "target": "Iron Bar", "until": 50, "mine": true}), 0);
+        assert!(bar.mine && bar.extra.is_empty());
+        assert_eq!(bar.to_step(1).unwrap()["mine"], json!(true));
+        assert!(RotRow { target: "Iron Helmet".into(), ..bar }.to_step(1).unwrap().get("mine").is_none());
         // Anvil only without until.
         form.add_row();
         assert_eq!(form.rows.len(), 5);

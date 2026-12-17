@@ -87,7 +87,8 @@ pub fn combat_styles(rotation: &[Step]) -> BTreeSet<&'static str> {
 /// Platebody.
 pub fn bar_reserved(rotation: &[Step], tier: &str) -> bool {
     let bar = tier_bar(tier);
-    rotation.iter().filter(|a| a.is_enabled()).any(|a| {
+    // A step that mines its own ore keeps a stock to use: what gear takes is made again next round.
+    rotation.iter().filter(|a| a.is_enabled() && !crate::feeds::mines(a)).any(|a| {
         let named = a.rest.get("item").and_then(Value::as_str).or(a.target.as_deref()).unwrap_or("");
         similar(named, &bar) >= 0.9
     })
@@ -615,6 +616,7 @@ mod tests {
         assert!(bar_reserved(&r, "Mithril"));
         assert!(!bar_reserved(&r, "Iron")); // switched off
         assert!(!bar_reserved(&r, "Steel"));
+        assert!(!bar_reserved(&steps(r#"[{"skill":"Smithing","target":"Steel Bar","until":100,"mine":true}]"#), "Steel"));
     }
 
     #[test]

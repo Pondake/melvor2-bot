@@ -105,7 +105,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// Is `item` the goal of an enabled "until" step? Then it is a stockpile: never smelted away, also
     /// once the goal is reached (3,000 Iron Ore went into Iron Bars seven minutes after its goal was met).
     pub fn until_gathering(&self, item: &str) -> bool {
-        self.cfg.rotation.iter().any(|a| a.is_enabled() && a.rest.contains_key("until") && same_item(&until_item(a), item, 0.85))
+        // An ore of the supplies list is a stock too.
+        item.ends_with(" Ore") && crate::supplies::supplies(&self.cfg).iter().any(|s| s.item.eq_ignore_ascii_case(item)) || self.cfg.rotation.iter().any(|a| a.is_enabled() && a.rest.contains_key("until") && same_item(&until_item(a), item, 0.85))
     }
 
     /// The goal of the enabled until step on this item, if any (the largest when several).
@@ -205,7 +206,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let Some(st) = self.status.clone() else { return Ok(false) };
         let smithing = st.skill.as_deref() == Some("Smithing");
         let bar_like = st.detail.is_empty() || st.detail.contains("Bar") || st.detail.contains("Molten Glass");
-        if !self.smithy.smelting && smithing && bar_like && !self.cfg.rotation.iter().any(|a| a.skill == "Smithing") {
+        // The current step's own smelt (a rotation step or a supply) is no errand to wait for.
+        let own = self.current().skill == "Smithing";
+        if !self.smithy.smelting && smithing && bar_like && !own && !self.cfg.rotation.iter().any(|a| a.skill == "Smithing") {
             // A smelt that runs when the bot starts is left to finish; smithed gear is not (it would use
             // every bar and hold the rotation for hours).
             info!("smelting {} is running: letting it finish", if st.detail.is_empty() { "bars" } else { &st.detail });
@@ -247,7 +250,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// The smelting errand when due. True when a smelt started (the tick ends).
     pub(crate) fn smelt_errand(&mut self) -> Result<bool> {
         let every = self.sub_num("smelting", "check_minutes", 10.0) * 60.0;
-        if self.current().skill == "Smithing" || now() - self.smithy.last_check < every || now() < self.rs.smelt_rest_until {
+        if self.current().skill == "Smithing" || self.sub.is_some() || self.supply.is_some() || now() - self.smithy.last_check < every || now() < self.rs.smelt_rest_until {
             return Ok(false);
         }
         self.smithy.last_check = now();

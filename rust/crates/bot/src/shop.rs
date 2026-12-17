@@ -702,6 +702,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         };
         // What a supply step gathers stays up to its goal: Normal Logs were cut to 800 (Fletching, a
         // scarecrow stack, Ranching repairs) and then sold back down to 250.
+        let bar_steps: Vec<_> = self.cfg.rotation.iter().filter(|s| s.is_enabled()).chain(self.supply.iter().map(|s| &s.1)).filter(|s| crate::feeds::mines(s)).cloned().collect();
+        let ore_goals: Vec<(String, i64)> =
+            bar_steps.iter().filter_map(|s| self.step_feeds(s)).flat_map(|(_, f)| f).map(|f| (f.item.clone(), f.goal())).collect();
         let mut goals: Vec<(String, i64)> = vec![
             ("Coal".into(), self.sub_num("mining", "coal_goal", 400.0) as i64), // Coal feeds Steel and better bars
             ("Normal Log".into(), self.sub_num("ranching", "normal_logs", 100.0) as i64), // ranch repairs
@@ -722,6 +725,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     raise(item, n as i64);
                 }
             }
+        }
+        for s in crate::supplies::supplies(&self.cfg) {
+            raise(s.item, s.goal);
+        }
+        for (item, n) in ore_goals {
+            raise(item, n); // the ore a bar step mined
         }
         // Saving for a Shop item: never sell its materials.
         if let Some(gs) = self.cfg.rest.get("goals").and_then(Value::as_object) {

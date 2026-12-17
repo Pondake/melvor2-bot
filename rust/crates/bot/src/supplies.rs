@@ -1,8 +1,8 @@
 //! The supplies list (`config.json` > `supplies`): items the bank should never run out of, each with a minimum and a
-//! goal. It only watches: it warns when an item stays under its minimum or when the step that makes it brings nothing
-//! in, and it logs what a top-up between two steps would have done ("supplies: would top up ..."), counted per item in
-//! the state file. Nothing here starts an activity. A row may start topping up by itself only when those counts show
-//! that a main step went without the item.
+//! goal. The bot keeps them up by itself, also when no rotation step makes them: an item under its minimum gets a turn
+//! between two rotation steps (`Bot.supply`, a step made from the item's name) and is filled up to its goal, over several
+//! turns when one is not enough. At most one such turn between two steps, so the rotation goes on. A turn that brought
+//! nothing in rests the item for an hour.
 //!
 //! The same end-of-turn hook counts steps that fail round after round (`Bot::turn_over`): for two days Herblore made
 //! no potion while every round only logged a skip.
@@ -13,7 +13,7 @@ use melvor_game::bank::potion_base;
 use melvor_store::{Config, Step};
 use melvor_window::{FrameSource, InputTarget};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tracing::info;
 
 use crate::recipes::{ALL_POTIONS, all_potions_step, potion_id_base, potion_key};
@@ -29,6 +29,12 @@ const WARN_AGAIN: f64 = 24.0 * 3600.0;
 const MIN_ROUND: f64 = 30.0 * 60.0;
 /// A save older than this says nothing about the bank now.
 const SAVE_MAX_AGE: f64 = 600.0;
+/// Minutes a supply turn takes at most (scaled with the skill's level, as a rotation step's).
+const TURN_MINUTES: (i64, i64) = (10, 20);
+/// An item whose turn brought nothing in, or that the user skipped, rests this long.
+const REST: f64 = 3600.0;
+/// After a supply turn this long the next rotation step comes first.
+const REAL_TURN: f64 = 120.0;
 
 /// One row of the list.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,12 +72,46 @@ pub struct SupplyState {
     /// Rounds of the rotation in a row under the minimum.
     pub rounds: u32,
     pub rounds_warned: f64,
-    /// The trial: since when it counts, how often a top-up would have run, how often a fight or Thieving came
-    /// next (no top-up then), and how often a step was skipped for want of this item.
-    pub since: f64,
-    pub would: u32,
-    pub held: u32,
+    /// How often a step was skipped for want of this item.
     pub starved: u32,
+    /// It fell under its minimum and is being filled up to its goal.
+    pub filling: bool,
+    /// When its last own turn ended, and until when it rests after one that brought nothing in.
+    pub turn_at: f64,
+    pub rest_until: f64,
+}
+
+/// The step that makes `item` up to `goal`, from its name and (`recipe`: skill and category) the recipe index. None: the
+/// bot does not know how to get it.
+pub fn supply_step(item: &str, goal: i64, recipe: Option<(String, String)>) -> Option<Step> {
+    let item = item.trim();
+    let of = |skill: &str, target: String| json!({"skill": skill, "target": target, "until": goal, "minutes": [TURN_MINUTES.0, TURN_MINUTES.1]});
+    let step = if item.eq_ignore_ascii_case(ALL_POTIONS) || item.contains("Potion") {
+        of("Herblore", item.to_string())
+    } else if let Some(wood) = item.strip_suffix(" Log").or_else(|| item.strip_suffix(" Logs")) {
+        of("Woodcutting", format!("{wood} Tree"))
+    } else if item.ends_with(" Ore") || ["Coal", "Stone", "Rune Essence"].contains(&item) {
+        of("Mining", item.to_string())
+    } else if item.starts_with("Raw ") {
+        of("Fishing", item.to_string())
+    } else if item.ends_with(" Bar") {
+        let mut s = of("Smithing", item.to_string());
+        s["mine"] = json!(true);
+        s
+    } else {
+        let (skill, category) = recipe?;
+        let mut s = of(&skill, item.to_string());
+        s["only"] = json!(true);
+        s["categories"] = json!([category]);
+        s
+    };
+    serde_json::from_value(step).ok()
+}
+
+/// Which waiting supply goes first: the one whose own turn was longest ago, then the shortest for its minimum.
+/// (last turn, stock, minimum) each.
+fn supply_order(a: (f64, i64, i64), b: (f64, i64, i64)) -> std::cmp::Ordering {
+    a.0.total_cmp(&b.0).then((a.1 * b.2).cmp(&(b.1 * a.2)))
 }
 
 impl SupplyState {
@@ -202,13 +242,25 @@ pub struct SupplyNote {
     pub min: i64,
     pub goal: i64,
     pub low_kinds: Vec<String>,
-    /// The step that makes it ("Runecrafting Air Rune"), if the rotation has one.
+    /// What its own turn does ("Runecrafting Air Rune"); None when the bot does not know how to make it.
     pub source: Option<String>,
+    /// Under its minimum or being filled up from there, and until when it rests after a turn without result.
+    pub filling: bool,
+    pub rest_until: f64,
     pub rose_at: f64,
     pub rose_by: i64,
     pub fails: u32,
-    pub would: u32,
     pub starved: u32,
+}
+
+/// The supply turn that runs now, for the window.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SupplyTurn {
+    pub item: String,
+    /// The skill of its step.
+    pub skill: String,
+    pub have: Option<i64>,
+    pub goal: i64,
 }
 
 impl SupplyNote {
@@ -282,9 +334,6 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let Some(r) = self.read_supply(&s) else { continue };
             let source = makes(step, &s.item);
             let st = self.rs.supplies.entry(s.item.clone()).or_default();
-            if st.since == 0.0 {
-                st.since = t;
-            }
             st.look(r.total, source && end != TurnEnd::Idle && r.have < s.goal, t);
             if end == TurnEnd::Failed && !source && r.have < s.min && starved_by(&s.item, reason) {
                 st.starved += 1;
@@ -313,48 +362,95 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 continue;
             }
             let what = if r.low_kinds.is_empty() { format!("{} {}", s.item, r.have) } else { r.low_kinds.join(", ") };
-            let none = !self.cfg.rotation.iter().any(|a| a.is_enabled() && makes(a, &s.item));
-            let hint = if none { "; no step in the rotation makes it" } else { "" };
+            let none = self.step_for(&s).is_none() && !self.cfg.rotation.iter().any(|a| a.is_enabled() && makes(a, &s.item));
+            let hint = if none { "; the bot does not know how to make it" } else { "" };
             let text = format!("Supplies: under the minimum of {} for {} rounds: {what}{hint}", s.min, self.rs.supplies[&s.item].rounds);
             self.event("warn", &text);
         }
         self.save_state();
     }
 
-    /// A turn began: what a top-up before it would have done. Only logged and counted.
-    pub(crate) fn supplies_trial(&mut self) {
-        if self.rs.supply_trial_for == self.started_at {
-            return; // the same turn: a target check, or the bot was restarted
-        }
-        self.rs.supply_trial_for = self.started_at;
+    /// The step that makes a supply.
+    fn step_for(&self, s: &Supply) -> Option<Step> {
+        let index = &self.rs.recipe_index;
+        supply_step(&s.item, s.goal, index.items.get(&s.item).cloned().or_else(|| index.lookup(&s.item)))
+    }
+
+    /// The supply that gets the next turn, if one is short. Under its minimum an item starts to fill, up to its goal.
+    pub(crate) fn waiting_supply(&mut self) -> Option<(Supply, Step)> {
         if !self.save_is_fresh() {
-            return;
+            return None;
         }
-        let step = self.current().clone();
-        let mut low: Vec<(Supply, i64)> = Vec::new();
+        let t = now();
+        let mut waiting: Vec<((f64, i64, i64), Supply, Step)> = Vec::new();
         for s in supplies(&self.cfg) {
-            if let Some(r) = self.read_supply(&s)
-                && r.have < s.min
-                && !makes(&step, &s.item)
-            {
-                low.push((s, r.have));
+            let Some(r) = self.read_supply(&s) else { continue };
+            let st = self.rs.supplies.entry(s.item.clone()).or_default();
+            st.filling = r.have < s.min || (st.filling && r.have < s.goal);
+            let (order, ready) = ((st.turn_at, r.have, s.min), st.filling && t >= st.rest_until);
+            if ready && let Some(step) = self.step_for(&s) {
+                waiting.push((order, s, step));
             }
         }
-        // The shortest for its minimum first; one top-up between two steps.
-        low.sort_by(|a, b| (a.1 * b.0.min).cmp(&(b.1 * a.0.min)));
-        let Some((first, have)) = low.first() else { return };
-        let held = matches!(step.skill.as_str(), "Combat" | "Thieving");
-        let st = self.rs.supplies.entry(first.item.clone()).or_default();
-        if held {
-            st.held += 1;
-        } else {
-            st.would += 1;
+        waiting.sort_by(|a, b| supply_order(a.0, b.0));
+        waiting.into_iter().next().map(|(_, s, step)| (s, step))
+    }
+
+    /// Begin a supply turn when one is due; true when it stands in for the rotation now.
+    pub(crate) fn begin_supply(&mut self) -> bool {
+        let Some((s, step)) = self.waiting_supply() else { return false };
+        let have = self.read_supply(&s).map_or(0, |r| r.have);
+        info!("supplies: {} {have} of {} -> {} until {}", s.item, s.min, step_key(&step), s.goal);
+        self.event("supply", &format!("Supplies: {} is short ({have}), making it up to {}", s.item, s.goal));
+        self.supply_from = self.read_supply(&s).map(|r| r.total);
+        self.supply = Some((s.item, step));
+        true
+    }
+
+    /// A supply turn ended. True when it did real work: then the rotation's step comes first again.
+    pub(crate) fn supply_over(&mut self, item: &str, reason: &str) -> bool {
+        let t = now();
+        let long = t - self.supply_began > REAL_TURN;
+        let Some(s) = supplies(&self.cfg).into_iter().find(|s| s.item == item) else { return long };
+        self.save_read_at = 0.0;
+        let after = self.read_supply(&s);
+        let rose = match (self.supply_from.take(), &after) {
+            (Some(before), Some(r)) => r.total - before,
+            _ => 0,
+        };
+        let have = after.as_ref().map_or(0, |r| r.have);
+        let potions = s.item.eq_ignore_ascii_case(ALL_POTIONS);
+        let skipped = reason.contains("by the user");
+        let st = self.rs.supplies.entry(s.item.clone()).or_default();
+        st.turn_at = t;
+        // One turn makes every potion it can: what is still short lacks an ingredient, so it rests as well.
+        if skipped || rose <= 0 || potions {
+            st.rest_until = t + REST;
         }
-        let verdict = if held { "held, no top-up before" } else { "would top up before" };
-        let rest: Vec<&str> = low.iter().skip(1).map(|(s, _)| s.item.as_str()).collect();
-        let also = if rest.is_empty() { String::new() } else { format!("; also short: {}", rest.join(", ")) };
-        info!("supplies: {verdict} {}: {} {have} of {}, goal {}{also}", step_key(&step), first.item, first.min, first.goal);
+        if have >= s.goal {
+            st.filling = false;
+        }
+        let text = if skipped {
+            format!("Supplies: {} skipped, again in an hour at the earliest", s.item)
+        } else if rose <= 0 {
+            format!("Supplies: no {} came in ({reason}); again in an hour", s.item)
+        } else if potions {
+            let short = after.map(|r| r.low_kinds.join(", ")).filter(|k| !k.is_empty());
+            format!("Supplies: +{rose} potions{}", short.map_or(String::new(), |k| format!("; still short: {k}")))
+        } else {
+            format!("Supplies: {} +{rose}, now {have} of {}", s.item, s.goal)
+        };
+        self.event("supply", &text);
+        self.supply_notes_at = 0.0;
         self.save_state();
+        long
+    }
+
+    /// The supply turn for the window.
+    pub(crate) fn supply_turn(&mut self) -> Option<SupplyTurn> {
+        let (item, skill) = self.supply.as_ref().map(|s| (s.0.clone(), s.1.skill.clone()))?;
+        let s = supplies(&self.cfg).into_iter().find(|s| s.item == item)?;
+        Some(SupplyTurn { have: self.read_supply(&s).map(|r| r.have), goal: s.goal, item, skill })
     }
 
     /// The list for the window, worked out at most every 10 s (the window's snapshot is made every tick).
@@ -363,6 +459,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return self.supply_notes.clone();
         }
         self.supply_notes_at = now();
+        self.next_supply = self.waiting_supply().map(|(s, _)| s.item);
         let mut notes = Vec::new();
         for s in supplies(&self.cfg) {
             let r = self.read_supply(&s);
@@ -370,14 +467,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             notes.push(SupplyNote {
                 have: r.as_ref().map(|r| r.have),
                 low_kinds: r.map(|r| r.low_kinds).unwrap_or_default(),
-                source: self.cfg.rotation.iter().find(|a| a.is_enabled() && makes(a, &s.item)).map(step_key),
+                source: self.step_for(&s).as_ref().map(step_key),
+                filling: st.filling,
+                rest_until: st.rest_until,
                 item: s.item,
                 min: s.min,
                 goal: s.goal,
                 rose_at: st.rose_at,
                 rose_by: st.rose_by,
                 fails: st.fails,
-                would: st.would,
                 starved: st.starved,
             });
         }
@@ -408,6 +506,32 @@ mod tests {
         let got: Vec<(String, i64, i64)> = supplies(&cfg).into_iter().map(|s| (s.item, s.min, s.goal)).collect();
         assert_eq!(got, [("Air Rune".to_string(), 200, 1000), ("Willow Log".to_string(), 50, 50)]);
         assert!(supplies(&Config::default()).is_empty());
+    }
+
+    #[test]
+    fn a_step_for_every_kind_of_item() {
+        let key = |item: &str, recipe: Option<(&str, &str)>| {
+            supply_step(item, 100, recipe.map(|(s, c)| (s.to_string(), c.to_string()))).map(|s| step_key(&s))
+        };
+        assert_eq!(key("Normal Log", None).unwrap(), "Woodcutting Normal Tree");
+        assert_eq!(key("Rune Essence", None).unwrap(), "Mining Rune Essence");
+        assert_eq!(key("Raw Lobster", None).unwrap(), "Fishing Raw Lobster");
+        assert_eq!(key("all potions", None).unwrap(), "Herblore all potions");
+        assert_eq!(key("Mind Rune", Some(("Runecrafting", "Standard Runes"))).unwrap(), "Runecrafting Mind Rune");
+        assert!(key("Torn Sail", None).is_none());
+        let bar = supply_step("Adamantite Bar", 100, None).unwrap();
+        assert!(crate::feeds::mines(&bar) && makes(&bar, "Adamantite Bar"));
+        // Its own count ends the turn: the step counts the item itself.
+        for item in ["Normal Log", "Raw Lobster", "Coal", "Adamantite Bar"] {
+            assert_eq!(until_item(&supply_step(item, 5, None).unwrap()), item);
+        }
+    }
+
+    #[test]
+    fn the_longest_waiting_goes_first() {
+        let mut v = vec![("potions", (50.0, 0, 10)), ("mind", (0.0, 126, 200)), ("essence", (0.0, 0, 100))];
+        v.sort_by(|a, b| supply_order(a.1, b.1));
+        assert_eq!(v.iter().map(|x| x.0).collect::<Vec<_>>(), ["essence", "mind", "potions"]);
     }
 
     #[test]

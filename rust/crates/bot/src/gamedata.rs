@@ -16,7 +16,7 @@ use tracing::{info, warn};
 
 const APP_ID: u32 = 3218350;
 const GAME_EXE: &str = "Melvor2.exe";
-const CACHE_VERSION: u64 = 2;
+const CACHE_VERSION: u64 = 3;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// A Thieving NPC or stall as the game defines it.
@@ -94,6 +94,9 @@ pub struct GameData {
     pub spells: Vec<SpellData>,
     #[serde(default)]
     pub magic_weapons: Vec<MagicWeapon>,
+    /// Bar -> what one takes, the ore first: "Steel Bar" -> [("Iron Ore", n), ("Coal", n)].
+    #[serde(default)]
+    pub bars: BTreeMap<String, Vec<(String, i64)>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -198,10 +201,11 @@ pub fn load() -> Option<GameData> {
         let _ = std::fs::write(&cache, text);
     }
     info!(
-        "gamedata: {} thieving targets, {} spells, {} staves and wands read from the game",
+        "gamedata: {} thieving targets, {} spells, {} staves and wands, {} bars read from the game",
         data.thieving.len(),
         data.spells.len(),
-        data.magic_weapons.len()
+        data.magic_weapons.len(),
+        data.bars.len()
     );
     Some(data)
 }
@@ -341,7 +345,26 @@ pub fn parse(m: &[u8]) -> GameData {
         );
     }
     let (spells, magic_weapons) = parse_magic(m);
-    GameData { thieving, spells, magic_weapons }
+    GameData { thieving, spells, magic_weapons, bars: parse_bars(m) }
+}
+
+/// The smelting recipes: every bar and its ingredients.
+fn parse_bars(m: &[u8]) -> BTreeMap<String, Vec<(String, i64)>> {
+    let mut bars = BTreeMap::new();
+    let re = regex::bytes::Regex::new(r#""Category": "MelvorBase:Smelting""#).unwrap();
+    for c in re.find_iter(m) {
+        let Some(obj) = enclosing(m, c.start()) else { continue };
+        let name = display(&obj);
+        let Some(items) = obj.pointer("/Ingredients/Items").and_then(Value::as_array).filter(|_| name.ends_with(" Bar")) else { continue };
+        let items: Vec<(String, i64)> = items
+            .iter()
+            .filter_map(|i| Some((melvor_save::display_name(i.get("Item")?.as_str()?), i.get("Quantity")?.as_i64()?)))
+            .collect();
+        if !items.is_empty() {
+            bars.entry(name).or_insert(items);
+        }
+    }
+    bars
 }
 
 /// The level a requirement list asks of `skill` ("Magic"); None when it names none.
@@ -489,6 +512,17 @@ mod tests {
         assert_eq!((weapons[0].name.as_str(), weapons[0].level, weapons[0].two_handed), ("Test Wand", 1, false));
         assert_eq!(weapons[0].rune_bonus, vec![("AirRune".to_string(), -1)]);
         assert_eq!((weapons[1].level, weapons[1].two_handed, weapons[1].element.as_str()), (0, true, "Fire"));
+    }
+
+    #[test]
+    fn reads_the_bars() {
+        // Made-up names: the shape of the game's embedded data, none of its content.
+        let blob = br#"{"Id": "TestBar", "DisplayName": "Test Bar", "Category": "MelvorBase:Smelting", "Ingredients": {
+              "Items": [{"Item": "MelvorBase:TestOre", "Quantity": 2}, {"Item": "MelvorBase:Coal", "Quantity": 7}], "Currencies": []}}
+            {"Id": "TestGlass", "DisplayName": "Test Glass", "Category": "MelvorBase:Smelting", "Ingredients": {"Items": []}}"#;
+        let bars = parse_bars(blob);
+        assert_eq!(bars.len(), 1);
+        assert_eq!(bars["Test Bar"], vec![("Test Ore".to_string(), 2), ("Coal".to_string(), 7)]);
     }
 
     #[test]

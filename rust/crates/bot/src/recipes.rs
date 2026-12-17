@@ -453,6 +453,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                         std::thread::sleep(Duration::from_secs(5));
                         self.save_read_at = 0.0;
                         after = self.potion_stock().get(&key).copied().unwrap_or(0);
+                        self.publish();
                         if after >= before + n || (after <= before && now() - began > FIRST_BATCH) {
                             break;
                         }

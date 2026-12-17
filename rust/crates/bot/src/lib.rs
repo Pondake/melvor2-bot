@@ -28,6 +28,7 @@ mod activities;
 mod armour;
 mod combat;
 mod farm;
+mod feeds;
 mod fishing;
 pub mod gamedata;
 mod gear;
@@ -51,7 +52,7 @@ pub use combat::{FightLog, TooHard, food_budget_spent};
 pub use farm::RanchLandState;
 pub use makes::{INDEX_SKILLS, RecipeIndex};
 pub use recipes::{RECIPE_SKILLS, goal_level, recipe_order};
-pub use supplies::{SupplyNote, SupplyState};
+pub use supplies::{SupplyNote, SupplyState, SupplyTurn};
 pub use smithing::{BAR_ORDER, better_bars, ore_for_bar};
 pub use thieving::{ThiefSurvey, rank_survey};
 
@@ -154,6 +155,13 @@ pub struct Snapshot {
     pub seedless: Vec<String>,
     /// The status card's other facts, the Shop and the Ores tables.
     pub facts: view::Facts,
+    /// Per step: the ore a bar step mines first ("Adamantite Ore 12 / 150 (50 for the bars, 100 kept)").
+    pub feeds: Vec<Option<String>>,
+    /// The Mining turn (skill, target) a bar step does now, before its bars.
+    pub sub: Option<(String, String)>,
+    /// The supply that gets this turn instead of a rotation step, and the one that gets the next.
+    pub supply: Option<SupplyTurn>,
+    pub next_supply: Option<String>,
     /// The current step's "until" goal: (item, pieces in the bank, goal).
     pub until: Option<(String, Option<i64>, i64)>,
     /// The supplies list with what is in stock.
@@ -180,6 +188,16 @@ pub struct Cycle {
     pub target: String,
     pub started_at: f64,
     pub duration: f64,
+    /// The Mining turn a bar step was doing, and the inputs that had theirs.
+    #[serde(default)]
+    pub sub: Option<Step>,
+    #[serde(default)]
+    pub fed: Vec<String>,
+    /// The supply turn (item, step) that ran before the step at `idx`, with the stock it began from.
+    #[serde(default)]
+    pub supply: Option<(String, Step)>,
+    #[serde(default)]
+    pub supply_from: Option<i64>,
 }
 
 /// A journal line.
@@ -306,9 +324,6 @@ pub struct RustState {
     /// When the rotation last began a new round, for the supplies warnings.
     #[serde(default)]
     pub supply_round_at: f64,
-    /// The turn (its start) the supplies trial last counted: a restart resumes the same turn.
-    #[serde(default)]
-    pub supply_trial_for: f64,
     /// Farming tab -> gold price of its next plot for sale.
     #[serde(default)]
     pub plot_prices: BTreeMap<String, i64>,
@@ -462,6 +477,16 @@ pub struct Bot<S: FrameSource + InputTarget> {
     pub rs: RustState,
     state_path: Option<PathBuf>,
     pub idx: usize,
+    /// The Mining turn of a bar step (`feeds`): it stands in for the step while it runs.
+    sub: Option<Step>,
+    /// The inputs mined during this visit to the step.
+    fed: Vec<String>,
+    /// A supply (item, its step) that gets a turn before the rotation step at `idx`.
+    supply: Option<(String, Step)>,
+    /// The stock and the time it began with, and the supply whose turn is next.
+    supply_from: Option<i64>,
+    supply_began: f64,
+    next_supply: Option<String>,
     started_at: f64,
     duration: f64,
     picked_start: bool,
@@ -545,6 +570,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             status: None,
             rs,
             state_path,
+            sub: None,
+            fed: Vec::new(),
+            supply: None,
+            supply_from: None,
+            supply_began: 0.0,
+            next_supply: None,
             idx: 0,
             started_at: 0.0,
             duration: 0.0,
@@ -604,7 +635,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     pub fn current(&self) -> &Step {
-        &self.cfg.rotation[self.idx]
+        self.sub.as_ref().or(self.supply.as_ref().map(|s| &s.1)).unwrap_or(&self.cfg.rotation[self.idx])
+    }
+
+    /// Is there something else to go on to: another step, or a supply?
+    fn can_switch(&self) -> bool {
+        self.cfg.rotation.len() > 1 || self.supply.is_some() || !supplies::supplies(&self.cfg).is_empty()
     }
 
     pub fn save_state(&self) {
@@ -780,11 +816,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let (lo, mut hi) = minutes_range(self.current());
         self.duration = 0.0;
         self.user_pick.clear(); // a target the user chose by hand holds for one turn only
-        if self.current().rest.contains_key("until") {
+        if self.current().rest.contains_key("until") && self.sub.is_none() && self.supply.is_none() {
             hi = 0.0; // runs until the bank holds the goal; the tick checks the count
         }
         let (mut factor, mut level) = (1.0, None);
-        if hi > 0.0 && self.cfg.rotation.len() > 1 {
+        if hi > 0.0 && self.can_switch() {
             (factor, level) = self.level_factor(&self.current().clone());
             let floor = self.num("min_turn_minutes", 8.0).min(lo);
             let money = self.turn_money_factor();
@@ -806,8 +842,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     fn cycle(&self) -> Cycle {
-        let step = self.current();
+        let step = &self.cfg.rotation[self.idx];
         Cycle {
+            sub: self.sub.clone(),
+            fed: self.fed.clone(),
+            supply: self.supply.clone(),
+            supply_from: self.supply_from,
             idx: self.idx,
             skill: step.skill.clone(),
             target: step.target.clone().unwrap_or_default(),
@@ -830,12 +870,18 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             && step.target.clone().unwrap_or_default() == c.target
         {
             (self.idx, self.started_at, self.duration) = (c.idx, c.started_at, c.duration);
+            let parent = c.supply.as_ref().map_or(step, |s| &s.1);
+            (self.sub, self.fed) = (c.sub.filter(|_| feeds::mines(parent)), c.fed);
+            (self.supply, self.supply_from, self.supply_began) = (c.supply, c.supply_from, c.started_at);
             let left = match self.seconds_to_switch() {
                 Some(l) if l <= 0.0 => "its time is up".to_string(),
                 Some(l) => format!("{:.0} min left", l / 60.0),
                 None => "no time limit".into(),
             };
-            info!("resuming the rotation at step {} ({}), {left}", self.idx + 1, c.skill);
+            match &self.supply {
+                Some((item, _)) => info!("resuming the supply {item} ({}), before step {} ({}), {left}", step_key(self.current()), self.idx + 1, c.skill),
+                None => info!("resuming the rotation at step {} ({}), {left}", self.idx + 1, c.skill),
+            }
             (self.verify, self.failures, self.level) = (true, 0, None);
             self.flush_turn(); // count from here: the rest of a resumed turn had no loot line
             return;
@@ -852,14 +898,39 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.begin_activity();
     }
 
+    /// The rotation goes on: the bars after their ore, else a supply that is short, else the next step.
     fn next_activity(&mut self, reason: &str) -> Result<()> {
+        if self.cfg.rotation.len() == 1 && self.sub.is_none() && self.supply.is_none() && self.waiting_supply().is_none() {
+            if reason.ends_with("min done") {
+                self.begin_activity(); // the only step, and nothing is short: it just goes on
+                return Ok(());
+            }
+        }
         if self.fighting() {
             self.run_from_fight()?; // never leave a fight running unwatched
         }
         self.turn_over(&self.current().clone(), reason);
-        self.idx = (self.idx + 1) % self.cfg.rotation.len();
-        if self.idx == 0 {
-            self.round_over();
+        if self.sub.take().is_some() {
+            // The ore turn of a bar step is over: now the bars, from what came in.
+            info!("switch ({reason}) -> {} {}", self.current().skill, step_target(self.current()));
+            self.begin_activity();
+            return self.try_start();
+        }
+        self.fed.clear();
+        // After a supply turn that took its time the step it stood before comes first, so the rotation never waits long.
+        let mut supply_may = true;
+        if let Some((item, _)) = self.supply.take() {
+            supply_may = !self.supply_over(&item, reason);
+        } else {
+            self.idx = (self.idx + 1) % self.cfg.rotation.len();
+            if self.idx == 0 {
+                self.round_over();
+            }
+        }
+        if supply_may && self.begin_supply() {
+            self.supply_began = now();
+            self.begin_activity();
+            return self.try_start();
         }
         info!("switch ({reason}) -> {}", self.current().skill);
         self.begin_activity();
@@ -929,6 +1000,21 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.last_reselect = now();
             return Ok(false);
         }
+        if self.sub.is_none() && feeds::mines(&step) {
+            if let Some(sub) = self.feed_step(&step) {
+                self.sub = Some(sub);
+                self.begin_activity();
+                return self.start_current();
+            }
+            if let Some((short, feeds)) = self.step_feeds(&step)
+                && feeds::bars_now(short, &feeds) == 0
+            {
+                let lacks: Vec<&str> = feeds.iter().filter(|f| f.short()).map(|f| f.item.as_str()).collect();
+                self.skip_reason = format!("no {} for {target}", lacks.join(" or "));
+                self.last_reselect = now();
+                return Ok(false);
+            }
+        }
         let ok = if grid(skill).is_some() {
             let target = if let Some(saving) = self.goal_target(&step, &target) {
                 saving // a Shop goal's material, or Normal Logs for the ranch
@@ -987,6 +1073,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     fn try_start(&mut self) -> Result<()> {
         self.skip_reason.clear();
+        self.publish(); // a start can take minutes (potions are made in it): the window shows the new turn from here
         // Between two fights nothing has to wait: the farm, the fences and the mill get their turn here, also when
         // the monsters of the rotation are too strong to leave alone.
         if self.current().skill == "Combat" && !self.fighting() {
@@ -1000,7 +1087,6 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.save_state();
             }
             self.last_skips.remove(&key);
-            self.supplies_trial();
             let doing = match self.target_name.as_str() {
                 "" => self.current().skill.clone(),
                 t => format!("{}: {t}", self.current().skill),
@@ -1011,7 +1097,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             return Ok(());
         }
-        let rotation = self.cfg.rotation.len();
+        // Every step and every supply may be skipped once before the bot waits a minute.
+        let rotation = self.cfg.rotation.len() + supplies::supplies(&self.cfg).len();
         if !self.skip_reason.is_empty() && rotation > 1 {
             // Not a failure: this activity has nothing to do right now. Move on at once.
             let reason = self.skip_reason.clone();
@@ -1094,7 +1181,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if !self.picked_start {
             self.pick_start(&st);
         }
-        if self.ctl.skip.swap(false, Ordering::SeqCst) && self.cfg.rotation.len() > 1 {
+        if self.ctl.skip.swap(false, Ordering::SeqCst) && self.can_switch() {
             let text = format!("Skipped the rest of {} (your button)", self.current().skill);
             self.event("activity", &text);
             return self.next_activity("skipped by the user");
@@ -1119,11 +1206,29 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(());
         }
         if self.current().rest.contains_key("until")
-            && self.cfg.rotation.len() > 1
+            && self.can_switch()
             && let Some((have, goal)) = self.until_reached(&self.current().clone())
         {
             let item = until_item(self.current());
             return self.next_activity(&format!("{have} {item}, goal {goal} reached"));
+        }
+        // A bar step stops at the ore that other rows keep. With little to go the errands wait, for the bars and for the
+        // ore mined for them: a nine-minute round would make 200 bars or 150 ore too many.
+        let mut nearly_done = false;
+        if let Some(ore) = self.sub.clone().or_else(|| self.supply.as_ref().map(|s| s.1.clone()).filter(|s| s.skill != "Herblore" && s.skill != "Smithing")) {
+            self.read_save(5.0);
+            let goal = ore.rest.get("until").and_then(Value::as_i64).unwrap_or(0);
+            nearly_done = self.stock_count(&until_item(&ore)).is_some_and(|have| goal - have < 150);
+        }
+        if self.sub.is_none() && feeds::mines(self.current()) && st.skill.as_deref() == Some("Smithing") {
+            self.read_save(5.0);
+            if let Some((short, feeds)) = self.step_feeds(&self.current().clone()) {
+                let bars = feeds::bars_now(short, &feeds);
+                if bars == 0 {
+                    return self.next_activity("ore down to the reserve");
+                }
+                nearly_done = bars < 300;
+            }
         }
         if self.duration > 0.0 && t - self.started_at >= self.duration {
             return self.next_activity(&format!("{:.0} min done", self.duration / 60.0));
@@ -1204,6 +1309,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             if self.fighting() {
                 self.farm_errand()?;
             }
+            return Ok(());
+        }
+        if nearly_done && !self.verify {
             return Ok(());
         }
         // The errands come after the activity: smithy, farm and ranch, shop.
@@ -1305,7 +1413,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let steps = self.cfg.rotation.clone();
         let notes = steps.iter().map(|s| self.step_note(s)).collect();
         // The current "until" step: the window's bar shows how far the bank is (Python `_update_overview`).
-        let until = steps.get(self.idx).and_then(|s| {
+        let feeds = steps.iter().map(|s| self.feed_note(s)).collect();
+        let until = Some(self.current().clone()).and_then(|s| {
+            let s = &s;
             let goal = s.rest.get("until").and_then(Value::as_i64).filter(|g| *g > 0)?;
             let item = until_item(s);
             (!item.is_empty()).then(|| (item.clone(), self.bank_count(&item), goal))
@@ -1337,6 +1447,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             seedless: self.g.farm.seedless_crops.iter().cloned().collect(),
             facts: self.facts(true),
             until,
+            feeds,
+            supply: self.supply_turn(),
+            next_supply: self.next_supply.clone(),
+            sub: self.sub.as_ref().map(|s| (s.skill.clone(), step_target(s))),
             supplies: self.supply_notes(),
         };
         if let Ok(mut v) = self.view.lock() {
@@ -1393,6 +1507,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.cfg = cfg;
         if self.idx >= self.cfg.rotation.len() {
             self.idx = 0;
+        }
+        if changed {
+            (self.sub, self.supply) = (None, None);
+            self.fed.clear();
         }
         if changed && self.picked_start {
             self.begin_activity(); // new durations take effect now

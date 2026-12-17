@@ -169,14 +169,16 @@ behaviour they describe holds for the Rust bot.
   next Ranged turn sees "Combat Style Magic" in the stats tab (`combat_style`) and puts the bow back (`check_bow`).
   A worn wand leaves a 0 placeholder in the bank: that counts as owned. Ranged and Magic steps fight the fixed monster
   (`combat.area` / `combat.monster`), not the Slayer task, and their turn length follows their own level.
-- Supplies list (`supplies.rs`, Settings > Supplies, config `supplies`: item, min, goal; "all potions" = the scarcest
-  potion of the skills the rotation trains): it only watches. The journal warns when an item is under its minimum for two
-  rounds, when three turns of its step brought nothing in, and when any step failed three times in a row (`turn_over`
-  sorts the reasons a step ends with in `turn_end`: a new skip reason that is no failure belongs in its `IDLE` list).
-  Trial since 2026-12-16: `supplies: would top up before ...` in the log and `would` / `held` / `starved` per item in
-  the state say what a top-up between two steps would have done. A row may top up by itself only when `starved` is over
-  1 after 7 days, at most 5 minutes a time and 10% of a round, never before a fight or Thieving, and its rotation step
-  goes in the same change (both would make it twice). Not a second rotation, and never interrupting a step.
+- Supplies list (`supplies.rs`, under the rotation in Settings, config `supplies`: item, min, goal; "all potions" = the
+  scarcest potion of the skills the rotation trains): the bot fills it by itself since 2026-12-17 (the user's decision; before
+  that it only watched). An item under its minimum gets a turn of 10-20 min between two rotation steps, up to its goal
+  (`Bot.supply`, the step from `supply_step`: item name -> skill, else the recipe index), also when no rotation step makes it.
+  After a real turn the rotation's step comes first, and a turn that brought nothing in rests the item for an hour. `idx`
+  stays at the step the turn stands before: use `current()` for what runs. Supplies are never sold below their goal, and
+  ore in the list counts like an ore row for the bars (`feeds::kept`). `turn_over` sorts the reasons a step ends with in
+  `turn_end`: a new skip reason that is no failure belongs in its `IDLE` list.
+- The sidebar names the list (tag Rotation or Supplies), the item and how far it is (`lane_text`); `publish` also runs when
+  a turn starts, because a start can take minutes.
 - Recipe counts at UI scale 0.73: "1K / 1" read as "1K/l" or not at all, so Air, Mind and Body Rune and half of the
   potions were missing from the list and the step was skipped as "nothing to make". `count_below` takes a lone l after
   the slash as 1 and then reads plain crops, two equal reads deciding. To see which read fails: `--example recipe_lines`
@@ -202,6 +204,12 @@ behaviour they describe holds for the Rust bot.
 - A fight may wait for the farm only with a known max hit (`fight_may_wait`). A weak monster has no marker on the HP bar,
   so it comes from its stats panel (`learn_max_hit`); the farm, ranch and mill are also tended before each Combat turn.
   HP only has to be above the auto-eat line (`auto_eat_covers`): it does not regenerate, so 60% was rarely met.
+- A bar step may mine its own ore (`feeds.rs`, `"mine": true` on a Smithing until step on a bar; the line under its row
+  in Settings): a Mining turn (`Bot.sub`, at most 20-30 min) stands in for the step until the ore for the bars still
+  short is in, then the bars are smelted. What Mining rows of their own keep comes on top and is never smelted ("Bar until
+  50" + "Ore until 100" = 150 ore, 100 stay). Ingredients come from the game's data (`gamedata` "bars"), so Coal counts
+  too. Such bars are a stock to use: `bar_reserved` lets armour take them. `current()` is the Mining step while it runs;
+  use `cfg.rotation[idx]` for the step itself.
 - Following the Slayer task during a fight goes by the save's monster name (`other_monster`): the status bar check took
   "Mind Golbin" for "Golbin Ambusher" (both hold "Golbin") and fought on for 17 minutes without a Slayer kill.
 - The armour check asks the save first (`gear_absent`): a bank search for a piece that is not there clicks every result
