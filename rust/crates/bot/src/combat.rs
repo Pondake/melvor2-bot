@@ -78,6 +78,8 @@ pub struct CombatRun {
     pub worst_drop: i64,
     pub fight: Option<FightLog>,
     pub slayer_read_at: f64,
+    /// The task last jumped to during a fight, and when: one jump per task, not one per look.
+    pub jumped: (String, f64),
     pub vitals: Option<Vitals>,
     pub last_emergency: f64,
     /// "Air Strike with Air Wand": the journal names a Magic setup once.
@@ -828,17 +830,22 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.combat.slayer_read_at = now(); // not every look: reading costs time the fight does not wait for
             if let Some(task) = self.g.slayer_task()? {
                 self.note_task(&task);
-                let detail = self.status.as_ref().filter(|st| st.skill.as_deref() == Some("Combat")).map(|st| st.detail.clone());
-                let first = task.0.split_whitespace().next().unwrap_or("").to_lowercase();
-                if let Some(detail) = detail.filter(|d| !d.is_empty())
-                    && !detail.to_lowercase().contains(&first)
-                    // A cut status read ("Slime", "IL") is no other monster: it made a jump every 45 s.
-                    && detail.trim().len() >= 4
-                    && !task.0.to_lowercase().contains(&detail.trim().to_lowercase())
-                    && similar(&detail, &task.0) < 0.6
+                self.read_save(15.0);
+                let saved = self
+                    .save
+                    .as_ref()
+                    .map(|s| &s.header)
+                    .filter(|h| now() - h.written_unix < 60.0 && h.active_entity == "Combat" && !h.active_action.is_empty())
+                    .map(|h| h.active_action.clone());
+                let seen = self.status.as_ref().filter(|st| st.skill.as_deref() == Some("Combat")).map(|st| st.detail.clone());
+                let exact = saved.is_some();
+                if let Some(fight) = saved.or(seen)
+                    && other_monster(&fight, &task.0, exact)
+                    && (self.combat.jumped.0 != task.0 || now() - self.combat.jumped.1 > 600.0)
                     && self.combat_hard(&task.0).is_none()
                 {
-                    info!("combat: fighting {detail} but the Slayer task is {} -> jump", task.0);
+                    info!("combat: fighting {fight} but the Slayer task is {} -> jump", task.0);
+                    self.combat.jumped = (task.0.clone(), now());
                     if self.g.jump_to_enemy()? {
                         self.target_name = task.0.clone();
                     }
@@ -872,6 +879,21 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 }
 
+/// Is the monster fought another one than the Slayer task's? `exact`: the name is the save's, so complete: "Golbin" is
+/// not "Mind Golbin" and "Mind Golbin" not "Golbin Ambusher" (both fights went on for nothing after the task was done).
+/// A name from the status bar can be cut ("Slime", "IL"): only a clearly different one counts.
+pub fn other_monster(fight: &str, task: &str, exact: bool) -> bool {
+    let (f, t) = (fight.trim().to_lowercase(), task.trim().to_lowercase());
+    if t.len() < 3 {
+        return false;
+    }
+    if exact {
+        return similar(&f, &t) < 0.85;
+    }
+    let first = t.split_whitespace().next().unwrap_or("");
+    f.len() >= 4 && !f.contains(first) && !t.contains(&f) && similar(&f, &t) < 0.6
+}
+
 /// The Slayer master task a Ranged or Magic turn fights: Fight Now green, not Melee's task, not too strong, not
 /// finished; the master fought longest ago first.
 pub fn pick_master(
@@ -892,6 +914,17 @@ pub fn pick_master(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_next_task_is_another_monster() {
+        use super::other_monster;
+        assert!(other_monster("Golbin", "Mind Golbin", true));
+        assert!(other_monster("Mind Golbin", "Golbin Ambusher", true));
+        assert!(other_monster("Red Slime", "Blue Slime", true));
+        assert!(!other_monster("Rainbow Slime", "Rainbow Slirne", true));
+        assert!(!other_monster("Slime", "Rainbow Slime", false)); // a cut status read
+        assert!(other_monster("Evil Plant", "Mind Golbin", false));
+    }
 
     #[test]
     fn the_farm_does_not_wait_for_full_hp() {

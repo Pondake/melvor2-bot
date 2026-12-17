@@ -181,10 +181,14 @@ fn restore_hours(secs: f64, old: &[f64], now: f64) -> Option<f64> {
     if secs >= 3600.0 || left.iter().any(|l| (l - secs).abs() <= SLACK) {
         return None;
     }
-    left.into_iter().find(|l| {
-        let hours = ((l - secs) / 3600.0).round();
-        hours >= 1.0 && (l - secs - hours * 3600.0).abs() <= SLACK
-    })
+    let off = |l: &f64| ((l - secs) / 3600.0 - ((l - secs) / 3600.0).round()).abs() * 3600.0;
+    left.into_iter().filter(|l| l - secs > 1800.0 && off(l) <= SLACK).min_by(|a, b| off(a).total_cmp(&off(b)))
+}
+
+/// Did a plot of this tab get ripe while the bot looked at it? Its harvest pass came seconds too early and its timer is
+/// gone: forgotten, with the sidebar badge muted, two herb plots waited for the next plot's timer.
+fn ripened_meanwhile(before: &[f64], read_secs: &[f64], now: f64) -> bool {
+    before.iter().any(|at| (at - now).abs() <= 20.0 && !read_secs.iter().any(|s| (now + s - at).abs() < 60.0))
 }
 
 /// (remembered ready times still ahead and not read again now, ready times read now), all in Unix seconds.
@@ -451,6 +455,10 @@ impl<S: FrameSource> Game<S> {
                 seen.push(format!("{}m is {}m without its hours", (*secs / 60.0).floor(), (full / 60.0).floor()));
                 *secs = full;
             }
+        }
+        if ripened_meanwhile(self.farm.tab_timers.get(tab).map_or(&[][..], |v| v), &found, now) {
+            seen.push("one got ripe just now".into());
+            self.farm.next_ready = Some(0.0);
         }
         let (kept, read) = keep_unread_timers(self.farm.tab_timers.get(tab).map_or(&[][..], |v| v), &found, now);
         for at in &kept {
@@ -848,10 +856,20 @@ mod tests {
     }
 
     #[test]
+    fn ripe_during_the_visit() {
+        let now = 1000.0;
+        assert!(ripened_meanwhile(&[now - 4.0, now + 900.0], &[900.0], now));
+        assert!(!ripened_meanwhile(&[now - 90.0], &[], now)); // ripe before the visit: harvested
+        assert!(!ripened_meanwhile(&[now + 15.0], &[12.0], now)); // still growing, and read
+    }
+
+    #[test]
     fn lost_hours_come_back() {
         let now = 1000.0;
         let old = [now + 613.0 * 60.0, now + 45.0 * 60.0];
         assert_eq!(restore_hours(13.0 * 60.0, &old, now), Some(613.0 * 60.0));
+        let near = [now + 74.0 * 60.0, now + 553.0 * 60.0]; // the closest to whole hours wins
+        assert_eq!(restore_hours(13.0 * 60.0, &near, now), Some(553.0 * 60.0));
         assert_eq!(restore_hours(45.0 * 60.0, &old, now), None); // known as it is
         assert_eq!(restore_hours(20.0 * 60.0, &old, now), None); // a new plot
         assert_eq!(restore_hours(613.0 * 60.0, &old, now), None);

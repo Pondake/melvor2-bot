@@ -202,6 +202,8 @@ behaviour they describe holds for the Rust bot.
 - A fight may wait for the farm only with a known max hit (`fight_may_wait`). A weak monster has no marker on the HP bar,
   so it comes from its stats panel (`learn_max_hit`); the farm, ranch and mill are also tended before each Combat turn.
   HP only has to be above the auto-eat line (`auto_eat_covers`): it does not regenerate, so 60% was rarely met.
+- Following the Slayer task during a fight goes by the save's monster name (`other_monster`): the status bar check took
+  "Mind Golbin" for "Golbin Ambusher" (both hold "Golbin") and fought on for 17 minutes without a Slayer kill.
 - The armour check asks the save first (`gear_absent`): a bank search for a piece that is not there clicks every result
   twice, and the check took 16 minutes. At UI scale 0.659 the Sell block's "All"
   reads as "AJI" and its header as "sell Item": check a frame with `--example bank_panel`.
