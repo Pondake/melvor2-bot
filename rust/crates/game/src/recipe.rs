@@ -702,7 +702,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
 
     /// Unlocked recipes of one Cooking category (page already open), with ingredients in the bank.
     pub fn cooking_recipes(&mut self, category: &str) -> Result<Vec<Recipe>> {
-        // One read missed "Basic Food" between the others every time (UI scale 0.659): nothing was cooked for days.
+        // One read missed "Basic Food" between the others three turns in a row (UI scale 0.659): nothing was cooked.
         if let Some(cat) = find(&self.read_union(0.10, 0.08, 0.335, 0.70)?, category, 0.85).cloned() {
             self.click(&cat, &format!("cooking category {category}"), PAGE_SETTLE, false)?;
         } else if !self.category_shown(category)? {
