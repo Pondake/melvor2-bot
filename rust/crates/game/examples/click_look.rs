@@ -3,6 +3,8 @@
 //! bot does not handle yet.
 //!
 //!   cargo run --release -p melvor-game --example click_look -- <page> <prefix> [x,y ...]
+//!
+//! The page "Shop:Fishing" is a category of the Shop.
 
 use anyhow::{Context, Result, bail};
 use melvor_game::Game;
@@ -16,7 +18,15 @@ fn main() -> Result<()> {
     let prefix = args.get(1).context("prefix")?;
     let mut g = Game::new(GameWindow::default())?;
     println!("ui scale: {:.3}", g.ui()?);
-    let opened = if page == "Combat" { g.open_combat()? } else if page == "-" { true } else { g.open_skill(page)? };
+    let opened = if let Some(category) = page.strip_prefix("Shop:") {
+        g.open_shop_category(category, 1.2)?
+    } else if page == "Combat" {
+        g.open_combat()?
+    } else if page == "-" {
+        true
+    } else {
+        g.open_skill(page)?
+    };
     if !opened {
         bail!("{page} did not open");
     }

@@ -40,6 +40,10 @@ re!(CATEGORY_TAIL, r"\s*[^A-Za-z&\s]+\s*$");
 re!(JUMP_TO, r"\bto:\s*$");
 re!(SPACE, r"\s");
 
+/// Where the cards start, as a part of the width. At UI scale 0.659 a read from 0.22 cut the first column ("mant Reel",
+/// "hing Level 45"), so its card was read but never found again to buy it. Sidebar text lies too far from a card to count.
+pub const CARDS_X: f64 = 0.15;
+
 /// Where the card area ends, as a fraction of the frame height (the status bar starts below it).
 const CARD_AREA_BOTTOM: f64 = 0.905;
 
@@ -272,7 +276,7 @@ fn mode(values: &[i64]) -> Option<i64> {
     best.map(|(v, _)| v)
 }
 
-/// Upgrade cards in the lines of an open Shop category (read from 0.22 of the width, 0.10 to 0.97 of
+/// Upgrade cards in the lines of an open Shop category (read from `CARDS_X` of the width, 0.10 to 0.97 of
 /// the height). `scales` are the OCR scales of the fallback strip read.
 pub fn parse_cards(
     ocr: &Ocr,
@@ -453,7 +457,7 @@ impl<S: FrameSource> Game<S> {
     pub fn shop_cards(&mut self, category: &str) -> Result<Vec<ShopEntry>> {
         let px = self.px_fn()?;
         let scales = [self.ocr_scale(2.5)?, self.ocr_scale(3.5)?];
-        let lines = self.read_union(0.22, 0.10, 1.0, 0.97)?;
+        let lines = self.read_union(CARDS_X, 0.10, 1.0, 0.97)?;
         let img = self.frame()?;
         parse_cards(&self.ocr, &img, &lines, category, &px, scales)
     }
@@ -461,7 +465,7 @@ impl<S: FrameSource> Game<S> {
     /// The card of `name` in the open Shop category, when it is wholly on screen. Reads only.
     pub fn shop_item_card(&mut self, name: &str) -> Result<Option<ShopItem>> {
         let px = self.px_fn()?;
-        let lines = self.read_union(0.22, 0.06, 1.0, 0.97)?;
+        let lines = self.read_union(CARDS_X, 0.06, 1.0, 0.97)?;
         let img = self.frame()?;
         Ok(parse_item_card(&self.ocr, &img, &lines, name, &px))
     }
@@ -506,7 +510,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
     }
 
     /// Open the Shop and one of its categories. False when either is not found.
-    fn open_shop_category(&mut self, category: &str, settle: f64) -> Result<bool> {
+    pub fn open_shop_category(&mut self, category: &str, settle: f64) -> Result<bool> {
         if !self.open_shop()? {
             return Ok(false);
         }
@@ -544,7 +548,9 @@ impl<S: FrameSource + InputTarget> Game<S> {
             return Ok(false);
         }
         let px = self.px_fn()?;
-        let lines = self.read_union(0.22, 0.10, 1.0, 0.97)?;
+        let mut lines = self.read_union(CARDS_X, 0.10, 1.0, 0.97)?;
+        // A Buy button that can be pressed is bright green: page-wide OCR misses its text, as with "Plant".
+        lines.extend(self.green_buttons(CARDS_X, 0.10, 1.0, 0.97)?);
         let mut seen: Vec<String> = Vec::new();
         for limit in lines.iter().filter(|ln| is_buy_limit(&ln.text)) {
             // The buy button is the last line of a card, about 417 reference px under "Buy limit"; the next
@@ -566,7 +572,11 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     continue;
                 }
             }
-            let Some(buy) = card.iter().find(|ln| is_action_button(&ln.text, "Buy")) else { continue };
+            let Some(buy) = card.iter().find(|ln| is_action_button(&ln.text, "Buy")) else {
+                warn!("shop: no Buy button read on the card of {}", entry.name);
+                self.keep_picture("buy_failed.png");
+                continue;
+            };
             // 2.5 s was not always enough: Slayer Loadout was "bought" eight times and never got.
             self.hold(buy, &format!("buy {}", entry.name), 4.0, true)?;
             if self.dry_run {
@@ -574,7 +584,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
             }
             pause(1.2);
             // Bought: the card leaves the page (purchased ones are hidden) or its buy limit goes up.
-            let after = self.read_union(0.22, 0.10, 1.0, 0.97)?;
+            let after = self.read_union(CARDS_X, 0.10, 1.0, 0.97)?;
             let same = after.iter().find(|ln| {
                 (ln.cy() - limit.cy()).abs() < px(20.0)
                     && (ln.cx() - limit.cx()).abs() < px(60.0)

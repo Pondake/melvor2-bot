@@ -8,7 +8,7 @@
 //! `--chips` reads a crop of the cost strip only (as `logs/grain_chips.png`), at the tuned scale.
 
 use anyhow::{Context, Result};
-use melvor_game::shop::{cost_chips, read_chips};
+use melvor_game::shop::{CARDS_X, cost_chips, read_chips};
 use melvor_game::{Game, TUNED_SCALE};
 use melvor_ocr::Ocr;
 use melvor_window::{ImageSource, py_round, set_dpi_aware};
@@ -34,7 +34,9 @@ fn main() -> Result<()> {
     println!("ui scale: {:.3} (measured {:?})", g.ui()?, g.measured_scale);
     println!("gold (top bar): {:?}", g.read_gold()?);
     if std::env::var_os("SHOP_LINES").is_some() {
-        for ln in g.read_union(0.22, 0.10, 1.0, 0.97)? {
+        let mut lines = g.read_union(CARDS_X, 0.10, 1.0, 0.97)?;
+        lines.extend(g.green_buttons(CARDS_X, 0.10, 1.0, 0.97)?);
+        for ln in lines {
             println!("line cx {} cy {} h {}: {:?}", ln.cx(), ln.cy(), ln.h, ln.text);
         }
     }
