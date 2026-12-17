@@ -197,6 +197,9 @@ behaviour they describe holds for the Rust bot.
   as "25/530" was believed (ten needless meals) and no auto-eat line was read. The bar's ends hold at any UI scale
   (`same_bar`). Check a saved frame with `--example hp_bar`. The recipe card gave "Mthril" for Mithril Arrowtips, so no
   arrows were made and the quiver ran dry: `whole_input`.
+- Magic spends the strong spell first (`turn_damage`): out of runes the turn goes on with the next one. A whole turn of
+  Air Strike gave 4,400 Magic xp an hour while runes for 144 Air Waves lay in the bank.
+- Gear names need the same first word (`same_gear`): a worn Fire Battlestaff counted as the Air Battlestaff.
 - The running monster comes from the save header (`name_fight`): a finished Slayer task goes on with the next one by
   itself, and the status bar cuts names ("IL"). Rainbow Slime ate the food and Blue Slime was kept out for a day.
 - Max HP in a fight is checked against the Hitpoints level (`hp_max_level`): "25/50" at 530 came back three times.

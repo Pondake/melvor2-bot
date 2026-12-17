@@ -739,7 +739,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let out = many && !self.g.dry_run && self.out_of_shots();
         if self.combat.fight.is_some() && many && !self.g.dry_run && (out || self.fight_stalled()) {
             let left = self.started_at + self.duration - now();
-            let again = self.combat.stalled_turn != self.started_at && self.duration > 0.0 && left > 300.0;
+            // Out of runes or arrows may happen more than once in a turn: each start takes a kind that is there.
+            let again = (out || self.combat.stalled_turn != self.started_at) && self.duration > 0.0 && left > 300.0;
             if out {
                 info!("combat: out of arrows or runes against {monster}");
             } else {
@@ -750,7 +751,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.ranged.ammo_at = 0.0; // look at the arrows again
             if again {
                 // The start picks a spell the runes allow, or arrows that are there.
-                self.combat.stalled_turn = self.started_at;
+                if !out {
+                    self.combat.stalled_turn = self.started_at;
+                }
                 self.try_start()?;
             } else {
                 self.next_activity(if out { "out of arrows or runes" } else { "the fight did no damage" })?;

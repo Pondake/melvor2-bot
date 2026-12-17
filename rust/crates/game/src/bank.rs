@@ -21,7 +21,7 @@ use tracing::{info, warn};
 
 use crate::nav::PAGE_SETTLE;
 use crate::small::parse_amount;
-use crate::text::{find, norm, similar};
+use crate::text::{find, norm, same_item, similar};
 use crate::Game;
 
 /// Left edge of the bank's item panel (Selected Item), as a share of the width. At 2140 px wide the
@@ -175,9 +175,9 @@ pub fn upgraded(name: &str) -> bool {
 
 /// Same piece of gear, and both upgraded or both not: "Mithril Boots" and "Mithril Boots (u)" score
 /// 0.93 as text, and the bot would put the normal pair on over the upgraded one. Python's default
-/// `cut` is 0.85.
+/// `cut` is 0.85. The first word must fit too: a worn Fire Battlestaff counted as the Air Battlestaff.
 pub fn same_gear(a: &str, b: &str, cut: f64) -> bool {
-    upgraded(a) == upgraded(b) && similar(a, b) >= cut
+    upgraded(a) == upgraded(b) && same_item(a, b, cut)
 }
 
 /// Is a search result with this title the item `name`? Close text is not enough: "Mithril Arrowtips" scores 0.9
@@ -1118,6 +1118,8 @@ mod tests {
         assert!(upgraded("Mithril Boots (u"));
         assert!(!upgraded("Mithril Boots"));
         assert!(!same_gear("Mithril Boots", "Mithril Boots (u)", 0.85));
+        assert!(!same_gear("Fire Battlestaff", "Air Battlestaff", 0.85));
+        assert!(same_gear("Fireflies in aJar (Combat)", "Fireflies in a Jar (Combat)", 0.85));
         assert!(same_gear("Mithril Boots (u)", "Mithril Boots (u)", 0.85));
     }
 

@@ -49,10 +49,35 @@ fn casts(cost: &[(String, i64)], have: &BTreeMap<String, i64>) -> i64 {
         .unwrap_or(i64::MAX)
 }
 
-/// The best standard spell the Magic level allows with runes for at least `want_casts` (the whole turn), and the
+/// Changing spell and weapon when the runes run out takes about as long as this many casts.
+const SWITCH_CASTS: i64 = 30;
+
+/// The damage of a turn of `want` casts that starts with `first`: its own casts, then the best spell the runes left
+/// allow. Out of runes the turn goes on with another spell (`out_of_shots`), so a strong spell need not last: Air
+/// Strike won a 28-minute turn from Air Wave with runes for 144 casts at three times the max hit.
+fn turn_damage(first: &MagicPlan, all: &[MagicPlan], have: &BTreeMap<String, i64>, want: i64, min_casts: i64) -> f64 {
+    let hit = |p: &MagicPlan| p.spell.max_hit.max(1.0);
+    let used = first.casts.min(want);
+    let mut left = have.clone();
+    for (rune, n) in cost_with(&first.spell, &first.weapon) {
+        if let Some(h) = left.get_mut(&rune) {
+            *h -= n * used;
+        }
+    }
+    // The bot starts again with more than 5 minutes left only, about 100 casts.
+    let rest = if want - used > 100 { want - used - SWITCH_CASTS } else { 0 };
+    let next = all
+        .iter()
+        .map(|p| (hit(p), casts(&cost_with(&p.spell, &p.weapon), &left)))
+        .filter(|(_, n)| *n >= min_casts)
+        .map(|(h, n)| h * n.min(rest) as f64)
+        .fold(0.0, f64::max);
+    hit(first) * used as f64 + next
+}
+
+/// The standard spell the Magic level allows that gives the most damage over a turn of `want_casts`, and the
 /// weapon for it: among the owned staves and wands the level allows, the one that saves the most runes, then the
-/// highest. When no spell lasts that long, the one with the most casts, if that is `min_casts` or more: Fire Bolt
-/// with runes for 112 casts was picked for a 40-minute turn and the character stood idle for 35 minutes.
+/// highest. Without a turn length the highest spell with runes for `min_casts`.
 /// Err says why nothing can be cast.
 pub fn plan_magic(
     spells: &[SpellData],
@@ -68,7 +93,7 @@ pub fn plan_magic(
         return Err(format!("no staff or wand for Magic {level} in the bank"));
     }
     let mut best: Option<MagicPlan> = None;
-    let mut longest: Option<MagicPlan> = None;
+    let mut all: Vec<MagicPlan> = Vec::new();
     let mut most: Option<(i64, String)> = None;
     for (index, spell) in spells.iter().filter(|s| s.book == "StandardSpells").enumerate() {
         if spell.level > level {
@@ -93,21 +118,16 @@ pub fn plan_magic(
             continue;
         }
         let plan = MagicPlan { spell: spell.clone(), index, weapon, casts: n };
-        // With a turn length: the most damage over the turn (max hit x the casts the turn uses). Air Strike with
-        // runes for the whole turn won over Air Bolt with runes for most of it, at half the max hit.
-        let dealt = |p: &MagicPlan| p.spell.max_hit.max(1.0) * p.casts.min(want_casts) as f64;
-        if longest.as_ref().is_none_or(|l| (dealt(&plan), spell.level) > (dealt(l), l.spell.level)) {
-            longest = Some(plan.clone());
-        }
-        if n < want_casts.max(min_casts) {
-            continue;
-        }
+        all.push(plan.clone());
         let better = best.as_ref().is_none_or(|b| (spell.level, spell.max_hit as i64) > (b.spell.level, b.spell.max_hit as i64));
         if better {
             best = Some(plan);
         }
     }
-    let best = if want_casts > 0 { longest.or(best) } else { best.or(longest) };
+    if want_casts > 0 {
+        let worth = |p: &MagicPlan| (turn_damage(p, &all, have, want_casts, min_casts), p.spell.level);
+        best = all.iter().max_by(|a, b| worth(a).partial_cmp(&worth(b)).unwrap_or(std::cmp::Ordering::Equal)).cloned();
+    }
     best.ok_or_else(|| match most {
         Some((n, name)) => format!("runes for {n} casts of {name} only (want {min_casts})"),
         None => format!("no spell unlocked at Magic {level}"),
@@ -370,19 +390,27 @@ mod tests {
         assert!(err.contains("5 casts of Air Strike"), "{err}");
         let err = plan_magic(&book(), &weapons, 5, &have, &|_| false, 50, 0).unwrap_err();
         assert!(err.contains("no staff or wand"), "{err}");
-        // Water Strike pays 175 casts, Air Strike 500: a turn that wants 300 casts takes Air Strike, one that wants
-        // 600 the longest (Air Strike too).
+        // Water Strike pays 87 casts, Air Strike 250 at the same max hit: a turn of 250 casts takes Air Strike, no switch.
+        // One of 600 uses both up, the higher spell first.
         let have = runes(&[("AirRune", 500), ("MindRune", 2169), ("WaterRune", 175)]);
         let weapons2 = vec![weapon("Staff", 1, &[])];
         assert_eq!(plan_magic(&book(), &weapons2, 5, &have, &|_| true, 50, 0).unwrap().spell.name, "Water Strike");
-        assert_eq!(plan_magic(&book(), &weapons2, 5, &have, &|_| true, 50, 300).unwrap().spell.name, "Air Strike");
-        assert_eq!(plan_magic(&book(), &weapons2, 5, &have, &|_| true, 50, 600).unwrap().spell.name, "Air Strike");
+        assert_eq!(plan_magic(&book(), &weapons2, 5, &have, &|_| true, 50, 250).unwrap().spell.name, "Air Strike");
+        assert_eq!(plan_magic(&book(), &weapons2, 5, &have, &|_| true, 50, 600).unwrap().spell.name, "Water Strike");
         // A bolt at twice the max hit with runes for most of the turn beats a strike that lasts it all.
         let mut bolts = book();
         bolts.push(spell("Air Bolt", 17, "Air", &[("AirRune", 3), ("ChaosRune", 1)], 50.0));
         let have = runes(&[("AirRune", 1044), ("MindRune", 1001), ("ChaosRune", 1930)]);
         let wand = vec![weapon("Air Battlewand", 1, &[("AirRune", -1)])];
         assert_eq!(plan_magic(&bolts, &wand, 20, &have, &|_| true, 50, 560).unwrap().spell.name, "Air Bolt");
+        // Runes for 144 waves: they go first, the strikes fill the rest of the turn.
+        let mut waves = book();
+        waves.push(spell("Air Wave", 40, "Air", &[("AirRune", 4), ("DeathRune", 1)], 75.0));
+        let have = runes(&[("AirRune", 1726), ("MindRune", 706), ("DeathRune", 144)]);
+        assert_eq!(plan_magic(&waves, &wand, 47, &have, &|_| true, 50, 560).unwrap().spell.name, "Air Wave");
+        // Not for a handful of casts.
+        let have = runes(&[("AirRune", 1726), ("MindRune", 706), ("DeathRune", 20)]);
+        assert_eq!(plan_magic(&waves, &wand, 47, &have, &|_| true, 50, 560).unwrap().spell.name, "Air Strike");
         // A staff above the level is no use.
         let err = plan_magic(&book(), &[weapon("Air Staff", 20, &[])], 5, &have, &|_| true, 50, 0).unwrap_err();
         assert!(err.contains("no staff or wand"), "{err}");
