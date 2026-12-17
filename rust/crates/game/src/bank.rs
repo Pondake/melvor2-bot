@@ -289,6 +289,12 @@ pub fn title_price(panel: &[Line], name: &str, px: &dyn Fn(f64) -> i32) -> Optio
         .and_then(|m| m[1].replace(',', "").parse::<f64>().ok())
 }
 
+/// A panel line that can be an item's name: not the panel's own tabs ("Selected Item", "Bank Settings") or a lone "x".
+fn is_item_title(t: &str) -> bool {
+    let t = t.trim();
+    t.chars().filter(|c| c.is_alphabetic()).count() >= 3 && !t.contains("Selected Item") && !t.contains("Bank Settings")
+}
+
 pub fn panel_titles(panel: &[Line], px: &dyn Fn(f64) -> i32) -> Vec<String> {
     panel.iter().filter(|ln| ln.cy() < px(200.0) && ln.h >= px(15.0)).map(|ln| item_title(&ln.text)).collect()
 }
@@ -752,10 +758,17 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 }
                 let cell = Line { text: format!("bank item {}", i + 1), x: cx - px(12.0), y: cy - px(12.0), w: px(24.0), h: px(24.0) };
                 self.click(&cell, "select bank item", 0.6, false)?;
-                let panel = self.bank_panel()?;
+                let mut panel = self.bank_panel()?;
                 // The title line also holds the price ("Sardine [coin] 22") and can start with the icon
                 // read as letters ("o Trout 66"): compare the bare name.
-                let titles = panel_titles(&panel, &px);
+                let mut titles = panel_titles(&panel, &px);
+                if !titles.iter().any(|t| is_item_title(t)) {
+                    // With the displays off the game draws about 6 frames a second: the panel was still empty and
+                    // the Adamant spares were "not found" in every result, so they were never upgraded.
+                    pause(1.5);
+                    panel = self.bank_panel()?;
+                    titles = panel_titles(&panel, &px);
+                }
                 if titles.iter().any(|t| is_result(t, name)) {
                     return Ok(Some(panel));
                 }
@@ -1066,6 +1079,13 @@ impl<S: FrameSource + InputTarget> Game<S> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn panel_tabs_are_no_item_title() {
+        assert!(!super::is_item_title("x"));
+        assert!(!super::is_item_title("Selected Item Bank Settings"));
+        assert!(super::is_item_title("Adamant Platelegs"));
+    }
+
 
     #[test]
     fn open_count_reads_o_as_zero() {
