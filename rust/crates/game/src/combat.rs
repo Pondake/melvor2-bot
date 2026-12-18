@@ -612,8 +612,17 @@ impl<S: FrameSource + InputTarget> Game<S> {
         }
         let cell = Line { text: name.into(), x: cx - px(12.0), y: cy - px(12.0), w: px(24.0), h: px(24.0) };
         self.click(&cell, &format!("spell {name}"), 0.8, false)?;
-        let img = self.snap()?;
-        let ok = spell_cell_green(&img, cx, cy, &px);
+        // With the displays off the game draws about 6 frames a second: the cell turned green after the look, and a
+        // whole Magic turn went by trying every staff and wand in the bank ("did not stick"). Look for up to 3 s.
+        let mut ok = false;
+        for _ in 0..6 {
+            let img = self.snap()?;
+            ok = spell_cell_green(&img, cx, cy, &px);
+            if ok {
+                break;
+            }
+            pause(0.5);
+        }
         info!("combat: spell {name} {}", if ok { "selected" } else { "did not stick (no staff or wand on?)" });
         if !ok {
             // Water and Earth Strike never stuck at Magic 8 to 17 while Air Strike does: keep the grid to see why.
