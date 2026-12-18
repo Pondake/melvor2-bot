@@ -261,6 +261,13 @@ behaviour they describe holds for the Rust bot.
 - The Cooking category list needs `read_union`: one read left out "Basic Food" at UI scale 0.659 and three Cooking turns in a row were
   skipped as "nothing to cook". `--example cooking` reads the page live without making anything (bot stopped).
 - With every other master's task too strong, a Ranged or Magic turn takes Melee's task instead of the fixed monster.
+- A Mastery Guild notice ("Slay 540 / 600 Enemies using Magic Combat") covers the Farm Buildings panel during Magic and
+  Ranged turns: `open_mill` moves the pointer off it (`clear_notice`; the real mouse only when allowed).
+- Loot lines leave out what the bot moved itself (`BankMemory::moved`: gear put on, what the slot held, items made):
+  a switch to Adamant Arrows counted 382 Mithril Arrows as loot.
+- Cooked food below the best kept foods is sold ("no use any more"): the user's choice (2026-12-19).
+- A named recipe step whose card the read missed (the last card, "Death Rune") still asks `create_recipe` for it
+  (`unread_named`), which scrolls the list.
 - The Slayer Task block on the Combat page shows the master fought last, also by Ranged or Magic. Melee keeps its own
   master (`RunState.melee_master`) and starts through that master's Fight Now: it once took Allevia's Rainbow Slime from a
   Magic turn while Kuren's Golbin waited.
