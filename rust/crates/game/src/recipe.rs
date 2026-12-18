@@ -672,7 +672,23 @@ impl<S: FrameSource + InputTarget> Game<S> {
         if self.dry_run {
             return Ok(count);
         }
-        pause(count as f64 * seconds_each + 0.5);
+        // Wait while it runs, not blindly: a Create that ended early (input gone, never started) left the bot asleep
+        // for hours with the arrows for one Ranged turn (02:39 to 04:20).
+        let wait = count as f64 * seconds_each + 0.5;
+        info!("{skill}: making {count} {}, about {wait:.0} s", r.name);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs_f64(wait);
+        let mut idle = 0;
+        while std::time::Instant::now() < until {
+            pause((until - std::time::Instant::now()).as_secs_f64().min(10.0));
+            if std::time::Instant::now() >= until {
+                break;
+            }
+            idle = if self.status()?.skill.as_deref() == Some(skill) { 0 } else { idle + 1 };
+            if idle >= 2 {
+                info!("{skill}: {} no longer runs - not waiting longer", r.name);
+                break;
+            }
+        }
         // Stop must really be pressed (Create runs until the input is gone): look wide, check the status. The smaller
         // the UI scale, the higher the Creating panel ends: at 0.659 Stop sits at 0.52 of the height.
         let mut stopped = false;

@@ -206,6 +206,19 @@ const SPELL_GRID_DY: f64 = 122.0;
 const SPELL_PITCH: f64 = 71.6;
 
 /// Centre of spell cell `index` (book order, 4 per row) given the "Standard Spells" button.
+/// The part of an OCR line from `word` on. The icon in front of "Standard Spells" was read as "'S" and widened the line
+/// to the left: the spell grid, placed from its centre, moved with it, every click missed and two whole Magic turns
+/// went by trying every staff in the bank.
+pub fn words_only(line: &Line, word: &str) -> Line {
+    let text = line.text.trim_start();
+    let total = text.chars().count().max(1) as i32;
+    let Some(at) = text.find(word).map(|b| text[..b].chars().count() as i32).filter(|&n| n > 0) else {
+        return line.clone();
+    };
+    let cut = line.w * at / total;
+    Line { text: text[text.find(word).unwrap()..].to_string(), x: line.x + cut, y: line.y, w: line.w - cut, h: line.h }
+}
+
 pub fn spell_cell(std: &Line, index: usize, px: &dyn Fn(f64) -> i32) -> (i32, i32) {
     let (col, row) = ((index % 4) as f64, (index / 4) as f64);
     (std.cx() + px(SPELL_GRID_DX + col * SPELL_PITCH), std.cy() + px(SPELL_GRID_DY + row * SPELL_PITCH))
@@ -580,7 +593,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
     /// The "Standard Spells" button of the Magic Spells tab, when that tab shows.
     fn standard_spells(&mut self) -> Result<Option<Line>> {
         let lines = self.read_union(0.22, 0.16, 0.42, 0.34)?;
-        Ok(lines.into_iter().find(|ln| similar(ln.text.trim(), "Standard Spells") >= 0.8))
+        Ok(lines.into_iter().find(|ln| similar(ln.text.trim(), "Standard Spells") >= 0.8).map(|ln| words_only(&ln, "Standard")))
     }
 
     /// Combat page, the loadout selected: make spell `index` of the standard book (its place in the grid) the
@@ -854,6 +867,15 @@ impl<S: FrameSource + InputTarget> Game<S> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_icon_in_front_of_a_button_is_cut_off() {
+        let l = melvor_ocr::Line { text: "'S Standard Spells".into(), x: 100, y: 10, w: 180, h: 20 };
+        let s = super::words_only(&l, "Standard");
+        assert_eq!((s.text.as_str(), s.x, s.w), ("Standard Spells", 130, 150));
+        let clean = melvor_ocr::Line { text: "Standard Spells".into(), x: 100, y: 10, w: 150, h: 20 };
+        assert_eq!(super::words_only(&clean, "Standard").x, 100);
+    }
+
     use super::*;
 
     fn l(text: &str, x: i32, y: i32) -> Line {

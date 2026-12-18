@@ -7,7 +7,7 @@
 
 use anyhow::{Context, Result};
 use melvor_game::Game;
-use melvor_game::combat::{spell_cell, spell_cell_green, style_from_lines};
+use melvor_game::combat::{spell_cell, spell_cell_green, style_from_lines, words_only};
 use melvor_window::{GameWindow, ImageSource, set_dpi_aware};
 
 fn main() -> Result<()> {
@@ -28,10 +28,11 @@ fn main() -> Result<()> {
     let px = g.px_fn()?;
     println!("combat style: {:?}", style_from_lines(&g.read_union(0.24, 0.18, 0.40, 0.32)?, &px));
     let lines = g.read_union(0.22, 0.16, 0.42, 0.34)?;
-    let Some(std) = lines.iter().find(|l| l.text.contains("Standard")) else { return Ok(()) };
+    let Some(std) = lines.iter().find(|l| l.text.contains("Standard")).map(|l| words_only(l, "Standard")) else { return Ok(()) };
+    println!("button {:?} at x {} w {}", std.text, std.x, std.w);
     let img = g.snap()?;
     for i in 0..8 {
-        let (x, y) = spell_cell(std, i, &px);
+        let (x, y) = spell_cell(&std, i, &px);
         println!("cell {i} at {x},{y}: green {}", spell_cell_green(&img, x, y, &px));
     }
     Ok(())
