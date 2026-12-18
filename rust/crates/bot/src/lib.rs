@@ -349,6 +349,10 @@ pub struct RustState {
     /// The Slayer task as last read: (monster, kills done, kills needed).
     #[serde(default)]
     pub slayer: Option<(String, i64, i64)>,
+    /// The Slayer master whose task Melee fights. The task block on the Combat page shows the master fought last,
+    /// also by a Ranged or Magic turn.
+    #[serde(default)]
+    pub melee_master: Option<String>,
     /// Monster -> when and why it was left (ate the food too fast, HP within one hit).
     #[serde(default)]
     pub too_hard: BTreeMap<String, TooHard>,

@@ -525,6 +525,31 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         // Slayer mode: the task names the monster and "Jump To Enemy" finds it. Without a readable task the
         // configured area and monster are the fallback.
         let mut task = if self.combat_mode() == "slayer" { self.g.slayer_task()? } else { None };
+        // Melee keeps its own master. The task block shows the master fought last: after a Magic turn on Allevia's task
+        // Melee took Rainbow Slime, ran after 7 minutes and fought Evil Plant while Kuren's Golbin (83 of 129) waited.
+        let mut melee_card: Option<MasterTask> = None;
+        if style == "Melee" && task.is_some() && self.combat_flag("vary_masters", true) {
+            let cards = self.g.slayer_masters()?;
+            if !cards.is_empty() && !self.g.close_masters()? {
+                self.skip_reason = "the Slayer Masters popup did not close".into();
+                return Ok(false);
+            }
+            if self.rs.melee_master.is_none()
+                && let Some(t) = &task
+                && let Some(c) = cards.iter().find(|c| similar(&c.monster, &t.0) >= 0.8)
+            {
+                info!("combat: Melee's Slayer master is {}", c.master);
+                self.rs.melee_master = Some(c.master.clone());
+            }
+            let own = self.rs.melee_master.clone();
+            if let Some(c) = cards.iter().find(|c| c.enabled && Some(&c.master) == own.as_ref() && c.total.unwrap_or(0) > 0) {
+                if task.as_ref().is_some_and(|t| similar(&t.0, &c.monster) < 0.8) {
+                    info!("combat: the task block shows {}, Melee's master {} has {}", task.as_ref().unwrap().0, c.master, c.monster);
+                }
+                task = Some((c.monster.clone(), c.done.unwrap_or(0), c.total.unwrap_or(0)));
+                melee_card = Some(c.clone());
+            }
+        }
         let mut monster = fallback.clone();
         let mut task_hard = false;
         if let Some(t) = &task {
@@ -568,6 +593,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 monster = t.monster.clone();
                 master_pick = Some(t);
             }
+        }
+        if master_pick.is_none() && !task_hard && task.is_some() {
+            master_pick = melee_card; // through the master's Fight Now: Jump To Enemy goes to the task block's monster
         }
         self.combat.turn_task = master_pick.as_ref().map(|t| (t.monster.clone(), t.done.unwrap_or(0), t.total.unwrap_or(0))).filter(|t| t.2 > 0);
         (self.combat.last_hp, self.combat.worst_drop) = (None, 0);

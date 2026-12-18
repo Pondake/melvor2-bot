@@ -261,6 +261,9 @@ behaviour they describe holds for the Rust bot.
 - The Cooking category list needs `read_union`: one read left out "Basic Food" at UI scale 0.659 and three Cooking turns in a row were
   skipped as "nothing to cook". `--example cooking` reads the page live without making anything (bot stopped).
 - With every other master's task too strong, a Ranged or Magic turn takes Melee's task instead of the fixed monster.
+- The Slayer Task block on the Combat page shows the master fought last, also by Ranged or Magic. Melee keeps its own
+  master (`RunState.melee_master`) and starts through that master's Fight Now: it once took Allevia's Rainbow Slime from a
+  Magic turn while Kuren's Golbin waited.
 - Named recipe steps ("only" or until): the best match only. "Fire Rune" scores 0.82 against "Air Rune", and an "Air
   Rune only" step made Fire Runes; a running other recipe of the skill no longer counts as doing the step.
 - Gear only for the styles the rotation fights with (`combat_styles`): an enabled Combat step means melee
