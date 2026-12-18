@@ -399,7 +399,16 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let named = !all_potions && !wanted.is_empty() && !CHOOSING.is_match(&wanted) && !LEVEL_TARGET.is_match(&wanted);
         let only = step.rest.get("only").and_then(Value::as_bool).unwrap_or(false) || step.rest.contains_key("until");
         if !all_potions && (only || (skill == "Smithing" && named)) && !wanted.is_empty() {
-            order = named_recipes(order, &wanted);
+            let read = std::mem::take(&mut order);
+            order = named_recipes(read.clone(), &wanted);
+            if order.is_empty()
+                && let Some(guess) = unread_named(&read, &wanted, step)
+            {
+                // The last card of a list is not read on every look: "Death Rune" was missing twice and the supply
+                // turn ended as "nothing to make" with 1,500 Rune Essence in the bank. create_recipe scrolls for it.
+                info!("{skill}: {wanted} not among the cards read - looking for it in {}", guess.category);
+                order = vec![guess];
+            }
         }
         // A recipe that did not start lacks an ingredient the bot cannot see (only the first is read):
         // leave it alone for two hours. A named recipe gets one try per turn anyway.
@@ -534,6 +543,19 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 }
 
+/// A named recipe the card read missed: a card in the step's category (else the first read) renamed, so
+/// `create_recipe` scrolls the list for it. None when nothing was read at all.
+pub(crate) fn unread_named(read: &[Recipe], wanted: &str, step: &Step) -> Option<Recipe> {
+    let cats: Vec<String> = step
+        .rest
+        .get("categories")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    let base = read.iter().find(|r| cats.iter().any(|c| similar(c, &r.category) >= 0.85)).or_else(|| read.first())?;
+    Some(Recipe { name: wanted.to_string(), raw: 0, stock: None, heals: None, xp: None, below: true, ..base.clone() })
+}
+
 /// The recipes a named step may make: the best match only. "Fire Rune" scores 0.82 against "Air Rune", and an
 /// "Air Rune only" step made Fire Runes.
 pub(crate) fn named_recipes(order: Vec<Recipe>, wanted: &str) -> Vec<Recipe> {
@@ -665,6 +687,10 @@ mod tests {
         let order = vec![r("Fire Rune", "Standard Runes", 643, 1, 7), r("Air Rune", "Standard Runes", 643, 1, 5)];
         let names: Vec<String> = named_recipes(order.clone(), "Air Rune").into_iter().map(|r| r.name).collect();
         assert_eq!(names, ["Air Rune"]);
-        assert!(named_recipes(order, "Nature Rune").is_empty());
+        assert!(named_recipes(order.clone(), "Nature Rune").is_empty());
+        let step: Step = serde_json::from_value(serde_json::json!({"skill": "Runecrafting", "target": "Death Rune", "categories": ["Standard Runes"]})).unwrap();
+        let guess = unread_named(&order, "Death Rune", &step).unwrap();
+        assert_eq!((guess.name.as_str(), guess.category.as_str()), ("Death Rune", "Standard Runes"));
+        assert!(unread_named(&[], "Death Rune", &step).is_none());
     }
 }
