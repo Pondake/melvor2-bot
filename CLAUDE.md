@@ -254,7 +254,7 @@ behaviour they describe holds for the Rust bot.
   (`came_in`) and tries again with more time. By the item's name alone every "Mthril Arrovvtips" counted as not made and no
   arrows came: an input that went down counts too. The probe prints what is worn.
 - The game drops to about 6 frames a second while the displays are off: typed amounts need longer pauses (mill), the bank panel and
-  the spell cell are drawn late, so look again before calling them failed).
+  the spell cell are drawn late, so look again before calling them failed.
 - The Cooking category list needs `read_union`: one read left out "Basic Food" at UI scale 0.659 and three Cooking turns in a row were
   skipped as "nothing to cook". `--example cooking` reads the page live without making anything (bot stopped).
 - With every other master's task too strong, a Ranged or Magic turn takes Melee's task instead of the fixed monster.
