@@ -354,11 +354,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     pub(crate) fn fight_vitals(&mut self) -> Result<Vitals> {
         self.g.combat.hp_max_level = self.levels.get("Hitpoints").map(|l| *l as i64 * 10);
         let mut v = self.g.combat_vitals()?;
+        // Both ways: a read of "1" with 1,938 Sea Bream in the slot skipped a whole Melee turn ("needs 20 food").
         if let Some(saved) = self.slot_food("Combat")
-            && v.food_count.is_none_or(|n| n > saved + 50)
+            && v.food_count != Some(saved)
         {
             // Once per pair of readings: the same misread came every look (1,765 lines in an hour).
-            if v.food_count.is_some() && self.combat.food_note != (v.food_count, saved) {
+            // The page runs a few pieces ahead of the save in a fight: only a real misread is worth a line.
+            if v.food_count.is_some_and(|n| n.abs_diff(saved) > 50) && self.combat.food_note != (v.food_count, saved) {
                 self.combat.food_note = (v.food_count, saved);
                 info!("combat: page reads {:?} food, the save says {saved} - taking the save", v.food_count);
             }
