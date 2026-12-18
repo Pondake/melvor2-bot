@@ -160,6 +160,11 @@ fn mill_name_part(l: &Line) -> Line {
     out
 }
 
+/// A Mastery Guild notice covers the Farm Buildings panel.
+fn covered_by_notice(lines: &[Line]) -> bool {
+    lines.iter().any(|l| l.text.contains("Mastery Guild") || l.text.contains("Enemies using"))
+}
+
 /// The state word right of "The Mill" in the Farm Buildings panel (right 30% of a frame `w` wide).
 fn mill_state_in(lines: &[Line], w: i32) -> Option<bool> {
     let head = lines.iter().filter(|l| l.x > w * 70 / 100 && is_mill_head(&l.text)).min_by_key(|l| l.y)?;
@@ -186,7 +191,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         if !self.open_skill("Farming")? {
             return Ok(false);
         }
-        for _ in 0..2 {
+        for attempt in 0..3 {
             let lines = self.read_union(0.70, 0.04, 1.0, 0.30)?;
             let w = self.frame()?.width() as i32;
             let Some(head) = lines
@@ -198,7 +203,11 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 // The Farming page can still be drawing its panels right after it opened: look once more.
                 let seen: Vec<&str> = lines.iter().map(|l| l.text.as_str()).take(8).collect();
                 warn!("mill: no 'The Mill' in the Farm Buildings panel (read {seen:?})");
-                pause(1.5);
+                if attempt == 0 && covered_by_notice(&lines) {
+                    self.clear_notice()?;
+                } else {
+                    pause(1.5);
+                }
                 continue;
             };
             self.click(&head, "open The Mill", 1.2, false)?;
@@ -211,6 +220,30 @@ impl<S: FrameSource + InputTarget> Game<S> {
         }
         warn!("mill: the mill view did not open");
         Ok(false)
+    }
+
+    /// A Mastery Guild notice ("Slay 540 / 600 Enemies using Magic Combat") lies over the Farm Buildings panel
+    /// during Magic and Ranged turns; the mill was passed over for it three times in a day. It goes when the
+    /// pointer moves: the virtual pointer first, the real mouse when the user is away.
+    fn clear_notice(&mut self) -> Result<()> {
+        self.park_mouse()?;
+        pause(1.0);
+        if covered_by_notice(&self.read_union(0.70, 0.04, 1.0, 0.30)?) && self.real_allowed() {
+            let img = self.frame()?;
+            let (w, h) = (img.width() as f64, img.height() as f64);
+            let moved = (|| -> Result<()> {
+                let mut m = self.win.real_mouse()?;
+                m.hover(w * 0.12, h * 0.02, Duration::from_millis(300))?;
+                m.hover(w * 0.50, h * 0.50, Duration::from_millis(300))?;
+                m.hover(w * 0.12, h * 0.02, Duration::from_millis(500))?;
+                Ok(())
+            })();
+            match moved {
+                Ok(()) => info!("mill: moved the real mouse to clear the Mastery Guild notice"),
+                Err(e) => warn!("mill: real mouse failed ({e})"),
+            }
+        }
+        Ok(())
     }
 
     /// Read the open mill view.

@@ -215,6 +215,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 }
             }
         }
+        // The quiver's arrows go back to the bank when others go on: they are no loot.
+        let worn = self.save.as_ref().and_then(|s| s.equipped().ok()).unwrap_or_default();
+        for (slot, item, _) in worn {
+            if slot == "Ammo" {
+                self.g.bank.moved.push(melvor_save::display_name(&item));
+            }
+        }
         if self.g.equip_ammo(&name)? && !self.g.dry_run {
             self.rs.ammo.on.insert(name.clone(), now());
             self.save_state();

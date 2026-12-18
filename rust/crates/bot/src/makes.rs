@@ -66,6 +66,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// Make about `amount` of `item`: first what goes into it when that is short and has a recipe itself
     /// (two levels deep: Stone -> Stone Arrowtips -> Stone Arrows), then the item.
     pub fn make_item(&mut self, item: &str, amount: i64, depth: u32, why: &str) -> Result<bool> {
+        self.g.bank.moved.push(item.to_string()); // made, not found: no loot
         let Some((skill, category)) = self.recipe_location(item, true)? else {
             info!("make: no recipe makes {item}");
             return Ok(false);

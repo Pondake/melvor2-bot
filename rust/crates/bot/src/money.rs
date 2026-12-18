@@ -37,6 +37,11 @@ pub(crate) fn gains(before: &BTreeMap<String, i64>, after: &[(String, i64)]) -> 
     out
 }
 
+/// Gains without the items the bot moved itself (put on, taken off, made): those are no loot.
+pub(crate) fn own_left_out(got: Vec<(String, i64)>, moved: &[String]) -> Vec<(String, i64)> {
+    got.into_iter().filter(|(name, _)| !moved.iter().any(|m| melvor_game::bank::is_result(m, name))).collect()
+}
+
 /// The median of the readings; None for fewer than three.
 pub(crate) fn median(samples: &[i64]) -> Option<i64> {
     if samples.len() < 3 {
@@ -112,8 +117,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     fn close_turn(&mut self, run: &MoneyRun, stacks: Option<&[(String, i64)]>) {
         let minutes = ((now() - run.since) / 60.0).round().max(1.0);
+        let moved = std::mem::take(&mut self.g.bank.moved);
         let got = match (&run.bank, stacks) {
-            (Some(before), Some(after)) => gains(before, after),
+            (Some(before), Some(after)) => own_left_out(gains(before, after), &moved),
             _ => Vec::new(),
         };
         let game_hour = median(&run.samples);
@@ -191,6 +197,16 @@ fn round1(x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_bot_moved_is_no_loot() {
+        let got = vec![("Mithril Arrows".into(), 382), ("Bone".into(), 85), ("Adamant Arrowtips".into(), 208), ("Air Battlewand".into(), 1)];
+        let moved = vec!["Mithril Arrows".to_string(), "Adamant Arrowtips".into(), "Adamant Arrows".into(), "Air Battlewand".into()];
+        assert_eq!(own_left_out(got, &moved), vec![("Bone".into(), 85)]);
+        // Arrowtips made for the quiver keep loot arrows apart: other last word.
+        let got = vec![("Mithril Arrows".into(), 40)];
+        assert_eq!(own_left_out(got.clone(), &["Mithril Arrowtips".to_string()]), got);
+    }
 
     #[test]
     fn gains_only_count_rises() {

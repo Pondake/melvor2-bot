@@ -97,6 +97,10 @@ pub struct BankMemory {
     /// When (Unix seconds) an Equip click last put food into a slot. The game's save is written every so
     /// often: until it is newer than this, its slot counts are from before the change.
     pub food_changed_at: f64,
+    /// Items the bot itself put on, took off (what a slot held before) or made since the last take: they move
+    /// between bank and loadout and are no loot. Ranged's switch to Adamant Arrows put 382 Mithril Arrows back in
+    /// the bank, and the turn's loot line counted them.
+    pub moved: Vec<String>,
 }
 
 /// A piece of gear as its bank panel shows it (`Game::gear_panel`).
@@ -976,6 +980,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
             self.click(&all, &format!("all {name}"), 0.5, false)?;
         }
         self.click(&equip, &format!("equip {name} ({})", equip.text.trim()), PAGE_SETTLE, true)?;
+        self.bank.moved.push(name.to_string());
         Ok(true)
     }
 
@@ -1012,6 +1017,10 @@ impl<S: FrameSource + InputTarget> Game<S> {
             return Ok(false);
         }
         self.click(&equip, &format!("equip {name}"), PAGE_SETTLE, true)?;
+        self.bank.moved.push(name.to_string());
+        if !info.replaces.is_empty() {
+            self.bank.moved.push(info.replaces.clone());
+        }
         pause(0.8);
         let again = self.bank_panel()?;
         if self.dry_run || self.worn_in_panel(&again, name)? {
