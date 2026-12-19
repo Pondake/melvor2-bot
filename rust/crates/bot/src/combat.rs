@@ -80,6 +80,11 @@ pub struct CombatRun {
     pub slayer_read_at: f64,
     /// The task a Ranged or Magic turn works on, for the window only: `RunState.slayer` stays Melee's.
     pub turn_task: Option<(String, i64, i64)>,
+    /// This fight is not Melee's own task (another master's, or the fixed monster). The Combat page's task block
+    /// shows the master fought last: with Melee on Allevia's Rainbow Slime, or on the fixed monster, it overwrote
+    /// Melee's Magic Cow and the journal said "Task done: Magic Cow" twice with 10 kills to go.
+    /// False by default, so a fight resumed after a restart keeps following the task block as before.
+    pub other_task: bool,
     /// The task last jumped to during a fight, and when: one jump per task, not one per look.
     pub jumped: (String, f64),
     pub vitals: Option<Vitals>,
@@ -605,6 +610,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if master_pick.is_none() && !task_hard && task.is_some() {
             master_pick = melee_card; // through the master's Fight Now: Jump To Enemy goes to the task block's monster
         }
+        self.combat.other_task = !(style == "Melee"
+            && !task_hard
+            && task.is_some()
+            && master_pick.as_ref().is_none_or(|t| self.rs.melee_master.as_ref().is_none_or(|m| *m == t.master)));
         self.combat.turn_task = master_pick.as_ref().map(|t| (t.monster.clone(), t.done.unwrap_or(0), t.total.unwrap_or(0))).filter(|t| t.2 > 0);
         (self.combat.last_hp, self.combat.worst_drop) = (None, 0);
         self.combat.fight = Some(FightLog::new(&monster, now(), v.food_count.unwrap_or(0)));
@@ -878,7 +887,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             return Ok(true);
         }
-        if self.combat_mode() == "slayer" && now() - self.combat.slayer_read_at > 45.0 {
+        let own = self.combat_mode() == "slayer" && !self.combat.other_task;
+        if own && now() - self.combat.slayer_read_at > 45.0 {
             self.combat.slayer_read_at = now(); // not every look: reading costs time the fight does not wait for
             if let Some(task) = self.g.slayer_task()? {
                 self.note_task(&task);
@@ -905,7 +915,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
         }
         // Another master's task (Ranged, Magic): read for the window, which showed Melee's task at a standstill.
-        if self.combat_mode() != "slayer" && self.current().skill == "Combat" && now() - self.combat.slayer_read_at > 45.0 {
+        if !own && self.current().skill == "Combat" && now() - self.combat.slayer_read_at > 45.0 {
             self.combat.slayer_read_at = now();
             if let Some(task) = self.g.slayer_task()?
                 && similar(&task.0, &self.target_name) >= 0.85
