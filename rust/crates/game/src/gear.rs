@@ -19,8 +19,27 @@ pub fn shows_upgrade(lines: &[Line], target: &str) -> bool {
     let first = target.split_whitespace().next().unwrap_or("");
     lines.iter().any(|ln| {
         (ln.text.contains("Fireflies") || (!first.is_empty() && ln.text.contains(first)))
-            && ln.text.split_once("x ").is_some_and(|(_, rest)| similar(rest, target) >= 0.9)
+            && ln.text.split_once("x ").is_some_and(|(_, rest)| same_variant(rest, target))
     })
+}
+
+/// The same item, bracketed part included: "Fireflies in a Jar (Firemaking)" scores over 0.9 against
+/// "... (Farming)", and the Farming jar was "upgraded" into a Firemaking one (2026-12-19). A bracket cut off
+/// by the panel ("(Ranchin") still counts.
+fn same_variant(text: &str, target: &str) -> bool {
+    let bracket = |s: &str| s.split_once('(').map(|(_, b)| b.trim_end_matches(')').trim().to_string());
+    if similar(text, target) < 0.9 {
+        return false;
+    }
+    match (bracket(text), bracket(target)) {
+        (Some(a), Some(b)) => {
+            let n = a.chars().count().min(b.chars().count()).max(1);
+            let cut = |s: &str| s.chars().take(n).collect::<String>();
+            a.eq_ignore_ascii_case(&b) || (n >= 3 && similar(&cut(&a), &cut(&b)) >= 0.85)
+        }
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 impl<S: FrameSource + InputTarget> Game<S> {
@@ -86,7 +105,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 lines = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)?;
             }
             let (low, dy) = (self.px(250.0)?, self.px(17.0)?);
-            let row = lines.iter().find(|ln| similar(ln.text.trim(), target) >= 0.9 && ln.cy() > low);
+            let row = lines.iter().find(|ln| same_variant(ln.text.trim(), target) && ln.cy() > low);
             let btn = row.and_then(|row| {
                 lines.iter().filter(|ln| ln.text.trim() == "Select").min_by_key(|b| (b.cy() - row.cy() - dy).abs())
             });
@@ -121,5 +140,8 @@ mod tests {
         assert!(!shows_upgrade(&[l("1 x Mithril Gloves (u)")], "Mithril Boots (u)"));
         assert!(!shows_upgrade(&[l("Mithril Boots (u)")], "Mithril Boots (u)"));
         assert!(shows_upgrade(&[l("1 x Fireflies in a Jar (Ranching)")], "Fireflies in a Jar (Ranching)"));
+        assert!(!shows_upgrade(&[l("1 x Fireflies in a Jar (Firemaking)")], "Fireflies in a Jar (Farming)"));
+        assert!(same_variant("Fireflies in aJar (Ranchin", "Fireflies in a Jar (Ranching)"));
+        assert!(!same_variant("Fireflies in a Jar (Firemaking)", "Fireflies in a Jar (Farming)"));
     }
 }

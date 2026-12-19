@@ -322,8 +322,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     pub(crate) fn fight_may_wait(&mut self) -> bool {
         // The auto-eat marker is not read on every bar (after a restart it stayed unread for hours and the farm
         // waited through two fights): a fifth of max HP is below where the game's auto-eat fires (~23% seen).
-        let Some(auto) = self.thief.auto_line.filter(|a| *a > 0).or_else(|| self.combat.last_hp_max.filter(|m| *m > 0).map(|m| m / 5))
-        else {
+        let Some(auto) = self.auto_eat_line() else {
             return false;
         };
         let names = [self.status.as_ref().map(|s| s.detail.clone()).unwrap_or_default(), self.target_name.clone()];
@@ -338,13 +337,20 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         food_ok && auto_eat_covers(self.combat.last_hp, auto, hit)
     }
 
+    /// Where the game's auto-eat starts: the line on the HP bar (this run, else the last one read), else a fifth
+    /// of max HP (the bar, else 10 per Hitpoints level).
+    fn auto_eat_line(&self) -> Option<i64> {
+        let max = self.combat.last_hp_max.filter(|m| *m > 0).or_else(|| self.levels.get("Hitpoints").map(|l| *l as i64 * 10));
+        self.thief.auto_line.filter(|a| *a > 0).or(self.rs.auto_line.filter(|a| *a > 0)).or_else(|| max.map(|m| m / 5))
+    }
+
     fn combat_hard(&self, monster: &str) -> Option<String> {
         if let Some(why) = too_hard_now(&self.rs.too_hard, monster, now(), self.sub_num("combat", "too_hard_hours", 24.0)) {
             return Some(why);
         }
         // A monster whose known max hit reaches the auto-eat line costs the bot food all the time: Mangrove Mantis
         // (137 at a line of 131) was tried again every day and left after three minutes and 9 to 12 food.
-        let line = self.thief.auto_line.filter(|a| *a > 0).or_else(|| self.combat.last_hp_max.filter(|m| *m > 0).map(|m| m / 5))?;
+        let line = self.auto_eat_line()?;
         let hit = self.rs.max_hits.iter().filter(|(k, _)| similar(k, monster) >= 0.85).map(|(_, h)| *h).max()?;
         (hit as f64 >= line as f64 * 0.9).then(|| format!("hits up to {hit}, auto-eat starts at {line}"))
     }

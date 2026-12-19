@@ -281,6 +281,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         if auto.is_some_and(|a| a > 0) {
             self.thief.auto_line = auto;
+            if self.rs.auto_line != auto {
+                self.rs.auto_line = auto;
+                self.save_state();
+            }
         } else if self.thief.auto_line.is_some_and(|a| hp_max == 0 || a < hp_max) {
             // The white auto-eat line is missed every other look (Evil Plant, 2026-12-12): the limit then fell
             // from 104 to 12 HP and the log flipped every second. The line follows the food, not the look.

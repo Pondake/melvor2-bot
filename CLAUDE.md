@@ -265,6 +265,11 @@ behaviour they describe holds for the Rust bot.
   Ranged turns: `open_mill` moves the pointer off it (`clear_notice`; the real mouse only when allowed).
 - Loot lines leave out what the bot moved itself (`BankMemory::moved`: gear put on, what the slot held, items made):
   a switch to Adamant Arrows counted 382 Mithril Arrows as loot.
+- The auto-eat line is kept in the state (`RunState.auto_line`; else a fifth of 10 x the Hitpoints level): right
+  after a restart it was unknown, `combat_hard` let Mangrove Mantis (max hit 137, line 139) through and Ranged ate
+  7 food in 3 minutes.
+- Upgrade variants compare their bracket (`same_variant`): "Fireflies in a Jar (Firemaking)" scores over 0.9
+  against "(Farming)", and the Farming jar came out as a Firemaking one.
 - Cooked food below the best kept foods is sold ("no use any more"): the user's choice (2026-12-19).
 - A named recipe step whose card the read missed (the last card, "Death Rune") still asks `create_recipe` for it
   (`unread_named`), which scrolls the list.

@@ -264,6 +264,10 @@ pub struct RustState {
     /// Own HP bar ends per page (combat, thieving): (left, right, frame width, row y).
     #[serde(default)]
     pub bar_extent: BTreeMap<String, (i32, i32, u32, i32)>,
+    /// The auto-eat line last read off the HP bar: a restart forgot it, and the first Ranged turn after one
+    /// took Mangrove Mantis (max hit 137 at a line of 139) and ate 7 food in 3 minutes.
+    #[serde(default)]
+    pub auto_line: Option<i64>,
     /// The last opponent that hit past the auto-eat line.
     #[serde(default)]
     pub auto_eat_short: Option<thieving::AutoEatShort>,
