@@ -341,7 +341,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 st.starved += 1;
                 info!("supplies: {key} went without {} ({} of {}): {reason}", s.item, r.have, s.min);
             }
-            if st.fails >= FAILS_TO_WARN && t - st.fails_warned > WARN_AGAIN {
+            // Only at a turn that makes the item: the old count came up after any turn and named that one ("35 turns of
+            // Combat Magic brought in no Apple Pie").
+            if source && st.fails >= FAILS_TO_WARN && t - st.fails_warned > WARN_AGAIN {
                 st.fails_warned = t;
                 let text = format!("Supplies: {} turns of {key} brought in no {} ({} of {})", st.fails, s.item, r.have, s.goal);
                 self.event("warn", &text);
