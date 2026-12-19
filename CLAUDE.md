@@ -282,6 +282,8 @@ behaviour they describe holds for the Rust bot.
   Allevia's Rainbow Slime the block overwrote Melee's Magic Cow and the journal said "Task done: Magic Cow" with 10 to go.
 - The recipe index only grows (`RecipeIndex::learn`: a rebuild keeps what the read missed, every recipe turn adds what it
   reads): a rebuild missed the last card, so the Death Rune supply had no step and stood at 85 of 300 for two hours.
+- An item no recipe page shows (`RecipeIndex::missing`, Rune Platebody) starts a whole read of the pages once a day, not
+  at every armour check: that read takes 3.5 minutes.
 - The Magic armour check reads what is worn from the save (`worn_with`, `worth_trying`): with Adept pieces on, searching the
   bank for lesser ones took two minutes at every change of element.
 - Named recipe steps ("only" or until): the best match only. "Fire Rune" scores 0.82 against "Air Rune", and an "Air

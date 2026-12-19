@@ -21,13 +21,25 @@ pub struct RecipeIndex {
     pub t: f64,
     #[serde(default)]
     pub items: BTreeMap<String, (String, String)>,
+    /// Items a whole read of the recipe pages did not find, and when. Rune Platebody is not on the Rune Gear page yet:
+    /// every armour check read all pages again for it (3.5 minutes every 6 hours).
+    #[serde(default)]
+    pub missing: BTreeMap<String, f64>,
 }
+
+/// How long an item no page showed is not searched for again with a whole read (seconds).
+const MISSING_FOR: f64 = 24.0 * 3600.0;
 
 impl RecipeIndex {
     /// The (skill, category) that makes `item`, when the index knows it.
     pub fn lookup(&self, item: &str) -> Option<(String, String)> {
         let (name, loc) = self.items.iter().max_by(|a, b| similar(a.0, item).total_cmp(&similar(b.0, item)))?;
         same_item(name, item, 0.85).then(|| loc.clone())
+    }
+
+    /// May the pages be read again for `item`? At most every 6 hours, and once a day for an item they did not show.
+    fn worth_reading(&self, item: &str, t: f64) -> bool {
+        (self.items.is_empty() || t - self.t >= 6.0 * 3600.0) && self.missing.get(item).is_none_or(|at| t - at >= MISSING_FOR)
     }
 
     /// Add what the index misses; what it knows stays. True when something came in.
@@ -47,8 +59,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if let Some(loc) = self.rs.recipe_index.lookup(item) {
             return Ok(Some(loc));
         }
-        let fresh = !self.rs.recipe_index.items.is_empty() && now() - self.rs.recipe_index.t < 6.0 * 3600.0;
-        if !refresh_ok || fresh {
+        if !refresh_ok || !self.rs.recipe_index.worth_reading(item, now()) {
             return Ok(None);
         }
         let mut found: BTreeMap<String, (String, String)> = BTreeMap::new();
@@ -68,8 +79,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             info!("recipes: {} recipes in the index", found.len());
             // A read can miss a card (Death Rune, the last of its list): what the index knew before stays in it. Without
             // that a rebuild forgot Death Rune, and its supply stood at 85 of 300 for hours without a word.
-            let old = std::mem::replace(&mut self.rs.recipe_index, RecipeIndex { t: now(), items: found });
+            let old = std::mem::replace(&mut self.rs.recipe_index, RecipeIndex { t: now(), items: found, missing: BTreeMap::new() });
             self.rs.recipe_index.learn(old.items);
+            self.rs.recipe_index.missing = old.missing;
+            if self.rs.recipe_index.lookup(item).is_none() {
+                self.rs.recipe_index.missing.insert(item.to_string(), now());
+            }
             self.save_state();
         }
         Ok(self.rs.recipe_index.lookup(item))
@@ -191,12 +206,25 @@ mod tests {
     #[test]
     fn a_rebuilt_index_keeps_what_the_read_missed() {
         let at = |c: &str| ("Runecrafting".to_string(), c.to_string());
-        let mut index = RecipeIndex { t: 1.0, items: [("Air Rune".to_string(), at("Standard Runes"))].into() };
+        let mut index = RecipeIndex { t: 1.0, items: [("Air Rune".to_string(), at("Standard Runes"))].into(), ..Default::default() };
         assert!(index.lookup("Death Rune").is_none());
         assert!(index.learn([("Air Rune".to_string(), at("Old")), ("Death Rune".to_string(), at("Standard Runes"))]));
         assert_eq!(index.lookup("Death Rune"), Some(at("Standard Runes")));
         assert_eq!(index.lookup("Air Rune"), Some(at("Standard Runes"))); // the newer read wins
         assert!(!index.learn([("Death Rune".to_string(), at("Old"))]));
+    }
+
+    #[test]
+    fn an_item_no_page_shows_is_searched_once_a_day() {
+        let hour = 3600.0;
+        let mut index = RecipeIndex::default();
+        assert!(index.worth_reading("Rune Platebody", 0.0)); // empty
+        index.learn([("Air Rune".to_string(), ("Runecrafting".to_string(), "Standard Runes".to_string()))]);
+        index.missing.insert("Rune Platebody".into(), 0.0);
+        assert!(!index.worth_reading("Rune Platebody", 7.0 * hour));
+        assert!(index.worth_reading("Stone Arrows", 7.0 * hour)); // another item may
+        assert!(!index.worth_reading("Stone Arrows", 5.0 * hour));
+        assert!(index.worth_reading("Rune Platebody", 25.0 * hour));
     }
 
     #[test]
