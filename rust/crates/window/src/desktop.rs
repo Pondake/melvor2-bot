@@ -39,8 +39,39 @@ pub fn idle_seconds() -> f64 {
     seconds_since(last_input_tick())
 }
 
+/// Is this session locked, by Windows' own session state? None: Windows does not say.
+fn session_locked() -> Option<bool> {
+    use windows::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SESSION, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
+    };
+    let mut buf = windows::core::PWSTR::null();
+    let mut len = 0u32;
+    unsafe {
+        WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut buf, &mut len).ok()?;
+        if buf.is_null() {
+            return None;
+        }
+        let flags = (len as usize >= size_of::<WTSINFOEXW>()).then(|| {
+            let info = buf.0.cast::<WTSINFOEXW>().read_unaligned();
+            (info.Level == 1).then(|| info.Data.WTSInfoExLevel1.SessionFlags)
+        });
+        WTSFreeMemory(buf.0.cast());
+        match flags.flatten()? {
+            0 => Some(true), // WTS_SESSIONSTATE_LOCK
+            1 => Some(false),
+            _ => None,
+        }
+    }
+}
+
 /// True while the lock screen or the screen saver is up: then real input goes nowhere.
+///
+/// The lock screen's picture (LockApp) sits on the ordinary input desktop: only the sign-in page behind it is on the
+/// secure one. Going by the desktop alone, the bot clicked on the lock screen for hours and no crop or bait list opened.
 pub fn screen_locked() -> bool {
+    if session_locked() == Some(true) {
+        return true;
+    }
     unsafe {
         let mut running = windows::core::BOOL(0);
         let _ = SystemParametersInfoW(
