@@ -368,6 +368,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 recipes = self.g.survey_recipes(skill, categories.as_deref())?;
             }
         }
+        let seen: Vec<_> = recipes.iter().map(|r| (r.name.clone(), (skill.to_string(), r.category.clone()))).collect();
+        if !self.rs.recipe_index.items.is_empty() && self.rs.recipe_index.learn(seen) {
+            self.save_state();
+        }
         let enough = self.sub_num("recipes", "min_makes", 100.0) as i64;
         let made = self.rs.recipes_made.get(skill).cloned().unwrap_or_default();
         let mut order = recipe_order(&recipes, &made, enough, &wanted);

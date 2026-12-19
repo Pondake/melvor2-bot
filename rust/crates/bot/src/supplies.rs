@@ -99,7 +99,9 @@ pub fn supply_step(item: &str, goal: i64, recipe: Option<(String, String)>) -> O
         s["mine"] = json!(true);
         s
     } else {
-        let (skill, category) = recipe?;
+        // Runes are named after what they are, so one the index missed is still known.
+        let rune = || item.ends_with(" Rune").then(|| ("Runecrafting".to_string(), "Standard Runes".to_string()));
+        let (skill, category) = recipe.or_else(rune)?;
         let mut s = of(&skill, item.to_string());
         s["only"] = json!(true);
         s["categories"] = json!([category]);

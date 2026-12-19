@@ -29,6 +29,15 @@ impl RecipeIndex {
         let (name, loc) = self.items.iter().max_by(|a, b| similar(a.0, item).total_cmp(&similar(b.0, item)))?;
         same_item(name, item, 0.85).then(|| loc.clone())
     }
+
+    /// Add what the index misses; what it knows stays. True when something came in.
+    pub fn learn(&mut self, items: impl IntoIterator<Item = (String, (String, String))>) -> bool {
+        let before = self.items.len();
+        for (name, loc) in items {
+            self.items.entry(name).or_insert(loc);
+        }
+        self.items.len() > before
+    }
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -57,7 +66,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         if !found.is_empty() {
             info!("recipes: {} recipes in the index", found.len());
-            self.rs.recipe_index = RecipeIndex { t: now(), items: found };
+            // A read can miss a card (Death Rune, the last of its list): what the index knew before stays in it. Without
+            // that a rebuild forgot Death Rune, and its supply stood at 85 of 300 for hours without a word.
+            let old = std::mem::replace(&mut self.rs.recipe_index, RecipeIndex { t: now(), items: found });
+            self.rs.recipe_index.learn(old.items);
             self.save_state();
         }
         Ok(self.rs.recipe_index.lookup(item))
@@ -175,6 +187,17 @@ fn whole_input<'a>(read: &str, item: &str, mut known: impl Iterator<Item = &'a S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rebuilt_index_keeps_what_the_read_missed() {
+        let at = |c: &str| ("Runecrafting".to_string(), c.to_string());
+        let mut index = RecipeIndex { t: 1.0, items: [("Air Rune".to_string(), at("Standard Runes"))].into() };
+        assert!(index.lookup("Death Rune").is_none());
+        assert!(index.learn([("Air Rune".to_string(), at("Old")), ("Death Rune".to_string(), at("Standard Runes"))]));
+        assert_eq!(index.lookup("Death Rune"), Some(at("Standard Runes")));
+        assert_eq!(index.lookup("Air Rune"), Some(at("Standard Runes"))); // the newer read wins
+        assert!(!index.learn([("Death Rune".to_string(), at("Old"))]));
+    }
 
     #[test]
     fn made_shows_in_the_item_or_its_inputs() {

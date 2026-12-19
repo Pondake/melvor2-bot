@@ -280,6 +280,8 @@ behaviour they describe holds for the Rust bot.
   Magic turn while Kuren's Golbin waited.
 - The task block is read during a fight only when the fight is Melee's own task (`CombatState.other_task`): with Melee on
   Allevia's Rainbow Slime the block overwrote Melee's Magic Cow and the journal said "Task done: Magic Cow" with 10 to go.
+- The recipe index only grows (`RecipeIndex::learn`: a rebuild keeps what the read missed, every recipe turn adds what it
+  reads): a rebuild missed the last card, so the Death Rune supply had no step and stood at 85 of 300 for two hours.
 - Named recipe steps ("only" or until): the best match only. "Fire Rune" scores 0.82 against "Air Rune", and an "Air
   Rune only" step made Fire Runes; a running other recipe of the skill no longer counts as doing the step.
 - Gear only for the styles the rotation fights with (`combat_styles`): an enabled Combat step means melee
