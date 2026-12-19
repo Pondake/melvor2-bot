@@ -327,6 +327,7 @@ impl<S: FrameSource> Game<S> {
 
     /// The status bar: running skill, detail, its level, the bank counter and the GP rate.
     pub fn status(&mut self) -> Result<Status> {
+        const COMBAT_PARTS: [&str; 8] = ["Attack", "Strength", "Defence", "Hitpoints", "Ranged", "Magic", "Prayer", "Slayer"];
         // Python measured the scale after taking the frame (`snap` before `px`), so the very first
         // status after a start read an unscaled frame. Measure first here.
         let bar_h = self.px(55.0)?;
@@ -373,6 +374,12 @@ impl<S: FrameSource> Game<S> {
                 }
                 if r >= 0.8 {
                     (best_r, skill, at) = (r, Some(name), end);
+                    // No activity shows a combat skill in the bar (a fight shows "Combat"): such a word first is
+                    // a monster's name with "Combat" unread. "Magic Cow" read as Magic | Cow, and the fight was
+                    // "over" and started again every 30 s.
+                    if COMBAT_PARTS.contains(&name) {
+                        (skill, detail_from) = (Some("Combat"), Some(i));
+                    }
                     // A skill word right before "Potion" is the potion's name with "Herblore" unread: "Crafting
                     // Potion PI-A" stopped a Herblore step as "Create started Crafting - wrong page".
                     if name != "Herblore" && words.get(end + 1).is_some_and(|n| norm(n).starts_with("potion")) {

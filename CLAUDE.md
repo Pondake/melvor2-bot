@@ -268,6 +268,8 @@ behaviour they describe holds for the Rust bot.
 - The auto-eat line is kept in the state (`RunState.auto_line`; else a fifth of 10 x the Hitpoints level): right
   after a restart it was unknown, `combat_hard` let Mangrove Mantis (max hit 137, line 139) through and Ranged ate
   7 food in 3 minutes.
+- A combat skill heading the status bar is a monster's name with "Combat" unread (`COMBAT_PARTS` in `status`):
+  "Magic Cow" read as Magic | Cow, and the fight was "over" and restarted every 30 s.
 - Upgrade variants compare their bracket (`same_variant`): "Fireflies in a Jar (Firemaking)" scores over 0.9
   against "(Farming)", and the Farming jar came out as a Firemaking one.
 - Cooked food below the best kept foods is sold ("no use any more"): the user's choice (2026-12-19).
