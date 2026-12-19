@@ -154,19 +154,65 @@ pub fn wizard_order(element: &str, piece: &str) -> Vec<String> {
     tiers.iter().map(|t| format!("{t} Wizard {piece}")).collect()
 }
 
+/// The Equipment slot of a wizard piece, as the save names it.
+fn wizard_slot(piece: &str) -> &'static str {
+    match piece {
+        "Hat" => "Helmet",
+        "Robes" => "Torso",
+        "Bottoms" => "Legs",
+        _ => "Boots",
+    }
+}
+
+/// How many pieces of `order` rank above what the slot holds (an item id without prefix; None: empty). Anything that is
+/// no wizard gear stays on; an upgraded piece ("EarthWizardBootsU") ranks as its own tier.
+pub fn worth_trying(order: &[String], worn: Option<&str>) -> usize {
+    let Some(worn) = worn else { return order.len() };
+    if !worn.contains("Wizard") {
+        return 0;
+    }
+    let id = worn.strip_suffix('U').unwrap_or(worn);
+    order.iter().position(|n| n.replace(' ', "") == id).unwrap_or(order.len())
+}
+
 impl<S: FrameSource + InputTarget> Bot<S> {
+    /// What the Magic loadout wears by slot, from a save that shows `weapon` (an id) in hand: that proves it was written
+    /// after the loadout and the weapon changed. None when no such save comes within 15 s.
+    fn worn_with(&mut self, weapon: &str) -> Option<BTreeMap<String, String>> {
+        let until = now() + 15.0;
+        loop {
+            self.save_read_at = 0.0;
+            self.read_save(0.0);
+            let worn = self.save.as_ref().and_then(|s| s.equipped().ok()).unwrap_or_default();
+            let worn: BTreeMap<String, String> =
+                worn.into_iter().map(|(slot, id, _)| (slot, id.rsplit(':').next().unwrap_or_default().to_string())).collect();
+            if worn.get("Weapon").is_some_and(|w| w == weapon) {
+                return Some(worn);
+            }
+            if now() > until {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+
     /// The Magic loadout: put on the best wizard gear the bank holds (a stack in the save) and the level allows,
     /// at most every 6 hours per element. A piece the slot already holds that ranks higher in `wizard_order`, or
-    /// any other item, stays. Bank open afterwards; the Combat page is opened again.
-    fn check_magic_armour(&mut self, element: &str) -> Result<()> {
+    /// any other item, stays. What is worn comes from the save: with Adept on everywhere the bank searches for lesser
+    /// pieces took two minutes at every change of element. Bank open afterwards; the Combat page is opened again.
+    fn check_magic_armour(&mut self, element: &str, weapon: &str) -> Result<()> {
         let t = now();
         if t - self.rs.magic_armour_at.get(element).copied().unwrap_or(0.0) < 6.0 * 3600.0 {
             return Ok(());
         }
         self.rs.magic_armour_at.insert(element.to_string(), t);
         let mut changed = Vec::new();
+        let worn = self.worn_with(weapon);
         for piece in WIZARD_PIECES {
-            let order = wizard_order(element, piece);
+            let mut order = wizard_order(element, piece);
+            if let Some(worn) = &worn {
+                order.truncate(worth_trying(&order, worn.get(wizard_slot(piece)).map(String::as_str)));
+            }
             for (rank, name) in order.iter().enumerate() {
                 let id = name.replace(' ', "");
                 if self.bank_by_id(&id).is_none_or(|n| n <= 0) {
@@ -274,7 +320,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.g.open_combat()?;
         }
         if loadout == "Magic" {
-            self.check_magic_armour(&plan.spell.element)?;
+            self.check_magic_armour(&plan.spell.element, &plan.weapon.id)?;
         }
         for _ in 0..2 {
             if self.g.select_spell(plan.index, &plan.spell.name)? {
@@ -330,6 +376,17 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lesser_wizard_gear_is_not_looked_up() {
+        let order = wizard_order("Earth", "Boots"); // Adept, Earth, Basic
+        assert_eq!(worth_trying(&order, Some("AdeptWizardBoots")), 0);
+        assert_eq!(worth_trying(&order, Some("EarthWizardBootsU")), 1);
+        assert_eq!(worth_trying(&order, Some("BasicWizardBoots")), 2);
+        assert_eq!(worth_trying(&order, Some("FireWizardBoots")), 3); // another element: any of them
+        assert_eq!(worth_trying(&order, None), 3);
+        assert_eq!(worth_trying(&order, Some("AdamantBoots")), 0);
+    }
 
     fn spell(name: &str, level: u32, element: &str, runes: &[(&str, i64)], max_hit: f64) -> SpellData {
         SpellData {
