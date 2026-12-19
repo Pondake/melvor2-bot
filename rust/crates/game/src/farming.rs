@@ -762,7 +762,14 @@ impl<S: FrameSource + InputTarget> Game<S> {
             for col in 0..4 {
                 let (x, y) = (sx + dx0 + col as f64 * step_x, sy + dy0 + row as f64 * step_y);
                 m.hover(x, y, Duration::from_millis(600))?;
-                match self.crop_tooltip(x, y)? {
+                let mut tip = self.crop_tooltip(x, y)?;
+                if tip.is_none() {
+                    // One missed tooltip ended the scan: Onion (10,271 in the bank) was planted over Corn (3,950),
+                    // which comes later in the grid. Hover the icon once more before taking it for the end.
+                    m.hover(x + 4.0, y + 4.0, Duration::from_millis(900))?;
+                    tip = self.crop_tooltip(x, y)?;
+                }
+                match tip {
                     Some(tip @ CropTip::Crop { .. }) => crops.push((tip, (x, y))),
                     _ => break 'grid,
                 }

@@ -282,6 +282,9 @@ behaviour they describe holds for the Rust bot.
   Allevia's Rainbow Slime the block overwrote Melee's Magic Cow and the journal said "Task done: Magic Cow" with 10 to go.
 - The recipe index only grows (`RecipeIndex::learn`: a rebuild keeps what the read missed, every recipe turn adds what it
   reads): a rebuild missed the last card, so the Death Rune supply had no step and stood at 85 of 300 for two hours.
+- One missed tooltip ended the crop scan after two crops and Onion won over the scarcer Corn: `choose_crop` hovers an
+  icon without a tooltip once more. The bait label reads as nothing right after a switch: `choose_bait` looks again
+  before it warns "none selected" (that warning followed every switch).
 - An item no recipe page shows (`RecipeIndex::missing`, Rune Platebody) starts a whole read of the pages once a day, not
   at every armour check: that read takes 3.5 minutes.
 - The Magic armour check reads what is worn from the save (`worn_with`, `worth_trying`): with Adept pieces on, searching the

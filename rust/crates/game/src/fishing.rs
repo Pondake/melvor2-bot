@@ -693,7 +693,17 @@ impl<S: FrameSource + InputTarget> Game<S> {
             };
             if let Some(done) = done {
                 info!("bait: {done}");
-                match self.bait_state()? {
+                // Right after a switch the label still reads as nothing: every switch was followed by a false
+                // "none selected" warning. Look again before believing it.
+                let mut again = self.bait_state()?;
+                for _ in 0..3 {
+                    if again.as_ref().is_some_and(|b| !no_bait_name(&b.name)) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(700));
+                    again = self.bait_state()?;
+                }
+                match again {
                     Some(again) if again.count.is_some_and(|c| c != 0) => {
                         info!("bait: {} ({} left)", again.name, again.count.unwrap_or(0));
                         return Ok((true, real_failed));
@@ -707,7 +717,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 }
             }
         }
-        if state.name.is_empty() || similar(&state.name, "None") >= 0.8 {
+        if no_bait_name(&state.name) {
             warn!("bait: none selected - pick one in the game, or the bot does it while you are away");
             return Ok((true, real_failed));
         }
@@ -720,9 +730,20 @@ impl<S: FrameSource + InputTarget> Game<S> {
     }
 }
 
+/// Does the bait label name no bait (nothing read, or "None")?
+fn no_bait_name(name: &str) -> bool {
+    name.is_empty() || similar(name, "None") >= 0.8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bait_label_without_a_bait() {
+        assert!(no_bait_name("") && no_bait_name("None"));
+        assert!(!no_bait_name("Mackerel Bait"));
+    }
 
     fn spot(location: &str, name: &str, xp: i64, rares_done: bool) -> FishSpot {
         FishSpot { location: location.into(), name: name.into(), xp, rares_done }
