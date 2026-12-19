@@ -289,7 +289,7 @@ behaviour they describe holds for the Rust bot.
   icon without a tooltip once more. The bait label reads as nothing right after a switch: `choose_bait` looks again
   before it warns "none selected" (that warning followed every switch).
 - An item no recipe page shows (`RecipeIndex::missing`, Rune Platebody) starts a whole read of the pages once a day, not
-  at every armour check: that read takes 3.5 minutes.
+  at every armour check: that read takes 3.5 minutes. One read counts for every missing item (`not_shown`).
 - The Magic armour check reads what is worn from the save (`worn_with`, `worth_trying`): with Adept pieces on, searching the
   bank for lesser ones took two minutes at every change of element.
 - Named recipe steps ("only" or until): the best match only. "Fire Rune" scores 0.82 against "Air Rune", and an "Air

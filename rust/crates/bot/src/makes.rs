@@ -42,6 +42,17 @@ impl RecipeIndex {
         (self.items.is_empty() || t - self.t >= 6.0 * 3600.0) && self.missing.get(item).is_none_or(|at| t - at >= MISSING_FOR)
     }
 
+    /// The last whole read (at `self.t`) did not show `item`. That read counts for every item still missing: kept apart,
+    /// Rune Platebody and Rune Platelegs took turns and each started a whole read of its own.
+    fn not_shown(&mut self, item: &str) {
+        self.missing.insert(item.to_string(), self.t);
+        let found: Vec<String> = self.missing.keys().filter(|k| self.lookup(k).is_some()).cloned().collect();
+        self.missing.retain(|k, _| !found.contains(k));
+        for at in self.missing.values_mut() {
+            *at = self.t;
+        }
+    }
+
     /// Add what the index misses; what it knows stays. True when something came in.
     pub fn learn(&mut self, items: impl IntoIterator<Item = (String, (String, String))>) -> bool {
         let before = self.items.len();
@@ -59,7 +70,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if let Some(loc) = self.rs.recipe_index.lookup(item) {
             return Ok(Some(loc));
         }
-        if !refresh_ok || !self.rs.recipe_index.worth_reading(item, now()) {
+        if !refresh_ok {
+            return Ok(None);
+        }
+        if !self.rs.recipe_index.worth_reading(item, now()) {
+            if !self.rs.recipe_index.missing.contains_key(item) {
+                self.rs.recipe_index.not_shown(item); // a read of the last hours covers this one too
+            }
             return Ok(None);
         }
         let mut found: BTreeMap<String, (String, String)> = BTreeMap::new();
@@ -83,7 +100,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.rs.recipe_index.learn(old.items);
             self.rs.recipe_index.missing = old.missing;
             if self.rs.recipe_index.lookup(item).is_none() {
-                self.rs.recipe_index.missing.insert(item.to_string(), now());
+                self.rs.recipe_index.not_shown(item);
             }
             self.save_state();
         }
@@ -225,6 +242,18 @@ mod tests {
         assert!(index.worth_reading("Stone Arrows", 7.0 * hour)); // another item may
         assert!(!index.worth_reading("Stone Arrows", 5.0 * hour));
         assert!(index.worth_reading("Rune Platebody", 25.0 * hour));
+    }
+
+    #[test]
+    fn one_read_counts_for_every_missing_item() {
+        let hour = 3600.0;
+        let mut index = RecipeIndex { t: 30.0 * hour, ..Default::default() };
+        index.learn([("Rune Boots".to_string(), ("Smithing".to_string(), "Rune Gear".to_string()))]);
+        index.missing = [("Rune Platebody".to_string(), 0.0), ("Rune Boots".to_string(), 0.0)].into();
+        index.not_shown("Rune Platelegs");
+        assert!(!index.worth_reading("Rune Platebody", 40.0 * hour) && !index.worth_reading("Rune Platelegs", 40.0 * hour));
+        assert!(!index.missing.contains_key("Rune Boots")); // found since
+        assert!(index.worth_reading("Rune Platebody", 55.0 * hour));
     }
 
     #[test]
