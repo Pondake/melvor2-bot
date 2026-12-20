@@ -193,6 +193,11 @@ fn hard_key(monster: &str, style: &str) -> String {
     format!("{monster} | {style}")
 }
 
+/// Is a fight found running at the start Melee's own Slayer task (`mine`)? With one master for every style it always is.
+fn resumed_own(style: &str, vary: bool, mine: Option<&str>, target: &str) -> bool {
+    style == "Melee" && (!vary || mine.is_some_and(|m| similar(m, target) >= 0.85))
+}
+
 /// Why `monster` is skipped for now by `style`, or None. A mark lasts `hours`; one without a style (from before they
 /// had one) is Melee's.
 pub fn too_hard_now(marks: &BTreeMap<String, TooHard>, monster: &str, style: &str, t: f64, hours: f64) -> Option<String> {
@@ -816,6 +821,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             // food for the rest of the turn.
             self.combat.fight = Some(FightLog::new(&self.target_name, now(), v.food_count.unwrap_or(0)));
             self.combat.xp = XpWatch::default();
+            // Nor is it known whose task it is, and the task block shows the master fought last: after a restart with
+            // Melee on Evil Plant it read Allevia's Rainbow Slime, and Melee's Magic Cow counted as done at 148 of 158.
+            let mine = self.rs.slayer.as_ref().map(|t| t.0.as_str());
+            self.combat.other_task = !resumed_own(step_style(self.current()), self.combat_flag("vary_masters", true), mine, &self.target_name);
         }
         let spent = match (self.combat.fight.as_mut(), v.food_count) {
             (Some(fl), Some(count)) => food_budget_spent(fl, count, now(), max_per_min, reserve),
@@ -1106,6 +1115,15 @@ mod tests {
         assert_eq!(food_budget_spent(&mut fl, 5, 1200.0, 2.0, 5), None);
         assert_eq!(food_budget_spent(&mut fl, 6, 1260.0, 2.0, 5), None); // the count rose once: not believed yet
         assert_eq!(food_budget_spent(&mut fl, 5, 1320.0, 2.0, 5), None); // low again from 0
+    }
+
+    #[test]
+    fn a_fight_found_running() {
+        assert!(resumed_own("Melee", true, Some("Magic Cow"), "Magic Cow"));
+        assert!(!resumed_own("Melee", true, Some("Magic Cow"), "Evil Plant"));
+        assert!(!resumed_own("Magic", true, Some("Magic Cow"), "Magic Cow"));
+        assert!(!resumed_own("Melee", true, None, "Evil Plant"));
+        assert!(resumed_own("Melee", false, None, "Evil Plant"));
     }
 
     #[test]
