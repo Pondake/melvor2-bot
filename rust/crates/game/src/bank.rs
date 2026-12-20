@@ -64,7 +64,7 @@ re!(WILL_REPLACE, r"(?i)^.*\bW[il1|]{2,3}\s*Replace\W*");
 re!(COUNT_SUFFIX, r"\s*\(\d+\)\s*$");
 re!(UPGRADE_WORDS, r"Upgrades into|Upgrade Item|Select Upgrade");
 re!(DESC_STOP, r"Found in|Stack Value|Sell Item");
-re!(PANEL_TABS, r"\S*lected Item|Bank Settings");
+re!(PANEL_TABS, r"\S*lected ?Item|Bank ?Settings"); // the space is often lost: "BankSettings"
 re!(SPACES, r"\s+");
 re!(STACK_TAIL, r"\s\S{1,2}\s[\d,]+$");
 re!(SEEDS_NAME, r"\bSeeds?$");
@@ -72,7 +72,7 @@ re!(SELL_HEAD, r"(?i)Sell Item"); // "(9 sell Item" at UI scale 0.659
 re!(SELL_BUTTON_END, r"(?i)Sell Items\s*$");
 re!(SELL_OFFER, r"(?i)sell\s+([\d,.]+)\s+for\D{0,3}([\d,.]+)\s*GP");
 re!(HEAD_WORD, r"^[A-Za-z']{3,}");
-re!(PANEL_TAB_WORDS, r"(?i)selected item|bank settings");
+re!(PANEL_TAB_WORDS, r"(?i)selected ?item|bank ?settings");
 
 static KIND_PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
     ITEM_KINDS.iter().map(|(kind, pat)| (*kind, Regex::new(&format!("(?i){pat}")).unwrap())).collect()
@@ -298,7 +298,7 @@ pub fn title_price(panel: &[Line], name: &str, px: &dyn Fn(f64) -> i32) -> Optio
 /// A panel line that can be an item's name: not the panel's own tabs ("Selected Item", "Bank Settings") or a lone "x".
 fn is_item_title(t: &str) -> bool {
     let t = t.trim();
-    t.chars().filter(|c| c.is_alphabetic()).count() >= 3 && !t.contains("Selected Item") && !t.contains("Bank Settings")
+    t.chars().filter(|c| c.is_alphabetic()).count() >= 3 && !PANEL_TAB_WORDS.is_match(t)
 }
 
 pub fn panel_titles(panel: &[Line], px: &dyn Fn(f64) -> i32) -> Vec<String> {
@@ -1094,6 +1094,7 @@ mod tests {
     fn panel_tabs_are_no_item_title() {
         assert!(!super::is_item_title("x"));
         assert!(!super::is_item_title("Selected Item Bank Settings"));
+        assert!(!super::is_item_title("BankSettings"));
         assert!(super::is_item_title("Adamant Platelegs"));
     }
 
