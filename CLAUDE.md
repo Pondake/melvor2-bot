@@ -288,6 +288,8 @@ behaviour they describe holds for the Rust bot.
 - One missed tooltip ended the crop scan after two crops and Onion won over the scarcer Corn: `choose_crop` hovers an
   icon without a tooltip once more. The bait label reads as nothing right after a switch: `choose_bait` looks again
   before it warns "none selected" (that warning followed every switch).
+- The bank title "BaitBox" was no "Bait Box" for `same_last_word`: the boxes stayed shut for a day and a half and the
+  Glowfin Bait ran out. `is_result` takes a title that differs only in spaces.
 - A fight found running after a restart has no known task owner: `resumed_own` takes the block as Melee's only when the
   monster is Melee's task. It read Allevia's Rainbow Slime, and Magic Cow counted as done at 148 of 158.
 - A "too hard" mark (`hard_key`) counts for one combat style: Melee ate 7 food in 3 minutes on Rainbow Slime just after

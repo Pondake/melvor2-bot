@@ -186,11 +186,13 @@ pub fn same_gear(a: &str, b: &str, cut: f64) -> bool {
 
 /// Is a search result with this title the item `name`? Close text is not enough: "Mithril Arrowtips" scores 0.9
 /// against "Mithril Arrows", so the arrows were never put on and Ranged fought without any (`same_last_word`).
-/// A potion counts by its name without the tier code.
+/// A potion counts by its name without the tier code. A title read without its space is the item all the same: at
+/// "BaitBox" the last word is longer than "Box", and 72 Bait Boxes stayed shut while the bait ran out.
 pub fn is_result(title: &str, name: &str) -> bool {
     let bare = |s: &str| if POTION_WORD.is_match(s) { potion_base(s) } else { s.trim().to_string() };
     let (title, name) = (bare(title), bare(name));
-    same_gear(&title, &name, 0.9) && same_last_word(&title, &name)
+    let joined = |s: &str| s.split_whitespace().collect::<String>().to_lowercase();
+    joined(&title) == joined(&name) || same_gear(&title, &name, 0.9) && same_last_word(&title, &name)
 }
 
 /// False when the last words differ by more than one letter in length ("Arrows", "Arrowtips"). Short last words
@@ -1158,6 +1160,9 @@ mod tests {
         assert!(!is_result("Mithril Arrows", "Mithril Arrowtips"));
         assert!(is_result("Mithril Arrows", "Mithril Arrows"));
         assert!(is_result("Mithril Arrow", "Mithril Arrows"));
+        assert!(is_result("BaitBox", "Bait Box"));
+        assert!(!is_result("MithrilArrowtips", "Mithril Arrows"));
+        assert!(!is_result("MithrilBoots", "Mithril Boots (u)"));
         assert!(same_last_word("Mithril Boots U", "Mithril Boots (u)"));
         assert!(!same_last_word("Mithril Arrowtips", "Mithril Arrows"));
         assert!(is_result("Fireflies in a Jar (Firemaking)", "Fireflies in aJar (Firemaking)"));
