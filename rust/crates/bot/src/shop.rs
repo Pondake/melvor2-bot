@@ -429,8 +429,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.cfg.rest.get(section).and_then(|s| s.get(key)).and_then(Value::as_bool).unwrap_or(default)
     }
 
-    fn sub_list(&self, section: &str, key: &str) -> Option<Vec<String>> {
+    pub(crate) fn sub_list(&self, section: &str, key: &str) -> Option<Vec<String>> {
         strings(self.cfg.rest.get(section).and_then(|s| s.get(key)))
+    }
+
+    /// Does an opponent out-hit the auto-eat line: a monster on `combat.wait_for_auto_eat`, or one met in the last week?
+    fn auto_eat_wanted(&self) -> bool {
+        (!self.auto_eat_list().is_empty() && !self.auto_eat_owned())
+            || self.rs.auto_eat_short.as_ref().is_some_and(|a| now() - a.t < 7.0 * 86400.0)
     }
 
     /// With `bank.block_free` or fewer free slots a new kind of item is lost: no containers are opened.
@@ -589,7 +595,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     pub(crate) fn read_shop(&mut self, buy: bool, sell: bool) -> Result<()> {
         let categories =
             self.sub_list("shop", "categories").unwrap_or_else(|| SHOP_CATEGORIES.iter().map(|s| s.to_string()).collect());
-        let mut entries = self.g.survey_shop(&categories)?;
+        let auto_eat = self.auto_eat_wanted();
+        let mut look = categories.clone();
+        if auto_eat && !look.iter().any(|c| c == "Combat Upgrades") {
+            look.push("Combat Upgrades".into());
+        }
+        let mut entries = self.g.survey_shop(&look)?;
         for e in &mut entries {
             if let Some(full) = full_name(e, self.rs.shop.catalog.keys()) {
                 e.name = full;
@@ -625,7 +636,6 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let missing: Vec<Vec<(Missing, String)>> =
             entries.iter().map(|e| upgrade_missing(e, &self.levels, gold, keep)).collect();
         let ready: Vec<usize> = (0..entries.len()).filter(|&i| missing[i].is_empty()).collect();
-        let auto_eat = false; // Auto Eat follows the combat port
         if buy && sell && self.sub_flag("sell", "enabled", true) && ready.is_empty() && !self.g.dry_run {
             // Short of gold only? Then sell some surplus for it: bank space first, then the cheapest.
             let mut short: Vec<(u8, i64, usize)> = Vec::new();
@@ -662,7 +672,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             .collect();
         // Saving: while a priority item (rank 1) is not affordable yet, buy nothing below it except bank
         // space, or the gold never piles up for it.
-        let saving: Vec<usize> = (0..entries.len()).filter(|&i| shop_rank(&entries[i], auto_eat) == 1 && !ready.contains(&i)).collect();
+        // Only for one that gold alone keeps away: Auto Eat 2 also wants the Venom Pit dungeon done twice, and no other
+        // upgrade would ever be bought while that waits.
+        let gold_only = |i: usize| !missing[i].is_empty() && missing[i].iter().all(|m| m.0 == Missing::Gold);
+        let saving: Vec<usize> = (0..entries.len()).filter(|&i| shop_rank(&entries[i], auto_eat) == 1 && gold_only(i)).collect();
         self.shop.saving = !saving.is_empty();
         if self.shop.saving {
             wanted.retain(|&i| shop_rank(&entries[i], auto_eat) <= 1);
@@ -694,6 +707,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(());
         }
         self.shop.bought += 1;
+        if pick.name.starts_with("Auto Eat") {
+            self.rs.auto_eat_short = None; // the next one only when a monster out-hits the new line
+        }
         let gold_costs: Vec<i64> =
             pick.costs.iter().filter(|c| gold.is_some_and(|g| g != 0 && within(c.0, g, 0.05, 200.0))).map(|c| c.1).collect();
         let price = gold_costs.iter().copied().max().unwrap_or(0);

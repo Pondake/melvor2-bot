@@ -322,6 +322,24 @@ impl Save {
         out
     }
 
+    /// What the Combat Potion slot of the selected loadout holds: None when the save does not say, else the item id
+    /// and its pieces (None inside for an empty slot).
+    #[allow(clippy::option_option)]
+    pub fn combat_potion(&self) -> Option<Option<(String, i32)>> {
+        let mut slots = Vec::new();
+        toolbelt_slots(&mut Reader::new(self.component("Combat", "Toolbelt")?), "Combat", &mut slots);
+        Some(slots.into_iter().find(|(_, slot, _, n)| slot == "CombatPotion" && *n > 0).map(|(_, _, item, n)| (item, n)))
+    }
+
+    /// Was this Shop upgrade ever bought ("AutoEat2")? The component lists every purchase by its id.
+    pub fn shop_bought(&self, id: &str) -> bool {
+        let Some(data) = self.component("Shop", "Shop") else { return false };
+        let name = format!("{NS}{id}");
+        let mut want = vec![name.len() as u8]; // the length before it: "AutoEat2" is not "AutoEat25"
+        want.extend_from_slice(name.as_bytes());
+        data.windows(want.len()).any(|w| w == want)
+    }
+
     /// The player's current hitpoints (one pool for every activity). The maximum is a computed stat and
     /// is not in the save.
     pub fn hp(&self) -> Result<i32> {
@@ -497,6 +515,27 @@ mod tests {
         save.entities.entry(format!("{NS}Combat")).or_default().insert("Toolbelt".into(), data);
         let want = ("Combat".to_string(), "CombatPotion".to_string(), "MelvorBase:MeleePotionP1A".to_string(), 4634);
         assert_eq!(save.toolbelt(), vec![want]);
+        assert_eq!(save.combat_potion(), Some(None), "the selected loadout's slot is empty");
+        let mut data = slots(Some(("MelvorBase:RangedPotionP1A", 160)));
+        data.extend(0i32.to_le_bytes());
+        save.entities.entry(format!("{NS}Combat")).or_default().insert("Toolbelt".into(), data);
+        assert_eq!(save.combat_potion(), Some(Some(("MelvorBase:RangedPotionP1A".to_string(), 160))));
+        assert_eq!(Save::default().combat_potion(), None);
+    }
+
+    #[test]
+    fn shop_purchases_by_id() {
+        let mut data = vec![0, 0, 1];
+        for (n, id) in [(1464i32, "MelvorBase:BucketofSand"), (1, "MelvorBase:AutoEat2")] {
+            data.extend(n.to_le_bytes());
+            data.push(id.len() as u8);
+            data.extend_from_slice(id.as_bytes());
+        }
+        let mut save = Save::default();
+        save.entities.entry(format!("{NS}Shop")).or_default().insert("Shop".into(), data);
+        assert!(save.shop_bought("AutoEat2"));
+        assert!(!save.shop_bought("AutoEat3"));
+        assert!(!save.shop_bought("AutoEat"));
     }
 
     #[test]

@@ -302,6 +302,13 @@ behaviour they describe holds for the Rust bot.
   started" and left it running, so 484 came in under the next steps. `is_other_potion` asks which potion is closest.
 - An item no recipe page shows (`RecipeIndex::missing`, Rune Platebody) starts a whole read of the pages once a day, not
   at every armour check: that read takes 3.5 minutes. One read counts for every missing item (`not_shown`).
+- Every Combat loadout has its own Combat Potion slot, and the gear check only saw the selected one: 160 Ranged Potions lay in the
+  bank while the Ranged loadout fought without. A Combat turn now puts "<Style> Potion" on its own loadout
+  (`wear_style_potion`, `Save::combat_potion`), also over another potion; the gear check leaves Combat potions alone.
+- `combat.wait_for_auto_eat` (a list of monsters) keeps a monster out until an Auto Eat upgrade is bought
+  (`Save::shop_bought`): the auto-eat line is a share of max HP, so a few Hitpoints levels alone would let it through.
+  While one waits, the Shop look also reads Combat Upgrades. Auto Eat 2 costs 500,000 GP and wants the Venom Pit dungeon
+  done twice (the bot does no dungeons); the bot saves up for it only once gold is the one thing missing.
 - The Magic armour check reads what is worn from the save (`worn_with`, `worth_trying`): with Adept pieces on, searching the
   bank for lesser ones took two minutes at every change of element.
 - Named recipe steps ("only" or until): the best match only. "Fire Rune" scores 0.82 against "Air Rune", and an "Air

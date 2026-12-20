@@ -134,7 +134,69 @@ pub fn read_toolbelt(title: &str, panel: &[Line], px: &dyn Fn(f64) -> i32) -> Op
     Some(ToolbeltEntry { name: title.to_string(), skill, bonuses, stack, slots, equipped: false, topped_up: 0 })
 }
 
+/// Is this the potion `base`, whatever its tier and the spaces OCR lost?
+fn same_potion(title: &str, base: &str) -> bool {
+    let key = |s: &str| potion_base(s).chars().filter(|c| c.is_alphabetic()).collect::<String>().to_lowercase();
+    similar(&key(title), &key(base)) >= 0.9
+}
+
+/// A potion for the Combat slot. Every loadout has its own slot, so which one goes on depends on the style that fights
+/// (`wear_potion`), not on which potion the search finds first.
+fn is_combat_potion(entry: &ToolbeltEntry) -> bool {
+    entry.skill.as_deref() == Some("Combat") && entry.name.to_lowercase().contains("potion")
+}
+
 impl<S: FrameSource + InputTarget> Game<S> {
+    /// Bank: put every piece of the potion `base` ("Ranged Potion") in the Combat slot of the selected loadout, also
+    /// over another potion (that one goes back to the bank). The pieces put on and what the slot held; None when the
+    /// potion is not in the bank.
+    pub fn wear_potion(&mut self, base: &str) -> Result<Option<(i64, String)>> {
+        if !self.open_bank()? {
+            return Ok(None);
+        }
+        let mut done = None;
+        let out = self.bank_matches(base, |g, title, panel| {
+            let px = g.px_fn()?;
+            let Some(entry) = read_toolbelt(title, panel, &px) else { return Ok(true) };
+            let held = entry.slots.iter().find(|s| s.state != SlotState::Locked).cloned();
+            let (true, true, Some(slot)) = (is_combat_potion(&entry) && same_potion(title, base), entry.stack > 0, held) else {
+                return Ok(true);
+            };
+            if g.equip_all(&entry, &slot, panel, &format!("equip {title} in Combat Potion"))? {
+                done = Some((entry.stack, slot.item.clone()));
+            }
+            Ok(false)
+        });
+        self.clear_bank_search()?;
+        out?;
+        if let Some((_, held)) = &done {
+            self.bank.moved.push(base.to_string());
+            if !held.is_empty() {
+                self.bank.moved.push(potion_base(held));
+            }
+        }
+        Ok(done)
+    }
+
+    /// The panel's All, then the slot's "Equip To" line. False when the panel shows no All.
+    fn equip_all(&mut self, entry: &ToolbeltEntry, slot: &ToolbeltSlot, panel: &[Line], what: &str) -> Result<bool> {
+        let px = self.px_fn()?;
+        let head_cy = find(panel, "Equip to Toolbelt", 0.8).map_or(0, |l| l.cy());
+        let every = panel
+            .iter()
+            .filter(|b| head_cy < b.cy() && b.cy() < slot.line.cy() && ALL.is_match(&b.text))
+            .min_by_key(|b| b.cy());
+        let Some(ln) = every else {
+            warn!("gear: no All button for {}", entry.name);
+            return Ok(false);
+        };
+        // "All but 1 | All": the right end is All.
+        let all = Line { text: "All".into(), x: ln.x + ln.w - px(26.0), y: ln.y, w: px(22.0), h: ln.h };
+        self.click(&all, &format!("all {} {}", entry.stack, entry.name), 0.5, false)?;
+        self.click(&slot.line, what, 0.8, true)?;
+        Ok(true)
+    }
+
     /// Bank: every Toolbelt item and its slots; with `equip`, a piece in the bank goes into a free slot
     /// of its skill, and a potion tops up the same potion in its slot. A taken slot with another item
     /// stays: which of two items is better is the user's call.
@@ -174,24 +236,14 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     .iter()
                     .find(|s| s.state == SlotState::Taken && potion && similar(&potion_base(&s.item), &potion_base(title)) >= 0.9)
                     .cloned();
-                if equip && entry.stack >= 1 && !wearing && let Some(free) = free {
+                if is_combat_potion(&entry) {
+                    // Each loadout's slot gets the potion of its style when a fight starts (`wear_potion`).
+                } else if equip && entry.stack >= 1 && !wearing && let Some(free) = free {
                     g.click(&free.line, &format!("equip {title} in {skill} Utility {}", free.n), 0.8, true)?;
                     entry.equipped = !g.dry_run;
                 } else if equip && entry.stack >= 1 && let Some(refill) = refill {
-                    let head_cy = find(panel, "Equip to Toolbelt", 0.8).map_or(0, |l| l.cy());
-                    let every = panel
-                        .iter()
-                        .filter(|b| head_cy < b.cy() && b.cy() < refill.line.cy() && ALL.is_match(&b.text))
-                        .min_by_key(|b| b.cy());
-                    match every {
-                        Some(ln) => {
-                            // "All but 1 | All": the right end is All.
-                            let all = Line { text: "All".into(), x: ln.x + ln.w - px(26.0), y: ln.y, w: px(22.0), h: ln.h };
-                            g.click(&all, &format!("all {} {title}", entry.stack), 0.5, false)?;
-                            g.click(&refill.line, &format!("top up {title} in {skill} Potion"), 0.8, true)?;
-                            entry.topped_up = if g.dry_run { 0 } else { entry.stack };
-                        }
-                        None => warn!("gear: no All button for {title}, not topped up"),
+                    if g.equip_all(&entry, &refill, panel, &format!("top up {title} in {skill} Potion"))? {
+                        entry.topped_up = if g.dry_run { 0 } else { entry.stack };
                     }
                 }
                 out.push(entry);
@@ -260,6 +312,26 @@ mod tests {
         let states: Vec<(SlotState, &str)> = e.slots.iter().map(|s| (s.state, s.item.as_str())).collect();
         assert_eq!(states, vec![(SlotState::Taken, "Craftman's Monocle")]);
         assert_eq!(e.stack, 1);
+    }
+
+    #[test]
+    fn combat_potions_are_told_apart() {
+        let panel = vec![
+            l("Ranged Potion PI-A", 10),
+            l("Equip to Toolbelt", 200),
+            l("All but 1 All", 220),
+            l("Equip To: C) Combat Potion", 260),
+            l("Will Replace: Melee Potion PI-A (12)", 290),
+            l("Sell Item", 500),
+            l("Sell 160 for 1,600 GP", 540),
+        ];
+        let e = read_toolbelt("Ranged Potion PI-A", &panel, &|v| v as i32).unwrap();
+        assert!(is_combat_potion(&e));
+        assert_eq!((e.stack, e.slots[0].item.as_str()), (160, "Melee Potion PI-A"));
+        assert!(same_potion("Ranged Potion PI-A", "Ranged Potion"));
+        assert!(same_potion("RangedPotion P1-A", "Ranged Potion"));
+        assert!(!same_potion("Melee Potion PI-A", "Ranged Potion"));
+        assert!(!same_potion("Magic Potion PI-A", "Melee Potion"));
     }
 
     #[test]

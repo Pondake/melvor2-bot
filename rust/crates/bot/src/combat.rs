@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{debug, info, warn};
 
+use crate::recipes::{potion_id_base, potion_key};
 use crate::thieving::HpPage;
 use melvor_store::Step;
 use crate::{Bot, now};
@@ -95,6 +96,8 @@ pub struct CombatRun {
     pub no_magic_loadout_until: f64,
     /// Staves and wands that could not be put on, and when.
     pub magic_failed: BTreeMap<String, f64>,
+    /// Style -> when its potion could not be put on.
+    pub potion_failed: BTreeMap<String, f64>,
     /// The last page/save food disagreement logged.
     pub food_note: (Option<i64>, i64),
     /// Combat xp of the fight that runs (`XpWatch`).
@@ -196,6 +199,17 @@ fn hard_key(monster: &str, style: &str) -> String {
 /// Is a fight found running at the start Melee's own Slayer task (`mine`)? With one master for every style it always is.
 fn resumed_own(style: &str, vary: bool, mine: Option<&str>, target: &str) -> bool {
     style == "Melee" && (!vary || mine.is_some_and(|m| similar(m, target) >= 0.85))
+}
+
+/// A monster the user keeps out until an Auto Eat upgrade is bought: the auto-eat line also rises with the Hitpoints
+/// level, and at 610 HP that alone let Magic Cow (max hit 137) through.
+pub fn waits_for_auto_eat(list: &[String], monster: &str, owned: bool) -> bool {
+    !owned && list.iter().any(|m| similar(m, monster) >= 0.85)
+}
+
+/// Is a bank visit for the style's potion worth it? Any in the bank while the slot holds few of it.
+pub fn potion_due(bank: i64, worn: i64) -> bool {
+    bank > 0 && worn < 50
 }
 
 /// Why `monster` is skipped for now by `style`, or None. A mark lasts `hours`; one without a style (from before they
@@ -366,8 +380,52 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.thief.auto_line.filter(|a| *a > 0).or(self.rs.auto_line.filter(|a| *a > 0)).or_else(|| max.map(|m| m / 5))
     }
 
+    /// Is a stronger auto-eat in the Shop than the one the character has? Each upgrade is +5% of max HP.
+    pub(crate) fn auto_eat_owned(&self) -> bool {
+        self.save.as_ref().is_some_and(|s| s.shop_bought("AutoEat2") || s.shop_bought("AutoEat3"))
+    }
+
+    /// Monsters kept out until an Auto Eat upgrade is bought (`combat.wait_for_auto_eat`).
+    pub(crate) fn auto_eat_list(&self) -> Vec<String> {
+        self.sub_list("combat", "wait_for_auto_eat").unwrap_or_default()
+    }
+
+    /// The potion of the style that fights ("Ranged Potion") in the selected loadout's Combat slot. Each loadout has its
+    /// own slot and the gear check only saw the one selected at that moment: 160 Ranged Potions lay in the bank while
+    /// the Ranged loadout fought without one. True when the bank was visited.
+    fn wear_style_potion(&mut self, style: &str) -> Result<bool> {
+        if !self.sub_flag("gear", "enabled", true) || !self.sub_flag("gear", "equip", true) {
+            return Ok(false);
+        }
+        let want = format!("{style} Potion");
+        self.read_save(0.0);
+        let Some(save) = self.save.as_ref() else { return Ok(false) };
+        let is_want = |id: &str| potion_id_base(id).is_some_and(|b| potion_key(&b) == potion_key(&want));
+        let bank: i64 = save.bank().unwrap_or_default().iter().filter(|s| is_want(&s.item)).map(|s| s.quantity as i64).sum();
+        let Some(slot) = save.combat_potion() else { return Ok(false) };
+        let worn = slot.filter(|(id, _)| is_want(id)).map_or(0, |(_, n)| n as i64);
+        if !potion_due(bank, worn) || now() - self.combat.potion_failed.get(style).copied().unwrap_or(0.0) < 2.0 * 3600.0 {
+            return Ok(false);
+        }
+        match self.g.wear_potion(&want)? {
+            Some(_) if self.g.dry_run => {}
+            Some((n, held)) => {
+                let over = if held.is_empty() || worn > 0 { String::new() } else { format!(", in place of {held}") };
+                self.event("gear", &format!("{want} on the {style} loadout (+{n}{over})"));
+            }
+            None => {
+                info!("combat: {want} could not be put on ({bank} in the bank)");
+                self.combat.potion_failed.insert(style.to_string(), now());
+            }
+        }
+        Ok(true)
+    }
+
     fn combat_hard(&self, monster: &str) -> Option<String> {
         let style = step_style(self.current());
+        if waits_for_auto_eat(&self.auto_eat_list(), monster, self.auto_eat_owned()) {
+            return Some("waits for an Auto Eat upgrade".into());
+        }
         if let Some(why) = too_hard_now(&self.rs.too_hard, monster, style, now(), self.sub_num("combat", "too_hard_hours", 24.0)) {
             return Some(why);
         }
@@ -506,6 +564,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.skip_reason = format!("the {loadout} loadout fights with {} instead of {style}", now_style.unwrap_or_default());
                 return Ok(false);
             }
+        }
+        if !fighting && self.wear_style_potion(style)? && !self.g.open_combat()? {
+            return Ok(false);
         }
         let mut v = self.fight_vitals()?;
         // Eating that does not heal means the slot is empty whatever the page read ("815" with the chest icon
@@ -1020,6 +1081,24 @@ pub fn pick_master(
 
 #[cfg(test)]
 mod tests {
+    use super::{potion_due, waits_for_auto_eat};
+
+    #[test]
+    fn a_monster_waits_for_auto_eat() {
+        let list = vec!["Magic Cow".to_string()];
+        assert!(waits_for_auto_eat(&list, "Magic Cow", false));
+        assert!(!waits_for_auto_eat(&list, "Magic Cow", true));
+        assert!(!waits_for_auto_eat(&list, "Rainbow Slime", false));
+        assert!(!waits_for_auto_eat(&[], "Magic Cow", false));
+    }
+
+    #[test]
+    fn potions_are_fetched_when_the_slot_runs_low() {
+        assert!(potion_due(160, 0));
+        assert!(potion_due(50, 12));
+        assert!(!potion_due(0, 0));
+        assert!(!potion_due(160, 200));
+    }
 
     #[test]
     fn the_next_task_is_another_monster() {
