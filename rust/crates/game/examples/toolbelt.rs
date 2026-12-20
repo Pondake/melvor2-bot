@@ -11,7 +11,7 @@ fn main() -> Result<()> {
     set_dpi_aware();
     let equip = std::env::args().any(|a| a == "--equip");
     let mut g = Game::new(GameWindow::default())?;
-    for e in g.toolbelt_items(equip)? {
+    for e in g.toolbelt_items(equip, &[])? {
         println!("{} [{:?}] x{} bonuses {:?}", e.name, e.skill, e.stack, e.bonuses);
         for s in &e.slots {
             println!("    slot {} {:?} {:?}", s.n, s.state, s.item);

@@ -329,7 +329,55 @@ pub const PAGES: &[Page] = &[
             },
         ],
     },
+    // Drawn by `SettingsView::potions`: one row per potion the bot knows.
+    Page { title: POTIONS, groups: &[] },
 ];
+
+/// The Potions page: per potion whether the bot keeps it in stock and puts it on (`potions` in the config).
+pub const POTIONS: &str = "Potions";
+
+/// One potion on the Potions page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PotionRow {
+    /// Without its tier: "Melee Potion".
+    pub name: String,
+    /// The Herblore category ("Combat Potions"), "Other" when unknown.
+    pub group: String,
+    /// Kept in stock by an "all potions" step or supply.
+    pub make: bool,
+    /// Put on a Toolbelt or loadout slot.
+    pub equip: bool,
+}
+
+/// Lower-case letters up to "potion": the bot counts potions under the same key.
+pub fn potion_key(name: &str) -> String {
+    let s: String = name.chars().filter(char::is_ascii_alphabetic).collect::<String>().to_lowercase();
+    match s.rfind("potion") {
+        Some(i) => s[..i + "potion".len()].to_string(),
+        None => s,
+    }
+}
+
+const POTION_GROUPS: &[&str] = &["Combat Potions", "Skilling Potions", "Miscellaneous Potions"];
+
+/// The potions the bot has seen on the Herblore pages, with their category, and the three combat style potions.
+pub fn potion_options(states: &[Value]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> =
+        ["Melee Potion", "Ranged Potion", "Magic Potion"].iter().map(|n| (n.to_string(), "Combat Potions".to_string())).collect();
+    for st in states {
+        let Some(items) = get(st, "recipe_index.items").and_then(Value::as_object) else { continue };
+        for (name, loc) in items {
+            if loc.get(0).and_then(Value::as_str) != Some("Herblore") || !name.contains("Potion") {
+                continue;
+            }
+            let base = melvor_game::bank::potion_base(name);
+            if !out.iter().any(|(n, _)| potion_key(n) == potion_key(&base)) {
+                out.push((base, loc.get(1).and_then(Value::as_str).unwrap_or("Other").to_string()));
+            }
+        }
+    }
+    out
+}
 
 /// Skills a rotation step can name (Python `SUPPORTED_SKILLS`).
 pub const SKILLS: &[&str] = &[
@@ -468,6 +516,7 @@ pub struct Form {
     pub rows: Vec<RotRow>,
     pub rules: Vec<Rule>,
     pub supplies: Vec<SupplyRow>,
+    pub potions: Vec<PotionRow>,
     next_uid: u64,
 }
 
@@ -657,8 +706,42 @@ impl Form {
                     .collect()
             })
             .unwrap_or_default();
+        let potions = get(cfg, "potions")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .map(|(name, v)| PotionRow {
+                        name: name.clone(),
+                        group: "Other".into(),
+                        make: v.get("make").and_then(Value::as_bool).unwrap_or(true),
+                        equip: v.get("equip").and_then(Value::as_bool).unwrap_or(true),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let next_uid = rows.len() as u64;
-        Self { values, rows, rules, supplies, next_uid }
+        Self { values, rows, rules, supplies, potions, next_uid }
+    }
+
+    /// Rows for the potions the bot knows (switched on), categories for the ones in the config, sorted by category.
+    pub fn add_known_potions(&mut self, known: &[(String, String)]) {
+        for (name, group) in known {
+            match self.potions.iter_mut().find(|p| potion_key(&p.name) == potion_key(name)) {
+                Some(p) => p.group = group.clone(),
+                None => self.potions.push(PotionRow { name: name.clone(), group: group.clone(), make: true, equip: true }),
+            }
+        }
+        let rank = |g: &str| POTION_GROUPS.iter().position(|x| *x == g).unwrap_or(POTION_GROUPS.len());
+        self.potions.sort_by(|a, b| (rank(&a.group), &a.name).cmp(&(rank(&b.group), &b.name)));
+    }
+
+    /// The potions switched off, as the config keeps them; None when the page changes nothing.
+    fn potions(&self, base: &Value) -> Option<Value> {
+        let mut map = Map::new();
+        for p in self.potions.iter().filter(|p| !p.make || !p.equip) {
+            map.insert(p.name.clone(), json!({"make": p.make, "equip": p.equip}));
+        }
+        (!map.is_empty() || base.get("potions").is_some()).then_some(Value::Object(map))
     }
 
     pub fn uid(&mut self) -> u64 {
@@ -746,6 +829,9 @@ impl Form {
         }
         set(&mut base, "rotation", Value::Array(rotation));
         set(&mut base, "smelting.rules", Value::Array(rules));
+        if let Some(potions) = self.potions(&base) {
+            set(&mut base, "potions", potions);
+        }
         if !supplies.is_empty() || base.get("supplies").is_some() {
             set(&mut base, "supplies", Value::Array(supplies));
         }
@@ -915,6 +1001,26 @@ mod tests {
         let st = json!({"cards": {"Woodcutting": ["MapleTree", "Maple Tree", "Oak Tree"]}});
         let opts = target_options("Woodcutting", &[st]);
         assert_eq!(opts.iter().filter(|o| o.to_lowercase().starts_with("maple")).collect::<Vec<_>>(), vec!["Maple Tree"]);
+    }
+
+    #[test]
+    fn potions_switched_off_are_saved() {
+        let c = json!({"rotation": [{"skill": "Mining", "target": "best", "minutes": 20}]});
+        let mut form = Form::from_config(&c);
+        let st = json!({"recipe_index": {"items": {"Slow Potion PI-A": ["Herblore", "Combat Potions"], "Fishing Potion P2-B": ["Herblore", "Skilling Potions"], "Oak Log": ["Woodcutting", "x"]}}});
+        form.add_known_potions(&potion_options(&[st]));
+        let names: Vec<&str> = form.potions.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Magic Potion", "Melee Potion", "Ranged Potion", "Slow Potion", "Fishing Potion"]);
+        assert!(form.apply(c.clone()).unwrap().get("potions").is_none(), "all on and no key: none written");
+        form.potions[1].make = false;
+        form.potions[1].equip = false;
+        let out = form.apply(c.clone()).unwrap();
+        assert_eq!(out["potions"], json!({"Melee Potion": {"make": false, "equip": false}}));
+        let mut back = Form::from_config(&out);
+        back.add_known_potions(&potion_options(&[]));
+        assert!(back.potions.iter().any(|p| p.name == "Melee Potion" && !p.make && !p.equip && p.group == "Combat Potions"));
+        back.potions.iter_mut().for_each(|p| (p.make, p.equip) = (true, true));
+        assert_eq!(back.apply(out).unwrap()["potions"], json!({}), "switched on again: the entry goes");
     }
 
     #[test]

@@ -71,6 +71,18 @@ pub fn lower_tier(recipes: &[Recipe], r: &Recipe) -> Option<Recipe> {
 /// The key a potion is counted under: lower-case letters up to "potion", so "Melee Potion PI-A", the merged status
 /// read "Meleepotion" and the save's "Melee Potion" all give "meleepotion". With the spaced name as key a status
 /// read of "Meleepotion" never matched the stock, the step took it for short and made 10,336 of a goal of 50.
+/// May the bot make (`what` "make") or put on ("equip") this potion? `potions` in the config holds the ones switched
+/// off in Settings > Potions: {"Melee Potion": {"make": false, "equip": false}}. Everything else is on.
+pub fn potion_allowed(potions: Option<&Value>, name: &str, what: &str) -> bool {
+    let key = potion_key(name);
+    potions
+        .and_then(Value::as_object)
+        .and_then(|m| m.iter().find(|(k, _)| potion_key(k) == key))
+        .and_then(|(_, v)| v.get(what))
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
 pub fn potion_key(name: &str) -> String {
     let s: String = name.chars().filter(|c| c.is_ascii_alphabetic()).collect::<String>().to_lowercase();
     match s.rfind("potion") {
@@ -130,6 +142,17 @@ pub fn recipe_order(recipes: &[Recipe], made: &std::collections::BTreeMap<String
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
+    /// `potion_allowed` with this bot's config.
+    pub(crate) fn potion_on(&self, name: &str, what: &str) -> bool {
+        potion_allowed(self.cfg.rest.get("potions"), name, what)
+    }
+
+    /// The potions switched off for putting on (Settings > Potions).
+    pub(crate) fn potions_off(&self, what: &str) -> Vec<String> {
+        let map = self.cfg.rest.get("potions").and_then(Value::as_object);
+        map.map(|m| m.keys().filter(|k| !self.potion_on(k, what)).cloned().collect()).unwrap_or_default()
+    }
+
     /// A number in a config section (`cooking.min_raw`).
     pub(crate) fn sub_num(&self, section: &str, key: &str, default: f64) -> f64 {
         self.cfg.rest.get(section).and_then(|s| s.get(key)).and_then(Value::as_f64).unwrap_or(default)
@@ -380,7 +403,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if all_potions {
             let goal = step.rest.get("until").and_then(Value::as_i64).filter(|g| *g > 0).unwrap_or(POTION_GOAL);
             let stock = self.potion_stock();
-            let todo = potions_to_make(&recipes, &stock, goal);
+            let mut todo = potions_to_make(&recipes, &stock, goal);
+            todo.retain(|(_, r)| self.potion_on(&r.name, "make"));
             let shown: Vec<String> = todo.iter().map(|(n, r)| format!("{} {n}/{goal}", r.name)).collect();
             info!("Herblore: potions under {goal}: {}", if shown.is_empty() { "none that can be made".into() } else { shown.join(", ") });
             short = todo.iter().map(|(n, r)| (potion_key(&r.name), goal - n)).collect();
@@ -624,6 +648,17 @@ mod tests {
         assert_eq!(named_recipes(cards(&["Air Rune", "Fire Rune"]), "Fire Rune").len(), 1);
         // Air Rune not read: nothing, not the Fire Rune next to it.
         assert!(named_recipes(cards(&["Water Rune", "Fire Rune"]), "Air Rune").is_empty());
+    }
+
+    #[test]
+    fn potions_can_be_switched_off() {
+        let cfg = serde_json::json!({"Melee Potion": {"make": false, "equip": false}, "Ranged Potion": {"equip": false}});
+        assert!(!potion_allowed(Some(&cfg), "Melee Potion PI-A", "make"));
+        assert!(!potion_allowed(Some(&cfg), "Meleepotion", "equip"));
+        assert!(potion_allowed(Some(&cfg), "Ranged Potion PI-A", "make"));
+        assert!(!potion_allowed(Some(&cfg), "Ranged Potion", "equip"));
+        assert!(potion_allowed(Some(&cfg), "Fishing Potion P2-B", "make"));
+        assert!(potion_allowed(None, "Melee Potion", "make"));
     }
 
     #[test]

@@ -279,7 +279,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if s.item.eq_ignore_ascii_case(ALL_POTIONS) {
             let seen: Vec<String> = self.rs.items_seen.iter().filter_map(|i| potion_id_base(i)).collect();
             let made = self.rs.recipe_index.items.keys().filter(|k| k.contains("Potion")).map(String::as_str);
-            let kinds = trained_potions(&self.cfg.rotation, seen.iter().map(String::as_str).chain(made));
+            let mut kinds = trained_potions(&self.cfg.rotation, seen.iter().map(String::as_str).chain(made));
+            kinds.retain(|_, name| self.potion_on(name, "make")); // switched off in Settings > Potions
             let stock = self.potion_stock();
             let count = |key: &String| stock.get(key).copied().unwrap_or(0);
             // A kind whose recipe did not start (an ingredient is missing) cannot be topped up: it stays in the list of

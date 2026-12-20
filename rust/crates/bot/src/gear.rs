@@ -151,7 +151,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     pub(crate) fn check_gear(&mut self) -> Result<()> {
         let equip = self.sub_flag("gear", "equip", true);
         let mut worn: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for e in self.g.toolbelt_items(equip)? {
+        let off = self.potions_off("equip");
+        for e in self.g.toolbelt_items(equip, &off)? {
             let skill = e.skill.clone().unwrap_or_else(|| "?".into());
             let list = worn.entry(skill.clone()).or_default();
             for s in &e.slots {

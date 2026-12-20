@@ -398,6 +398,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(false);
         }
         let want = format!("{style} Potion");
+        if !self.potion_on(&want, "equip") {
+            return Ok(false); // switched off in Settings > Potions
+        }
         self.read_save(0.0);
         let Some(save) = self.save.as_ref() else { return Ok(false) };
         let is_want = |id: &str| potion_id_base(id).is_some_and(|b| potion_key(&b) == potion_key(&want));

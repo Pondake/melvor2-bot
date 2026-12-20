@@ -199,17 +199,17 @@ impl<S: FrameSource + InputTarget> Game<S> {
 
     /// Bank: every Toolbelt item and its slots; with `equip`, a piece in the bank goes into a free slot
     /// of its skill, and a potion tops up the same potion in its slot. A taken slot with another item
-    /// stays: which of two items is better is the user's call.
-    pub fn toolbelt_items(&mut self, equip: bool) -> Result<Vec<ToolbeltEntry>> {
+    /// stays: which of two items is better is the user's call. Potions named in `no_equip` are left in the bank.
+    pub fn toolbelt_items(&mut self, equip: bool, no_equip: &[String]) -> Result<Vec<ToolbeltEntry>> {
         if !self.open_bank()? {
             return Ok(Vec::new());
         }
-        let out = self.toolbelt_scan(equip);
+        let out = self.toolbelt_scan(equip, no_equip);
         self.clear_bank_search()?;
         out
     }
 
-    fn toolbelt_scan(&mut self, equip: bool) -> Result<Vec<ToolbeltEntry>> {
+    fn toolbelt_scan(&mut self, equip: bool, no_equip: &[String]) -> Result<Vec<ToolbeltEntry>> {
         let mut out: Vec<ToolbeltEntry> = Vec::new();
         for word in TOOLBELT_WORDS {
             self.bank_matches(word, |g, title, panel| {
@@ -238,6 +238,8 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     .cloned();
                 if is_combat_potion(&entry) {
                     // Each loadout's slot gets the potion of its style when a fight starts (`wear_potion`).
+                } else if potion && no_equip.iter().any(|n| same_potion(title, n)) {
+                    // switched off in Settings > Potions
                 } else if equip && entry.stack >= 1 && !wearing && let Some(free) = free {
                     g.click(&free.line, &format!("equip {title} in {skill} Utility {}", free.n), 0.8, true)?;
                     entry.equipped = !g.dry_run;

@@ -305,6 +305,10 @@ behaviour they describe holds for the Rust bot.
 - Every Combat loadout has its own Combat Potion slot, and the gear check only saw the selected one: 160 Ranged Potions lay in the
   bank while the Ranged loadout fought without. A Combat turn now puts "<Style> Potion" on its own loadout
   (`wear_style_potion`, `Save::combat_potion`), also over another potion; the gear check leaves Combat potions alone.
+- Settings > Potions (config `potions`: {"Melee Potion": {"make": false, "equip": false}}, `potion_allowed`): per potion
+  whether "all potions" keeps it in stock and whether it is put on (the gear check and `wear_style_potion`). Only switched-off
+  potions are written; the rows come from the recipe index plus the three combat style potions. Combat potions go fast
+  (about 12 a minute in melee, 160 in a 28-minute Ranged turn).
 - `combat.wait_for_auto_eat` (a list of monsters) keeps a monster out until an Auto Eat upgrade is bought
   (`Save::shop_bought`): the auto-eat line is a share of max HP, so a few Hitpoints levels alone would let it through.
   While one waits, the Shop look also reads Combat Upgrades. Auto Eat 2 costs 500,000 GP and wants the Venom Pit dungeon

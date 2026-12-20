@@ -29,6 +29,10 @@ const ROTATION_HELP: &str = "Untick to skip a step. Target: 'best' = highest unl
     name, or 'level 5' (Fletching etc.: train until that level); type to search what the bot has seen. 'for' runs a random \
     time between the two numbers (0 = stay); 'until' runs until the bank holds that many of the target.";
 
+const POTIONS_HELP: &str = "Keep in stock: an 'all potions' step or supply makes this potion when it runs low. Put on: the \
+    bot puts it in its Potion slot (a combat style's potion on that style's loadout when a fight starts). Untick both to \
+    leave a potion alone; what is already worn stays on until it is used up.";
+
 const SUPPLIES_HELP: &str = "Items the bank should never run out of. Minimum: under this the item is short. Goal: how many there \
     should be after it is made again. The bot does this by itself, also without a step in the rotation: a short item gets a \
     turn of at most 20 minutes between two steps, until its goal is in. Bars mine their own ore first.";
@@ -66,7 +70,7 @@ pub struct SettingsView {
 impl SettingsView {
     pub fn new(config: PathBuf, states: Vec<PathBuf>) -> Self {
         let cfg = read_json(&config);
-        let form = Form::from_config(&cfg);
+        let form = load_form(&cfg, &states);
         let template = cfg.get("rotation_template").and_then(Value::as_str).unwrap_or("").to_string();
         Self {
             config,
@@ -97,7 +101,7 @@ impl SettingsView {
 
     fn reset(&mut self) {
         self.cfg = read_json(&self.config);
-        self.form = Form::from_config(&self.cfg);
+        self.form = load_form(&self.cfg, &self.states);
         self.clean = self.form.clone();
         self.error = None;
         self.flash("Reset to the saved settings");
@@ -185,6 +189,9 @@ impl SettingsView {
                 ui.add_space(14.0);
             } else {
                 let page = &PAGES[self.page - 1];
+                if page.title == settings::POTIONS {
+                    self.potions(ui, t);
+                }
                 for group in page.groups {
                     self.group(ui, t, group);
                     if group.title == "Smelting" {
@@ -332,6 +339,65 @@ impl SettingsView {
         ui.add_space(4.0);
         if ui.button("+ Rule").clicked() {
             self.form.rules.push(Rule { bar: "Copper Bar".into(), min_ore: 100, until: 0 });
+        }
+    }
+
+    /// One row per potion: keep it in stock, put it on. Per category All on / All off.
+    fn potions(&mut self, ui: &mut Ui, t: &Theme) {
+        ui.label(RichText::new("Potions").font(semibold(16.0)));
+        ui.add(egui::Label::new(RichText::new(POTIONS_HELP).color(t.muted)).wrap());
+        ui.add_space(8.0);
+        let mut groups: Vec<String> = Vec::new();
+        for p in &self.form.potions {
+            if !groups.contains(&p.group) {
+                groups.push(p.group.clone());
+            }
+        }
+        const NAME_W: f32 = 220.0;
+        const COL_W: f32 = 120.0;
+        let cell = |ui: &mut Ui, w: f32, add: &mut dyn FnMut(&mut Ui)| {
+            ui.allocate_ui_with_layout(Vec2::new(w, 28.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_width(w);
+                add(ui);
+            });
+        };
+        for group in groups {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&group).font(semibold(14.0)));
+                ui.add_space(12.0);
+                for (label, on) in [("All on", true), ("All off", false)] {
+                    if ui.button(label).clicked() {
+                        for p in self.form.potions.iter_mut().filter(|p| p.group == group) {
+                            (p.make, p.equip) = (on, on);
+                        }
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            let rows = &mut self.form.potions;
+            card(ui, t, |ui| {
+                ui.horizontal(|ui| {
+                    for (w, head) in [(NAME_W, "Potion"), (COL_W, "Keep in stock"), (COL_W, "Put on")] {
+                        cell(ui, w, &mut |ui| {
+                            ui.label(RichText::new(head).color(t.muted).size(13.0));
+                        });
+                    }
+                });
+                for p in rows.iter_mut().filter(|p| p.group == group) {
+                    ui.horizontal(|ui| {
+                        cell(ui, NAME_W, &mut |ui| {
+                            ui.label(&p.name);
+                        });
+                        cell(ui, COL_W, &mut |ui| {
+                            ui.checkbox(&mut p.make, "");
+                        });
+                        cell(ui, COL_W, &mut |ui| {
+                            ui.checkbox(&mut p.equip, "");
+                        });
+                    });
+                }
+            });
+            ui.add_space(12.0);
         }
     }
 
@@ -963,6 +1029,14 @@ fn suggest_box(ui: &mut Ui, id: Id, text: &mut String, options: &[String], rules
 fn card(ui: &mut Ui, t: &Theme, add: impl FnOnce(&mut Ui)) {
     let seed = ui.next_auto_id().value();
     stone::card(ui, t, seed, add);
+}
+
+/// The form for `cfg`, with a row for every potion the bot has seen.
+fn load_form(cfg: &Value, states: &[PathBuf]) -> Form {
+    let mut form = Form::from_config(cfg);
+    let states: Vec<Value> = states.iter().map(|p| read_json(p)).collect();
+    form.add_known_potions(&settings::potion_options(&states));
+    form
 }
 
 fn read_json(path: &Path) -> Value {
