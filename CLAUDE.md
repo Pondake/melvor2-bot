@@ -288,6 +288,8 @@ behaviour they describe holds for the Rust bot.
 - One missed tooltip ended the crop scan after two crops and Onion won over the scarcer Corn: `choose_crop` hovers an
   icon without a tooltip once more. The bait label reads as nothing right after a switch: `choose_bait` looks again
   before it warns "none selected" (that warning followed every switch).
+- A "too hard" mark (`hard_key`) counts for one combat style: Melee ate 7 food in 3 minutes on Rainbow Slime just after
+  Magic had done a whole task of them on 27 food, and the mark kept Magic and Ranged off it for a day too.
 - Crops with seeds for 24 plantings are picked before the scarcest one (`LASTING_PLANTINGS`): Sourweed (38 seeds) ran
   out while the PC was locked, and without the real mouse all four herb plots stood empty with 85 Penril seeds in stock.
 - The status bar read "SlovvPotionPI-A": the all-potions step took it for another potion, called Slow Potion "not

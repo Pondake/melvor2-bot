@@ -186,9 +186,21 @@ pub fn auto_eat_covers(hp: Option<i64>, auto: i64, hit: i64) -> bool {
     hit * 2 <= auto && hp.is_some_and(|h| h > auto)
 }
 
-/// Why `monster` is skipped for now, or None. A mark lasts `hours`.
-pub fn too_hard_now(marks: &BTreeMap<String, TooHard>, monster: &str, t: f64, hours: f64) -> Option<String> {
-    marks.iter().find(|(name, e)| similar(name, monster) >= 0.85 && t - e.t < hours * 3600.0).map(|(_, e)| {
+/// The key of a "too hard" mark: a monster too hard for one style is not so for another. Melee ate 7 food in 3 minutes
+/// on Rainbow Slime an hour after Magic had finished a task of them on 27 food in half an hour, and the mark kept
+/// Magic and Ranged off that master's task for a day as well.
+fn hard_key(monster: &str, style: &str) -> String {
+    format!("{monster} | {style}")
+}
+
+/// Why `monster` is skipped for now by `style`, or None. A mark lasts `hours`; one without a style (from before they
+/// had one) is Melee's.
+pub fn too_hard_now(marks: &BTreeMap<String, TooHard>, monster: &str, style: &str, t: f64, hours: f64) -> Option<String> {
+    let same = |key: &str| {
+        let (name, by) = key.rsplit_once(" | ").unwrap_or((key, "Melee"));
+        by == style && similar(name, monster) >= 0.85
+    };
+    marks.iter().find(|(key, e)| same(key) && t - e.t < hours * 3600.0).map(|(_, e)| {
         if e.why.is_empty() { "ate the food too fast".to_string() } else { e.why.clone() }
     })
 }
@@ -350,7 +362,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     fn combat_hard(&self, monster: &str) -> Option<String> {
-        if let Some(why) = too_hard_now(&self.rs.too_hard, monster, now(), self.sub_num("combat", "too_hard_hours", 24.0)) {
+        let style = step_style(self.current());
+        if let Some(why) = too_hard_now(&self.rs.too_hard, monster, style, now(), self.sub_num("combat", "too_hard_hours", 24.0)) {
             return Some(why);
         }
         // A monster whose known max hit reaches the auto-eat line costs the bot food all the time: Mangrove Mantis
@@ -748,9 +761,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
     }
 
-    /// Mark the monster as too hard: it is kept out for `too_hard_hours`.
+    /// Mark the monster as too hard for this step's style: it is kept out for `too_hard_hours`.
     fn mark_too_hard(&mut self, monster: &str, why: &str) {
-        self.rs.too_hard.insert(monster.to_string(), TooHard { t: now(), why: why.to_string() });
+        let key = hard_key(monster, step_style(self.current()));
+        self.rs.too_hard.insert(key, TooHard { t: now(), why: why.to_string() });
         self.save_state();
     }
 
@@ -1099,9 +1113,13 @@ mod tests {
         let mut marks = BTreeMap::new();
         marks.insert("Rainbow Slime".to_string(), TooHard { t: 1000.0, why: "ate 30 food in 9 min".into() });
         marks.insert("Evil Plant".to_string(), TooHard { t: 1000.0, why: "ate 8000 food in 9 min".into() });
-        assert_eq!(too_hard_now(&marks, "Rainbow Slime", 2000.0, 24.0), Some("ate 30 food in 9 min".into()));
-        assert_eq!(too_hard_now(&marks, "Rainbow Slime", 1000.0 + 25.0 * 3600.0, 24.0), None);
-        assert_eq!(too_hard_now(&marks, "Scarecrow", 2000.0, 24.0), None);
+        assert_eq!(too_hard_now(&marks, "Rainbow Slime", "Melee", 2000.0, 24.0), Some("ate 30 food in 9 min".into()));
+        assert_eq!(too_hard_now(&marks, "Rainbow Slime", "Magic", 2000.0, 24.0), None);
+        assert_eq!(too_hard_now(&marks, "Rainbow Slime", "Melee", 1000.0 + 25.0 * 3600.0, 24.0), None);
+        assert_eq!(too_hard_now(&marks, "Scarecrow", "Melee", 2000.0, 24.0), None);
+        marks.insert(hard_key("Blue Slime", "Ranged"), TooHard { t: 1000.0, why: "ate 30 food in 15 min".into() });
+        assert!(too_hard_now(&marks, "Blue Slime", "Ranged", 2000.0, 24.0).is_some());
+        assert!(too_hard_now(&marks, "Blue Slime", "Melee", 2000.0, 24.0).is_none());
         drop_misread_too_hard(&mut marks);
         assert!(marks.contains_key("Rainbow Slime"));
         assert!(!marks.contains_key("Evil Plant"));
