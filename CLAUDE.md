@@ -288,6 +288,8 @@ behaviour they describe holds for the Rust bot.
 - One missed tooltip ended the crop scan after two crops and Onion won over the scarcer Corn: `choose_crop` hovers an
   icon without a tooltip once more. The bait label reads as nothing right after a switch: `choose_bait` looks again
   before it warns "none selected" (that warning followed every switch).
+- The status bar read "SlovvPotionPI-A": the all-potions step took it for another potion, called Slow Potion "not
+  started" and left it running, so 484 came in under the next steps. `is_other_potion` asks which potion is closest.
 - An item no recipe page shows (`RecipeIndex::missing`, Rune Platebody) starts a whole read of the pages once a day, not
   at every armour check: that read takes 3.5 minutes. One read counts for every missing item (`not_shown`).
 - The Magic armour check reads what is worn from the save (`worn_with`, `worth_trying`): with Adept pieces on, searching the

@@ -443,8 +443,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             // The all-potions step wants the potion it pressed Create for, not one still running from before.
             let detail = st_now.detail.clone();
-            // A read that lost the potion's first word ("Potion PI-A" for Slow Potion) is no other potion.
-            let other_potion = all_potions && !detail.is_empty() && !potion_key(&r.name).ends_with(&potion_key(&detail));
+            let other_potion = all_potions && is_other_potion(&detail, &r.name, recipes.iter().map(|r| r.name.as_str()));
             if other_potion {
                 info!("{skill}: Create for {} but {detail} runs - taken as not started", r.name);
             }
@@ -590,9 +589,31 @@ pub(crate) fn anvil_allowed(step: &Step, rotation: &[Step]) -> bool {
     }
 }
 
+/// Does the status bar (`detail`) show another potion than `wanted`? A read that lost the first word ("Potion PI-A" for
+/// Slow Potion) is no other potion, nor is a misread whose closest potion is the wanted one: "SlovvPotionPI-A" counted
+/// as another, so Slow Potion was left running unwatched and called "did not start" (seven times in a day).
+fn is_other_potion<'a>(detail: &str, wanted: &str, names: impl Iterator<Item = &'a str>) -> bool {
+    let (read, want) = (potion_key(detail), potion_key(wanted));
+    if detail.is_empty() || want.ends_with(&read) {
+        return false;
+    }
+    let closest = names.map(potion_key).max_by(|a, b| similar(a, &read).total_cmp(&similar(b, &read)));
+    similar(&read, &want) < 0.8 || closest != Some(want)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_misread_potion_is_the_closest_one() {
+        let names = ["Slow Potion PI-A", "Slayer Potion PI-A", "Mining Potion P2-B", "Magic Potion PI-A", "Melee Potion PI-A"];
+        let other = |detail, wanted| is_other_potion(detail, wanted, names.iter().copied());
+        assert!(!other("SlovvPotionPI-A", "Slow Potion PI-A"));
+        assert!(!other("Potion PI-A", "Slow Potion PI-A") && !other("", "Slow Potion PI-A"));
+        assert!(names.iter().all(|n| other("Chicken", n) && other("RuneEssence", n)));
+        assert!(other("Meleepotion PI-A", "Mining Potion P2-B") && other("Slow Potion PI-A", "Slayer Potion PI-A"));
+    }
     use melvor_ocr::Line;
     use std::collections::BTreeMap;
 
