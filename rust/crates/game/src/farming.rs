@@ -313,20 +313,26 @@ pub fn known_tip(tip: CropTip, known: &[(String, i64, i64)]) -> Option<CropTip> 
 
 /// The crop with the smallest stock among those with enough seeds, and where its icon sits. A crop not
 /// in the bank (stock unread) counts as stock 0; of equal stocks the first wins (Python's `min`).
+///
+/// Crops with seeds for `LASTING_PLANTINGS` go first: changing a crop needs the real mouse, so a crop that runs out while
+/// the PC is locked leaves its plots empty (Sourweed, 38 seeds over Penril's 85: four empty herb plots for a night).
 pub fn pick_crop(crops: &[(CropTip, (f64, f64))]) -> Option<(String, (f64, f64))> {
-    let mut best: Option<(&str, i64, (f64, f64))> = None;
+    let mut best: Option<(&str, (bool, i64), (f64, f64))> = None;
     for (tip, at) in crops {
         let CropTip::Crop { name, need: Some(need), have: Some(have), stock, .. } = tip else { continue };
         if *need == 0 || have < need {
             continue;
         }
-        let stock = stock.unwrap_or(0);
-        if best.is_none_or(|(_, s, _)| stock < s) {
-            best = Some((name, stock, *at));
+        let rank = (have / need < LASTING_PLANTINGS, stock.unwrap_or(0));
+        if best.is_none_or(|(_, b, _)| rank < b) {
+            best = Some((name, rank, *at));
         }
     }
     best.map(|(name, _, at)| (name.to_string(), at))
 }
+
+/// Plantings a crop's seeds should last: four plots for about a day.
+const LASTING_PLANTINGS: i64 = 24;
 
 impl<S: FrameSource> Game<S> {
     /// Which sidebar rows show the red dot (something wants attention)? None: row not visible.
@@ -1007,5 +1013,11 @@ mod tests {
         let unread = vec![(crop("Potato", Some(3), Some(5), Some(10)), (1.0, 1.0)), (crop("Garlic", Some(3), Some(5), None), (2.0, 2.0))];
         assert_eq!(pick_crop(&unread).unwrap().0, "Garlic");
         assert_eq!(pick_crop(&[(crop("Potato", None, Some(5), None), (0.0, 0.0))]), None);
+        // Seeds that last a day go before the smallest stock.
+        let herbs = vec![
+            (crop("Penril Herb", Some(2), Some(85), Some(15037)), (1.0, 1.0)),
+            (crop("Sourweed Herb", Some(2), Some(38), Some(12584)), (2.0, 1.0)),
+        ];
+        assert_eq!(pick_crop(&herbs).unwrap().0, "Penril Herb");
     }
 }
