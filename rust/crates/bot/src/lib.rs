@@ -885,7 +885,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         {
             (self.idx, self.started_at, self.duration) = (c.idx, c.started_at, c.duration);
             let parent = c.supply.as_ref().map_or(step, |s| &s.1);
-            (self.sub, self.fed) = (c.sub.filter(|_| feeds::mines(parent)), c.fed);
+            (self.sub, self.fed) = (c.sub.filter(|_| feeds::has_feeds(parent)), c.fed);
             (self.supply, self.supply_from, self.supply_began) = (c.supply, c.supply_from, c.started_at);
             let left = match self.seconds_to_switch() {
                 Some(l) if l <= 0.0 => "its time is up".to_string(),
@@ -1014,7 +1014,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.last_reselect = now();
             return Ok(false);
         }
-        if self.sub.is_none() && feeds::mines(&step) {
+        if self.sub.is_none() && feeds::has_feeds(&step) {
             if let Some(sub) = self.feed_step(&step) {
                 self.sub = Some(sub);
                 self.begin_activity();

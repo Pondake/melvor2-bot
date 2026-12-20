@@ -214,6 +214,9 @@ behaviour they describe holds for the Rust bot.
   50" + "Ore until 100" = 150 ore, 100 stay). Ingredients come from the game's data (`gamedata` "bars"), so Coal counts
   too. Such bars are a stock to use: `bar_reserved` lets armour take them. `current()` is the Mining step while it runs;
   use `cfg.rotation[idx]` for the step itself.
+- A Cooking until step on a fish food (a "Sea Bream" supply: Cooking > Basic Food, Raw Sea Bream from Sea Edge) fishes its
+  raw fish first (`feeds::cooks`, `raw_fish` from the fish table, a Fishing sub turn of at most 30 min), then cooks. Before,
+  the supply turn only cooked, found no raw fish and rested an hour every round.
 - Following the Slayer task during a fight goes by the save's monster name (`other_monster`): the status bar check took
   "Mind Golbin" for "Golbin Ambusher" (both hold "Golbin") and fought on for 17 minutes without a Slayer kill.
 - The armour check asks the save first (`gear_absent`): a bank search for a piece that is not there clicks every result

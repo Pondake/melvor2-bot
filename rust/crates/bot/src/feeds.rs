@@ -1,6 +1,9 @@
 //! A bar step that mines what its bars need first (`"mine": true` on a Smithing until step on a bar). The ore belongs to
 //! the step: its amount follows from the bars still short, on top of what ore rows of their own keep. "Adamantite Bar
 //! until 50" with a row "Adamantite Ore until 100" mines to 150 ore, makes 50 bars and leaves the 100.
+//!
+//! A Cooking until step on a fish food (a Sea Bream supply) fishes its raw fish the same way: one raw fish per food, at
+//! the spot that gives it, and then cooks.
 
 use melvor_store::Step;
 use melvor_window::{FrameSource, InputTarget};
@@ -37,6 +40,27 @@ impl Feed {
     fn bars(&self) -> i64 {
         (self.have - self.kept).max(0) / self.per_bar.max(1)
     }
+}
+
+/// Does this step gather its own input first: bars that mine their ore, or a fish food that fishes its raw fish?
+pub fn has_feeds(step: &Step) -> bool {
+    mines(step) || cooks(step)
+}
+
+/// A Cooking until step that names its food ("Sea Bream", a supply's step). Whether a spot gives the raw fish is known
+/// only to the bot (`cook_inputs`).
+pub fn cooks(step: &Step) -> bool {
+    let target = step.target.as_deref().unwrap_or("").trim().to_lowercase();
+    step.skill == "Cooking"
+        && step.rest.get("until").and_then(Value::as_i64).is_some_and(|g| g > 0)
+        && !target.is_empty()
+        && !["auto", "best", "food"].contains(&target.as_str())
+}
+
+/// The raw fish of `food` when a fishing spot in `table` gives it: "Sea Bream" -> "Raw Sea Bream".
+pub fn raw_fish(table: &melvor_game::fishing::FishTable, food: &str) -> Option<String> {
+    let fish = food.trim();
+    table.values().flat_map(|c| c.keys()).any(|f| f.eq_ignore_ascii_case(fish)).then(|| format!("Raw {fish}"))
 }
 
 /// Does this step mine for its bars?
@@ -88,11 +112,15 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// (bars still short, the inputs) of a step that mines for its bars; None for another step, or while the save or the
     /// game's recipes cannot be read.
     pub(crate) fn step_feeds(&mut self, step: &Step) -> Option<(i64, Vec<Feed>)> {
-        if !mines(step) {
+        if !has_feeds(step) {
             return None;
         }
         let bar = until_item(step);
-        let inputs = self.thief.game.get().bars.get(&bar).cloned()?;
+        let inputs = if cooks(step) {
+            vec![(raw_fish(&self.rs.fish_table, &bar)?, 1)]
+        } else {
+            self.thief.game.get().bars.get(&bar).cloned()?
+        };
         let short = (step.rest.get("until").and_then(Value::as_i64)? - self.stock_count(&bar)?).max(0);
         let (rotation, listed) = (self.cfg.rotation.clone(), supplies(&self.cfg));
         Some((short, feeds(&inputs, short, &rotation, &listed, |i| self.stock_count(i).unwrap_or(0))))
@@ -104,10 +132,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let (_, feeds) = self.step_feeds(step)?;
         let f = feeds.into_iter().find(|f| f.short() && !self.fed.contains(&f.item))?;
         let bar = until_item(step);
-        info!("{bar}: {} {} in the bank, {} for the bars and {} kept -> mine to {}", f.have, f.item, f.need, f.kept, f.goal());
+        let (skill, verb) = if cooks(step) { ("Fishing", "fish") } else { ("Mining", "mine") };
+        info!("{bar}: {} {} in the bank, {} for {bar} and {} kept -> {verb} to {}", f.have, f.item, f.need, f.kept, f.goal());
         self.fed.push(f.item.clone());
         serde_json::from_value(json!({
-            "skill": "Mining", "target": f.item, "until": f.goal(), "for": bar, "minutes": [MINE_MINUTES.0, MINE_MINUTES.1],
+            "skill": skill, "target": f.item, "until": f.goal(), "for": bar, "minutes": [MINE_MINUTES.0, MINE_MINUTES.1],
         }))
         .ok()
     }
@@ -154,6 +183,23 @@ mod tests {
         // The same with the ore in the supplies list.
         let listed = [Supply { item: "Adamantite Ore".into(), min: 10, goal: 100 }];
         assert_eq!(super::feeds(&inputs, 50, &r[2..], &listed, stock(0))[0].goal(), 150);
+    }
+
+    #[test]
+    fn a_fish_food_fishes_its_raw_fish() {
+        let r = rotation(
+            r#"[{"skill":"Cooking","target":"Sea Bream","until":500,"only":true},
+                {"skill":"Cooking","target":"auto"},
+                {"skill":"Cooking","target":"Sea Bream"}]"#,
+        );
+        assert!(cooks(&r[0]) && has_feeds(&r[0]) && !mines(&r[0]));
+        assert!(!cooks(&r[1]) && !cooks(&r[2]));
+        let mut table = melvor_game::fishing::FishTable::new();
+        table.entry("Sea Edge".into()).or_default().insert("Sea Bream".into(), Some(0));
+        assert_eq!(raw_fish(&table, "Sea Bream").as_deref(), Some("Raw Sea Bream"));
+        assert_eq!(raw_fish(&table, "Apple Pie"), None);
+        let f = super::feeds(&[("Raw Sea Bream".into(), 1)], 120, &r, &[], |_| 30);
+        assert_eq!((f[0].goal(), f[0].short(), bars_now(120, &f)), (120, true, 30));
     }
 
     #[test]
