@@ -409,9 +409,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         match self.g.wear_potion(&want)? {
             Some(_) if self.g.dry_run => {}
-            Some((n, held)) => {
+            Some((_, held)) => {
+                // The panel's "Sell 1 for" is the amount to sell, not the stack: All moves what the save counted.
                 let over = if held.is_empty() || worn > 0 { String::new() } else { format!(", in place of {held}") };
-                self.event("gear", &format!("{want} on the {style} loadout (+{n}{over})"));
+                self.event("gear", &format!("{want} on the {style} loadout (+{bank}{over})"));
             }
             None => {
                 info!("combat: {want} could not be put on ({bank} in the bank)");
