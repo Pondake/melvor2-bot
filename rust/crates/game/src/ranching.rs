@@ -64,6 +64,21 @@ pub fn norm_percent(text: &str) -> String {
     text.replace("0/0", "%")
 }
 
+/// The percentage most of these reads of one number agree on; None when none is one.
+pub fn voted_percent(reads: &[String]) -> Option<i64> {
+    let mut votes: Vec<(i64, usize)> = Vec::new();
+    let digits = reads.iter().filter_map(|t| Some(PERCENT_SMALL.captures(&norm_percent(t))?[1].to_string()));
+    // "000/0" is a 100% without its 1, never a real reading.
+    for v in digits.filter(|d| !d.starts_with("00")).filter_map(|d| d.parse::<i64>().ok()).filter(|v| *v <= 150) {
+        match votes.iter_mut().find(|(n, _)| *n == v) {
+            Some(slot) => slot.1 += 1,
+            None => votes.push((v, 1)),
+        }
+    }
+    // The first of equal ones: the reads come best first.
+    votes.into_iter().rev().max_by_key(|(_, n)| *n).map(|(v, _)| v)
+}
+
 /// An enclosure's tier is a roman numeral; OCR reads the I as 1, l or | ("Pig Pen 11"). Only the last word of
 /// a name of two words or more, and only when it is made of such glyphs.
 pub fn fix_roman(name: &str) -> String {
@@ -156,6 +171,15 @@ impl<S: FrameSource> Game<S> {
             let mut stats: BTreeMap<String, i64> = BTreeMap::new();
             if let Some(vm) = vm {
                 let (y, x0) = (vm.cy() + p40, land.cx() - p215);
+                // Each number on its own first: read as one line the icons become digits ("100%" after the meat gave
+                // "food 0%" for days) and a lost number let the next one take its place (health 98 for maintenance 76).
+                for (key, centre) in RANCH_CENTRES {
+                    let x = land.cx() + self.px((centre - 45) as f64)?;
+                    let reads = self.white_text_reads(&img, x, y, p90, p45)?;
+                    if let Some(v) = voted_percent(&reads) {
+                        stats.insert(key.to_string(), v);
+                    }
+                }
                 for scale in [2.0, 3.0, 1.5] {
                     let s = self.ocr_scale(scale)?;
                     for ln in self.ocr.read(&img, Some((x0, y, p430, p45)), s)? {
@@ -167,20 +191,6 @@ impl<S: FrameSource> Game<S> {
                             let pos = (ln.x as f64 + ln.w as f64 * (start + len / 2.0) / chars - land.cx() as f64) / p1;
                             let value: i64 = g.as_str().parse().unwrap_or(0);
                             stats.entry(ranch_slot(pos).to_string()).or_insert(value % 1000);
-                        }
-                    }
-                }
-                for (key, centre) in RANCH_CENTRES {
-                    if stats.contains_key(*key) {
-                        continue;
-                    }
-                    let x = land.cx() + self.px((centre - 45) as f64)?;
-                    for text in self.white_text_reads(&img, x, y, p90, p45)? {
-                        if let Some(v) = PERCENT_SMALL.captures(&norm_percent(&text)).and_then(|m| m[1].parse::<i64>().ok())
-                            && v <= 100
-                        {
-                            stats.insert(key.to_string(), v);
-                            break;
                         }
                     }
                 }
@@ -274,6 +284,17 @@ mod tests {
         };
         assert_eq!(lowest_maintenance(&[land("Land 1", 100), land("Land 2", 95)]), Some(("Land 2".into(), 95)));
         assert_eq!(lowest_maintenance(&[]), None);
+    }
+
+    /// Reads of the frame of 2026-12-23 where the pigs stood at "food 0%" and the pasture at 98 instead of 76.
+    #[test]
+    fn the_reads_of_one_bar_vote() {
+        let vote = |r: &[&str]| voted_percent(&r.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(vote(&["'3-D •l OCIC:6", "000/0", "100%", "100%", "100%"]), Some(100));
+        assert_eq!(vote(&["•47606", "X 76%"]), Some(76));
+        assert_eq!(vote(&["000/0"]), None);
+        assert_eq!(vote(&["99%", "98%"]), Some(99));
+        assert_eq!(vote(&["0%", "0%"]), Some(0));
     }
 
     #[test]
