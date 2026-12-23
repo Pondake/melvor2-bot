@@ -636,9 +636,10 @@ impl<S: FrameSource + InputTarget> Game<S> {
         if let Some(cat) = find(&self.read_union(0.10, 0.08, 0.335, 0.96)?, &recipe.category, 0.85).cloned() {
             self.click(&cat, &format!("{skill} category {}", recipe.category), PAGE_SETTLE, false)?;
         }
-        // Not on screen: below the fold, or above it (the list keeps the scroll of the last survey).
+        // Not on screen: the list keeps the scroll of the last recipe, so go to the top first and then down in the
+        // survey's steps. Down first and then back to the top in one go skipped the part right above ("Hunting Potion").
         let mut card = self.find_card(&recipe.name)?;
-        for notches in [-6, -6, -6, -6, 36] {
+        for notches in [36, -6, -6, -6, -6] {
             if card.is_some() {
                 break;
             }
