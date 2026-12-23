@@ -12,8 +12,9 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, bail};
 
 /// Save format versions this reader was checked against (the game's `SaveVersion` enum value).
-/// 33 = Alpha 0.11.8. A newer game may change the layout: refuse rather than misread.
-pub const KNOWN_VERSIONS: &[i32] = &[33];
+/// 33 = Alpha 0.11.8, 34 = 0.11.9 (same layout). A newer version is read only when it passes `Save::check`:
+/// refusing every new number left the bot without the save for a day and a half after 0.11.9.
+pub const KNOWN_VERSIONS: &[i32] = &[33, 34];
 
 /// The newest `save_*.sav` of any Steam account under the game's data folder, if there is one.
 pub fn find_save() -> Option<PathBuf> {
@@ -168,7 +169,8 @@ impl Save {
     pub fn parse(raw: &[u8]) -> Result<Self> {
         let mut r = Reader::new(raw);
         let version = r.i32()?;
-        if !KNOWN_VERSIONS.contains(&version) {
+        let known = KNOWN_VERSIONS.contains(&version);
+        if !known && version < KNOWN_VERSIONS.iter().copied().max().unwrap_or(0) {
             bail!("save format version {version} is not known to this reader (known: {KNOWN_VERSIONS:?})");
         }
         r.bytes(16)?; // save id
@@ -196,7 +198,48 @@ impl Save {
             }
             entities.insert(id, comps);
         }
-        Ok(Self { header, entities })
+        let save = Self { header, entities };
+        if !known {
+            save.check().with_context(|| format!("save format version {version} is new and does not read like {KNOWN_VERSIONS:?}"))?;
+        }
+        Ok(save)
+    }
+
+    /// Is this version one the reader was checked against? If not, only `check` vouches for it.
+    pub fn version_known(&self) -> bool {
+        KNOWN_VERSIONS.contains(&self.header.version)
+    }
+
+    /// Does a save of an unknown version still have the layout this reader knows? The levels worked out from the xp
+    /// must add up to the header's total level, and the bank, the equipment and the Toolbelt must read to plausible
+    /// values: a moved or added field breaks at least one of these.
+    pub fn check(&self) -> Result<()> {
+        let levels = self.skill_levels();
+        let sum: u32 = levels.iter().map(|(_, l)| l).sum();
+        if levels.len() < 20 || i64::from(sum) != i64::from(self.header.total_level) {
+            bail!("{} skills with {sum} levels, the header says {}", levels.len(), self.header.total_level);
+        }
+        let good = |id: &str| id.starts_with(NS) && id.len() > NS.len();
+        let bank = self.bank()?;
+        if bank.is_empty() || !bank.iter().all(|s| good(&s.item) && s.quantity >= 0) {
+            bail!("the bank does not read");
+        }
+        if !self.equipped()?.iter().all(|(_, id, _)| good(id)) {
+            bail!("the equipment does not read");
+        }
+        let tools = self.toolbelt();
+        if tools.is_empty() || !tools.iter().all(|(_, _, id, qty)| good(id) && *qty >= 0) {
+            bail!("the Toolbelt does not read");
+        }
+        if !(0..=990).contains(&self.hp()?) {
+            bail!("the hitpoints do not read");
+        }
+        for activity in ["Combat", "Thieving"] {
+            if self.selected_food(activity)?.is_some_and(|f| !good(&f)) {
+                bail!("the food of {activity} does not read");
+            }
+        }
+        Ok(())
     }
 
     pub fn component(&self, entity: &str, key: &str) -> Option<&[u8]> {
@@ -543,6 +586,28 @@ mod tests {
         assert_eq!(display_name("MelvorBase:ThugChiefRing"), "Thug Chief Ring");
         assert_eq!(display_name("MelvorBase:Glowfin"), "Glowfin");
         assert_eq!(display_name("MelvorBase:Copper2HSword"), "Copper 2H Sword");
+    }
+
+    /// A header and no entities, the way the game writes them.
+    fn empty_save(version: i32) -> Vec<u8> {
+        let mut v = version.to_le_bytes().to_vec();
+        v.extend([0; 16]);
+        v.extend([0, 0]); // character, game mode
+        v.extend(0i64.to_le_bytes());
+        v.extend([0; 4]); // what runs, with icons
+        v.extend(0i32.to_le_bytes());
+        v.extend([0; 16]); // gold, Slayer coins
+        v.push(0); // demo
+        v.extend(0i32.to_le_bytes());
+        v
+    }
+
+    #[test]
+    fn a_new_version_has_to_pass_the_check() {
+        assert!(Save::parse(&empty_save(34)).is_ok());
+        let err = format!("{:#}", Save::parse(&empty_save(35)).unwrap_err());
+        assert!(err.contains("version 35 is new"), "{err}");
+        assert!(Save::parse(&empty_save(32)).is_err()); // older ones are refused as before
     }
 
     #[test]

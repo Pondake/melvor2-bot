@@ -212,6 +212,11 @@ pub struct Event {
 /// What the Rust bot keeps between runs. Its own file while the port is tested next to the Python bot.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RustState {
+    /// The save format last read, and when the journal last said the save cannot be read.
+    #[serde(default)]
+    pub save_version: i32,
+    #[serde(default)]
+    pub save_warned: f64,
     #[serde(default)]
     pub cycle: Option<Cycle>,
     #[serde(default)]
@@ -515,6 +520,9 @@ pub struct Bot<S: FrameSource + InputTarget> {
     pub levels: BTreeMap<String, u32>,
     save: Option<melvor_save::Save>,
     save_read_at: f64,
+    /// Since when the save cannot be read (0 = it can), and when the log last said so.
+    save_failed_since: f64,
+    save_warned_at: f64,
     /// The bank's size as the top bar showed it last.
     bank_size: Option<u64>,
     /// When the user last had the game in front with recent input (ms since the epoch), set by a thread.
@@ -605,6 +613,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             levels: BTreeMap::new(),
             save: None,
             save_read_at: 0.0,
+            save_failed_since: 0.0,
+            save_warned_at: 0.0,
             bank_size: None,
             game_front_at: Arc::new(AtomicU64::new(0)),
             fire_look: 0.0,
@@ -695,10 +705,31 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 for (skill, level) in save.skill_levels() {
                     self.levels.insert(skill, level);
                 }
+                let (version, known) = (save.header.version, save.version_known());
                 self.save = Some(save);
+                self.save_failed_since = 0.0;
+                if self.rs.save_version != version {
+                    self.rs.save_version = version;
+                    if !known {
+                        self.event("warn", &format!("Game update: save format {version} is new, but it reads like the old one"));
+                    }
+                }
                 self.note_new_items();
             }
-            Err(e) => warn!("save not read: {e:#}"),
+            Err(e) => {
+                // Said once a minute at most: a new save format once filled the log with 110,000 of these.
+                let t = now();
+                if t - self.save_warned_at > 60.0 {
+                    self.save_warned_at = t;
+                    warn!("save not read: {e:#}");
+                }
+                if self.save_failed_since == 0.0 {
+                    self.save_failed_since = t;
+                } else if t - self.save_failed_since > 600.0 && t - self.rs.save_warned > 12.0 * 3600.0 {
+                    self.rs.save_warned = t;
+                    self.event("warn", &format!("The save has not been readable for 10 min ({e:#}): counts and levels come from the screen only"));
+                }
+            }
         }
     }
 

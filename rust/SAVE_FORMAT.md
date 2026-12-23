@@ -1,8 +1,10 @@
-# The game's save file (format 33, Alpha 0.11.8)
+# The game's save file (format 33, Alpha 0.11.8; format 34, 0.11.9, has the same layout)
 
 What `crates/save` reads, written down from the bytes and from how the game reads them back. The
 format belongs to the game and can change with any update: `melvor_save::KNOWN_VERSIONS` lists the
-versions checked, and any other version is refused (the bot then keeps to OCR).
+versions checked. A newer version is read only when `Save::check` passes (the levels add up to the total level in the
+header, and the bank, equipment, Toolbelt, food and hitpoints read to plausible values); otherwise it is refused and the
+bot keeps to OCR.
 
 The bot only ever reads the save: into memory, with the file shared, never opened for writing.
 No key is involved: the file is compressed, not encrypted.
