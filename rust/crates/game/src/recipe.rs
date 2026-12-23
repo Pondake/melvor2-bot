@@ -638,7 +638,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         }
         // Not on screen: below the fold, or above it (the list keeps the scroll of the last survey).
         let mut card = self.find_card(&recipe.name)?;
-        for notches in [-6, -6, -6, 30] {
+        for notches in [-6, -6, -6, -6, 36] {
             if card.is_some() {
                 break;
             }
