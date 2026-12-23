@@ -38,6 +38,8 @@ pub struct ShopRow {
     pub name: String,
     pub need: String,
     pub ready: bool,
+    /// `upgrade_key`: what the window writes in `shop.save_for`.
+    pub key: String,
 }
 
 /// A bar on the Smelting tab: ore in the bank and the rule's minimum.
@@ -234,7 +236,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 } else {
                     missing.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>().join("; ")
                 };
-                ShopRow { category: e.category.clone(), name: e.name.clone(), need, ready: missing.is_empty() }
+                ShopRow { category: e.category.clone(), name: e.name.clone(), need, ready: missing.is_empty(), key: crate::shop::upgrade_key(e) }
             })
             .collect();
         f.shop.sort_by(|a, b| (!a.ready, &a.category, &a.name).cmp(&(!b.ready, &b.category, &b.name)));

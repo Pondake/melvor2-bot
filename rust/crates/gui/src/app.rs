@@ -505,26 +505,42 @@ impl App {
     fn shop_tab(&mut self, ui: &mut Ui, snap: &Snapshot) {
         let t = self.t;
         ui.label(RichText::new("Upgrades in the Shop").font(semibold(16.0)));
-        ui.label(RichText::new("Green is within reach. Set what the bot buys itself under Settings, in Bank and buying.").color(t.muted));
+        ui.label(RichText::new("Green is within reach. Tick an upgrade to save for it: the bot buys it first and spends no gold on others until then.").color(t.muted));
         ui.add_space(8.0);
-        let rows: Vec<Vec<(String, Tone)>> = snap
-            .facts
-            .shop
-            .iter()
-            .map(|r| {
-                let tone = if r.ready { Tone::Good } else { Tone::Plain };
-                vec![(r.category.clone(), tone), (r.name.clone(), tone), (r.need.clone(), tone)]
-            })
-            .collect();
+        let ticked = self.settings.saves_for();
+        let mut change: Option<(String, bool)> = None;
+        let rows = &snap.facts.shop;
         self.card(ui, |ui| {
             ScrollArea::vertical().id_salt("shop").auto_shrink([false, false]).show(ui, |ui| {
                 if rows.is_empty() {
                     ui.label(RichText::new("Nothing read yet: the bot looks at the Shop on its errand round.").color(t.muted));
                 } else {
-                    table(ui, 2, &["Category", "Upgrade", "Still missing (estimate)"], &rows, &t);
+                    egui::Grid::new("shop_rows").num_columns(4).spacing([14.0, 4.0]).show(ui, |ui| {
+                        for head in ["Save for", "Category", "Upgrade", "Still missing (estimate)"] {
+                            ui.label(RichText::new(head).color(t.muted).font(FontId::proportional(13.0)));
+                        }
+                        ui.end_row();
+                        for r in rows {
+                            let colour = tone_colour(if r.ready { Tone::Good } else { Tone::Plain }, &t);
+                            let mut on = ticked.contains(&r.key);
+                            let tick = ui.checkbox(&mut on, "").on_hover_text("Buy this one first; no gold goes to other upgrades until then");
+                            if tick.changed() {
+                                change = Some((r.key.clone(), on));
+                            }
+                            ui.label(RichText::new(&r.category).color(colour));
+                            ui.label(RichText::new(&r.name).color(colour));
+                            ui.add(egui::Label::new(RichText::new(&r.need).color(colour)).wrap());
+                            ui.end_row();
+                        }
+                    });
                 }
             });
         });
+        if let Some((key, on)) = change
+            && let Some(cfg) = self.settings.set_save_for(&key, on)
+        {
+            self.saved(ui.ctx(), cfg);
+        }
     }
 
     /// Ore in the bank per bar against the smelting rules (Python `_build_overview`, "Ores").

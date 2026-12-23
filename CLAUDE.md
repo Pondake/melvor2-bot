@@ -14,8 +14,9 @@ those names (`tend_farm`, `read_union`, `choose_crop`, ...). Design notes per ar
 ## Run
 
 - GUI: `cargo build --release -p melvor-gui`, then `rust\target\release\melvor-rust-gui.exe [--start]` (window
-  title "Melvor Rust Bot"). Start it detached with `Invoke-CimMethod Win32_Process Create`, working directory
-  `%LOCALAPPDATA%\MelvorBot`. Never two bots on the game at once.
+  title "Melvor Rust Bot"). From an agent session start it in the app's Terminal pane (`run_in_terminal`), working
+  directory `%LOCALAPPDATA%\MelvorBot`: never through WMI, and a child of the session's shell dies with the session.
+  Never two bots on the game at once.
 - CLI: `cargo run --release -p melvor-bot -- [--dry-run] [--ticks N] [-v]` (exe `melvor-rust-bot`).
 - Read-only probe: `cargo run --release -p melvor-probe` reads the live status bar (`--frame <png>` reads a saved
   frame, `--save <png>` keeps the frame it read).
@@ -29,8 +30,8 @@ those names (`tend_farm`, `read_union`, `choose_crop`, ...). Design notes per ar
   in Settings > General ("Melvor Rust Bot" in the Startup folder).
 - No release channel and no self-update yet. Never publish a Rust build under a `v*` tag or as `MelvorBot.exe`:
   an installed copy of the old Python exe would install it within the hour.
-- Processes started from the Claude desktop app (Bash, PowerShell) may see a private copy of AppData; start the
-  bot with `Invoke-CimMethod Win32_Process Create` so files and shortcuts land in the real profile.
+- Processes started from the Claude desktop app (Bash, PowerShell) may see a private copy of AppData; the Terminal
+  pane writes to the real profile, so install and start the bot there.
 - Never run `cargo fmt`: there is no rustfmt.toml and it rewrites whole crates.
 
 ## Layout (Rust, `rust/crates`)
@@ -1066,6 +1067,19 @@ behaviour they describe holds for the Rust bot.
   Disagreements are logged ("save: ... OCR read ..."), with a summary every 10 min. Off: `save_file.use`
   false. Tests: `python -m unittest tests.test_save` (reads a copy of the save). Format notes: branch
   `feature/rust-port-efa6e2`, `rust/SAVE_FORMAT.md`.
+- Save format (2026-12-23): game update 0.11.9 wrote format 34 and the bot refused every save for a day and a half:
+  Ranged had "no arrows", Magic "no staff" and the supplies stood still. `melvor_save` now takes a newer unknown format
+  when `Save::check` passes (levels add up to the header's total, bank, gear and food read plausibly), and a save that
+  stays unreadable for 10 minutes gets a journal warning. After a game update look at that first.
+- All ingredients (`inputs.rs`, 2026-12-23): a recipe page shows only the first one, so Apple Pie (dough, no apples) was
+  tried 68 times. The recipes come from the game's exe (`gamedata` "making"), the counts from the save: what lacks an
+  item or a level is left out, its supply gets no turn and the window says "Waits for Apple (0 of 2)". Empty Vial is
+  ignored (`supply_vials` makes them). Without the save or the game data nothing is left out.
+- Ranch bars are each read on their own with a vote (`voted_percent`): read as one line the icons became digits, which
+  gave "food 0%" for pigs at 100% and 98% maintenance (the health bar's number) for a pasture at 76%.
+- Shop tab: a tick (`shop.save_for`, by `upgrade_key`) buys that upgrade first and holds back every upgrade that costs
+  the same currency (`spends_savings`), but only while gold, coins or a material is what it lacks. Bank space still goes
+  first once the bank is full.
 - Tested live: Mining, Woodcutting (Cut), Astrology (Select + Study), Fishing spot choice,
   Farming harvest, plant and water, Cooking (Create), Firemaking, Fletching, Runecrafting,
   equipping food from the bank, Thieving with the Eat click, Combat, opening Bird Nests, buying

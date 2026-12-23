@@ -180,6 +180,28 @@ pub fn upgrade_missing(e: &ShopEntry, levels: &BTreeMap<String, u32>, gold: Opti
     missing
 }
 
+/// What tells one upgrade from another: several cards share a name ("+25 Bank Slots").
+pub fn upgrade_key(e: &ShopEntry) -> String {
+    let opt = |v: Option<String>| v.unwrap_or_else(|| "None".into());
+    format!("{}|{}|{}|{}", e.category, e.name, opt(e.skill.clone()), opt(e.level.map(|l| l.to_string())))
+}
+
+/// What an upgrade is paid with, as (gold, other): the other is Slayer Coins, the only one in the thousands.
+fn pays_with(e: &ShopEntry, gold: Option<i64>) -> (bool, bool) {
+    let big = || e.costs.iter().filter(|c| c.1 >= 5000);
+    (big().any(|c| is_gold(c.0, c.1, gold)), big().any(|c| !is_gold(c.0, c.1, gold)))
+}
+
+/// Does buying `other` take from what `saved` (ticked in the Shop tab, not affordable yet) is waiting for?
+/// `short` is what `saved` still lacks. A level or an unread price is not something to save for.
+pub fn spends_savings(saved: &ShopEntry, short: &[Missing], other: &ShopEntry, gold: Option<i64>) -> bool {
+    if short.is_empty() || short.iter().any(|m| matches!(m, Missing::Level | Missing::Price)) {
+        return false;
+    }
+    let (a, b) = (pays_with(saved, gold), pays_with(other, gold));
+    (a.0 && b.0) || (a.1 && b.1)
+}
+
 /// Buying order: bank space, then Auto Eat while a monster out-hits the auto-eat, then the rest.
 pub fn shop_rank(e: &ShopEntry, auto_eat_wanted: bool) -> u8 {
     if e.category == "Bank Slots" {
@@ -198,9 +220,7 @@ pub fn shop_rank(e: &ShopEntry, auto_eat_wanted: bool) -> u8 {
 /// one won, the card looked affordable and the Shop was visited for it every day.
 pub fn learn_prices(catalog: &mut BTreeMap<String, PriceVotes>, entries: &mut [ShopEntry], gold: i64, coins: Option<i64>) {
     for e in entries.iter_mut() {
-        let opt = |v: Option<String>| v.unwrap_or_else(|| "None".into());
-        let key = format!("{}|{}|{}|{}", e.category, e.name, opt(e.skill.clone()), opt(e.level.map(|l| l.to_string())));
-        let known = catalog.entry(key).or_default();
+        let known = catalog.entry(upgrade_key(e)).or_default();
         let mut now: BTreeSet<String> = BTreeSet::new();
         let mut nth: BTreeMap<i64, usize> = BTreeMap::new();
         for (at, &(have, need)) in e.costs.iter().enumerate() {
@@ -589,6 +609,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         Ok(())
     }
 
+    /// Ticked in the Shop tab (config `shop.save_for`, by `upgrade_key`).
+    pub(crate) fn saves_for(&self, e: &ShopEntry) -> bool {
+        let key = upgrade_key(e);
+        self.sub_list("shop", "save_for").is_some_and(|l| l.contains(&key))
+    }
+
     /// Look at the Shop and buy what is in reach: bank space first (a full bank loses items), then the
     /// cheapest upgrade. When gold is the only thing short, sell surplus for it first (`sell`), at most
     /// one round per look: after a sale and the purchase it paid for, the next upgrade waits.
@@ -636,6 +662,24 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let missing: Vec<Vec<(Missing, String)>> =
             entries.iter().map(|e| upgrade_missing(e, &self.levels, gold, keep)).collect();
         let ready: Vec<usize> = (0..entries.len()).filter(|&i| missing[i].is_empty()).collect();
+        // Ticked in the Shop tab: bought before anything else, and nothing else spends what it waits for. Bank space
+        // is the exception once the bank is full: then new items are lost.
+        let pinned: Vec<bool> = entries.iter().map(|e| self.saves_for(e)).collect();
+        let bank_full = self.bank_full();
+        let rank = |i: usize| match pinned[i] {
+            true => 0,
+            false => 1 + shop_rank(&entries[i], auto_eat),
+        };
+        let held: Vec<bool> = (0..entries.len())
+            .map(|i| {
+                !pinned[i]
+                    && !(bank_full && entries[i].category == "Bank Slots")
+                    && (0..entries.len()).filter(|&p| pinned[p]).any(|p| {
+                        let short: Vec<Missing> = missing[p].iter().map(|m| m.0).collect();
+                        spends_savings(&entries[p], &short, &entries[i], gold)
+                    })
+            })
+            .collect();
         if buy && sell && self.sub_flag("sell", "enabled", true) && ready.is_empty() && !self.g.dry_run {
             // Short of gold only? Then sell some surplus for it: bank space first, then the cheapest.
             let mut short: Vec<(u8, i64, usize)> = Vec::new();
@@ -645,8 +689,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 let gold_chip = chips.iter().find(|c| c.1 >= 5000 && gold.is_none_or(|g| within(c.0, g, 0.05, 200.0)));
                 if let Some(&(have, need)) = gold_chip
                     && kinds == [Missing::Gold]
+                    && !held[i]
                 {
-                    short.push((shop_rank(e, auto_eat), need + keep - have, i));
+                    short.push((rank(i), need + keep - have, i));
                 }
             }
             if let Some(&(_, gap, i)) = short.iter().min_by_key(|s| (s.0, s.1)) {
@@ -667,7 +712,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let mut wanted: Vec<usize> = ready
             .iter()
             .copied()
-            .filter(|&i| if entries[i].category == "Bank Slots" { buy_bank } else { buy_upgrades })
+            .filter(|&i| pinned[i] || if entries[i].category == "Bank Slots" { buy_bank } else { buy_upgrades })
+            .filter(|&i| !held[i])
             .filter(|&i| t - self.rs.shop.failed.get(&entries[i].name).copied().unwrap_or(0.0) > 4.0 * 3600.0)
             .collect();
         // Saving: while a priority item (rank 1) is not affordable yet, buy nothing below it except bank
@@ -675,10 +721,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         // Only for one that gold alone keeps away: Auto Eat 2 also wants the Venom Pit dungeon done twice, and no other
         // upgrade would ever be bought while that waits.
         let gold_only = |i: usize| !missing[i].is_empty() && missing[i].iter().all(|m| m.0 == Missing::Gold);
-        let saving: Vec<usize> = (0..entries.len()).filter(|&i| shop_rank(&entries[i], auto_eat) == 1 && gold_only(i)).collect();
+        let saving: Vec<usize> = (0..entries.len()).filter(|&i| (pinned[i] || rank(i) == 2) && gold_only(i)).collect();
         self.shop.saving = !saving.is_empty();
         if self.shop.saving {
-            wanted.retain(|&i| shop_rank(&entries[i], auto_eat) <= 1);
+            // For a ticked one `held` has already left out what would spend the gold.
+            if saving.iter().any(|&i| !pinned[i]) {
+                wanted.retain(|&i| rank(i) <= 2);
+            }
             if t - self.shop.saving_logged > 3600.0 {
                 self.shop.saving_logged = t;
                 let names: Vec<&str> = saving.iter().map(|&i| entries[i].name.as_str()).collect();
@@ -690,7 +739,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(());
         }
         let max_need = |e: &ShopEntry| e.costs.iter().map(|c| c.1).max().unwrap_or(0);
-        wanted.sort_by_key(|&i| (shop_rank(&entries[i], auto_eat), max_need(&entries[i])));
+        wanted.sort_by_key(|&i| (rank(i), max_need(&entries[i])));
         let pick = entries[wanted[0]].clone();
         info!("shop: buying {} ({})", pick.name, pick.category);
         let bought = self.g.buy_upgrade(&pick)?;
@@ -1116,6 +1165,20 @@ mod tests {
         assert_eq!(shop_rank(&entry("Combat Upgrades", "Auto Eat 2", &[]), true), 1);
         assert_eq!(shop_rank(&entry("Combat Upgrades", "Auto Eat 2", &[]), false), 2);
         assert_eq!(shop_rank(&entry("Mining", "Pickaxe", &[]), false), 2);
+    }
+
+    #[test]
+    fn a_ticked_upgrade_keeps_its_gold() {
+        let gold = Some(30_000);
+        let saved = entry("Mining", "Big Pickaxe", &[(30_000, 90_000)]);
+        let cheap = entry("Fishing", "Rod", &[(30_000, 10_000)]);
+        let coins = entry("Slayer", "Loadout", &[(8_000, 5_000)]);
+        assert!(spends_savings(&saved, &[Missing::Gold], &cheap, gold));
+        assert!(!spends_savings(&saved, &[Missing::Gold], &coins, gold), "coins are not what it waits for");
+        // In reach, or out of reach for a level: nothing to save.
+        assert!(!spends_savings(&saved, &[], &cheap, gold));
+        assert!(!spends_savings(&saved, &[Missing::Gold, Missing::Level], &cheap, gold));
+        assert_eq!(upgrade_key(&cheap), "Fishing|Rod|None|None");
     }
 
     #[test]

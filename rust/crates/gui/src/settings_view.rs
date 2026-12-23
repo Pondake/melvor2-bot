@@ -142,6 +142,29 @@ impl SettingsView {
         Some(cfg)
     }
 
+    /// Upgrades ticked in the Shop tab (`shop.save_for`).
+    pub fn saves_for(&self) -> Vec<String> {
+        let list = self.cfg.get("shop").and_then(|s| s.get("save_for")).and_then(Value::as_array);
+        list.map(|l| l.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    }
+
+    /// Tick or untick an upgrade: written at once, without unsaved changes in the form.
+    pub fn set_save_for(&mut self, key: &str, on: bool) -> Option<Value> {
+        let mut list = self.saves_for();
+        list.retain(|k| k != key);
+        if on {
+            list.push(key.to_string());
+        }
+        self.write(false, |cfg| {
+            if let Some(cfg) = cfg.as_object_mut() {
+                let shop = cfg.entry("shop").or_insert_with(|| serde_json::json!({}));
+                if let Some(shop) = shop.as_object_mut() {
+                    shop.insert("save_for".into(), list.into());
+                }
+            }
+        })
+    }
+
     fn save(&mut self, running: bool) -> Option<Action> {
         let want = matches!(self.form.values.get(crate::settings::AUTOSTART), Some(Val::Bool(true)));
         if want != crate::autostart::enabled() {
@@ -1051,5 +1074,29 @@ fn combat_style_label(style: &str) -> &'static str {
         "Ranged" => "Ranged: fixed monster",
         "Magic" => "Magic: best spell, fixed monster",
         _ => "Melee: Slayer task",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tick_in_the_shop_tab_is_kept() {
+        let dir = std::env::temp_dir().join(format!("melvor-save-for-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(&path, r#"{"shop": {"keep_gold": 5000}, "rotation": [{"skill": "Mining", "minutes": 10}], "other": 1}"#).unwrap();
+        let mut v = SettingsView::new(path.clone(), Vec::new());
+        assert!(v.saves_for().is_empty());
+        let cfg = v.set_save_for("Mining|Big Pickaxe|None|None", true).unwrap();
+        assert_eq!(cfg["shop"], serde_json::json!({"keep_gold": 5000, "save_for": ["Mining|Big Pickaxe|None|None"]}));
+        assert_eq!(cfg["other"], 1);
+        // Saving the settings afterwards does not lose the tick.
+        assert!(v.write(true, |_| {}).is_some(), "{:?}", v.error);
+        assert_eq!(read_json(&path)["shop"]["save_for"], cfg["shop"]["save_for"]);
+        v.set_save_for("Mining|Big Pickaxe|None|None", false).unwrap();
+        assert!(SettingsView::new(path, Vec::new()).saves_for().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
