@@ -53,13 +53,18 @@ pub fn potions_to_make(recipes: &[Recipe], stock: &BTreeMap<String, i64>, goal: 
     out
 }
 
-/// Without a potion after this long (s) an ingredient is missing. One batch takes about 30 s, and the save is written
-/// some 10 s behind.
-const FIRST_BATCH: f64 = 75.0;
+/// Seconds of a batch whose times do not read from the panel: the slowest one seen (Farming Potion, 142 s).
+const SLOW_BATCH: f64 = 145.0;
 
-/// The longest wait (s) for `n` potions: about 30 s per batch of 10, with room for the save's delay.
-pub fn topup_seconds(n: i64) -> f64 {
-    (FIRST_BATCH + (n as f64 / 10.0).ceil() * 35.0).min(900.0)
+/// Without a potion after this long (s) an ingredient is missing: one batch, and the save is written some 10 s behind.
+/// A fixed 75 s stopped every Farming Potion (137 s before the first bottle) as "another ingredient missing".
+pub fn first_batch(batch: f64) -> f64 {
+    batch + 30.0
+}
+
+/// The longest wait (s) for `n` potions at `batch` seconds per 10 or more, with room for the save's delay.
+pub fn topup_seconds(n: i64, batch: f64) -> f64 {
+    (30.0 + (n as f64 / 10.0).ceil() * batch).min(900.0)
 }
 
 /// The next lower tier of the same potion with its first ingredient in the bank (recipes come lowest tier first).
@@ -492,14 +497,17 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     let n = short.get(&potion_key(&r.name)).copied().unwrap_or(POTION_GOAL);
                     let key = potion_key(&r.name);
                     let before = (step.rest.get("until").and_then(Value::as_i64).filter(|g| *g > 0).unwrap_or(POTION_GOAL)) - n;
-                    let (began, limit) = (now(), topup_seconds(n));
+                    let read = self.g.potion_batch_seconds()?;
+                    let batch = read.unwrap_or(SLOW_BATCH);
+                    info!("{skill}: a batch of {} takes {batch:.0} s{}", r.name, if read.is_some() { "" } else { " at most (not read)" });
+                    let (began, limit) = (now(), topup_seconds(n, batch));
                     let mut after = before;
                     while now() - began < limit && !self.ctl.stop.load(std::sync::atomic::Ordering::SeqCst) {
                         std::thread::sleep(Duration::from_secs(5));
                         self.save_read_at = 0.0;
                         after = self.potion_stock().get(&key).copied().unwrap_or(0);
                         self.publish();
-                        if after >= before + n || (after <= before && now() - began > FIRST_BATCH) {
+                        if after >= before + n || (after <= before && now() - began > first_batch(batch)) {
                             break;
                         }
                     }
@@ -702,7 +710,8 @@ mod tests {
         assert_eq!(todo, vec!["Cooking Potion PI-A", "Fishing Potion P2-A"]);
         assert_eq!(lower_tier(&recipes, &recipes[1]).unwrap().name, "Fishing Potion PI-A");
         assert!(lower_tier(&recipes, &recipes[0]).is_none());
-        assert!(topup_seconds(50) >= 5.0 * 29.0 && topup_seconds(5000) <= 900.0);
+        assert!(topup_seconds(50, 30.0) >= 5.0 * 29.0 && topup_seconds(5000, 30.0) <= 900.0);
+        assert!(first_batch(142.3) > 142.3 + 10.0 && topup_seconds(50, 142.3) > 5.0 * 142.3);
     }
 
     #[test]

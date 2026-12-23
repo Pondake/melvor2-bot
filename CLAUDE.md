@@ -241,7 +241,7 @@ behaviour they describe holds for the Rust bot.
 - Potion batches (2026-12-16): one Herblore batch takes about 30 s (Preparing, Heating, Stirring, Bottling) for 10 or
   more potions. The all-potions top-up worked out its wait from a speed (17 s for 50) and stopped every batch before the
   end: no potion came in for two days, each logged as "ran but none came in". It now waits until the save shows the
-  goal (`FIRST_BATCH`, `topup_seconds`), and a tier that does not start falls back to the one below (`lower_tier`).
+  goal (`topup_seconds`, with the batch time read from the panel: Farming Potion takes 142 s), and a tier that does not start falls back to the one below (`lower_tier`).
 - Max HP is 10 per Hitpoints level, at most 990: `parse_hp` takes a four-digit maximum ("303/5207" for 520) as the bar's
   edge read as a digit. It made the max hit ten times too high (442 for 44), and the bot ate at full HP and fled.
 - The Slayer Masters popup has a Fight Now of its own in the right panel once a master is selected ("Base Reward: 26 per

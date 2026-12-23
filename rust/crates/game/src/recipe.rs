@@ -34,6 +34,7 @@ re!(SECTION_HEAD, r"^(?:\S{1,2}\s+)?[A-Z][A-Za-z' &]{3,}$");
 re!(SECTION_WORD, r"Runes|Gear|Bars|Materials|Items|Arrows|Bows");
 re!(TWO_H, r"\b[2Z]H\b");
 re!(POTION_TIER, r"\s+P[\dIl]+\s*-\s*[A-Z]$");
+re!(PHASE_SECONDS, r"(\d{1,3})[.,](\d{2})");
 re!(NAME_CHARS, r"^[A-Za-z' ]{3,}$");
 re!(CAMEL, r"[a-z][A-Z]");
 re!(NOT_A_RECIPE, r"(?i)level|choose|recipe|unlock");
@@ -667,7 +668,29 @@ impl<S: FrameSource + InputTarget> Game<S> {
     }
 }
 
+/// Seconds of a potion phase as OCR gives them ("22.27s", "67.505"): two decimals, whatever stands for the "s" after it.
+fn phase_seconds(text: &str) -> Option<f64> {
+    let m = PHASE_SECONDS.captures(text)?;
+    format!("{}.{}", &m[1], &m[2]).parse().ok()
+}
+
 impl<S: FrameSource> Game<S> {
+    /// Seconds one batch of the selected potion takes (Preparing + Heating + Stirring + bottling), from the recipe
+    /// panel. None when one of the phases does not read.
+    pub fn potion_batch_seconds(&mut self) -> Result<Option<f64>> {
+        let lines = self.read_union(0.59, 0.10, 0.765, 0.45)?;
+        let mut total = 5.0; // bottling: ten times half a second
+        for phase in ["Preparing", "Heating", "Stirring"] {
+            let Some(label) = lines.iter().find(|l| l.text.split([':', ' ']).any(|w| similar(w, phase) >= 0.8)) else {
+                return Ok(None);
+            };
+            let row = lines.iter().filter(|l| (l.cy() - label.cy()).abs() < label.h.max(8));
+            let Some(s) = row.filter_map(|l| phase_seconds(&l.text)).next() else { return Ok(None) };
+            total += s;
+        }
+        Ok((10.0..=600.0).contains(&total).then_some(total))
+    }
+
     /// (the checkbox, ticked) of "Use Sacrificial Anvil" in the recipe panel; None when not shown.
     pub fn anvil_box(&mut self) -> Result<Option<(Line, bool)>> {
         let lines = self.read_union(0.545, 0.70, 0.82, 0.98)?;
@@ -1092,6 +1115,17 @@ mod tests {
         for n in ["Mining Potion 1A", "Mining Potion 2A", "Mining Potion 2B", "Woodcutting Potion 2A", "Fishing Potion 1A"] {
             assert!(read.iter().any(|r| r == n), "{n} not in {read:?}");
         }
+    }
+
+    /// Farming Potion: 22.27 + 67.50 + 47.50 s before the first bottle.
+    #[test]
+    fn the_time_of_a_potion_batch() {
+        assert_eq!(phase_seconds("67.505"), Some(67.5));
+        assert_eq!(phase_seconds("2227s"), None);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/potion_panel.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        let read = g.potion_batch_seconds().unwrap();
+        assert!(read.is_some_and(|s| (s - 142.27).abs() < 0.02), "{read:?}");
     }
 
     #[test]
