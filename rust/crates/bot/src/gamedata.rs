@@ -16,7 +16,7 @@ use tracing::{info, warn};
 
 const APP_ID: u32 = 3218350;
 const GAME_EXE: &str = "Melvor2.exe";
-const CACHE_VERSION: u64 = 3;
+const CACHE_VERSION: u64 = 4;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// A Thieving NPC or stall as the game defines it.
@@ -85,6 +85,15 @@ pub struct MagicWeapon {
     pub rune_bonus: Vec<(String, i64)>,
 }
 
+/// One way to make an item on a recipe page.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RecipeData {
+    /// (item, pieces per make), by display name.
+    pub inputs: Vec<(String, i64)>,
+    /// (skill, level) it asks for.
+    pub levels: Vec<(String, u32)>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GameData {
     /// Display name -> data.
@@ -97,6 +106,10 @@ pub struct GameData {
     /// Bar -> what one takes, the ore first: "Steel Bar" -> [("Iron Ore", n), ("Coal", n)].
     #[serde(default)]
     pub bars: BTreeMap<String, Vec<(String, i64)>>,
+    /// Recipe name -> the ways to make it (Cooking, Herblore, Crafting, ...). The cache file is no longer the old
+    /// Python bot's: its "recipes" had another shape.
+    #[serde(default, rename = "making")]
+    pub recipes: BTreeMap<String, Vec<RecipeData>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -108,13 +121,13 @@ struct Cache {
 /// Loaded once per run, in a thread (a new game build takes ~15 s to read). None until it is done.
 #[derive(Debug, Clone, Default)]
 pub struct GameDataCell {
-    data: Arc<Mutex<Option<GameData>>>,
+    data: Arc<Mutex<Option<Arc<GameData>>>>,
     started: bool,
 }
 
 impl GameDataCell {
     /// The facts, or an empty set while they load (the first call starts the load).
-    pub fn get(&mut self) -> GameData {
+    pub fn get(&mut self) -> Arc<GameData> {
         if !self.started {
             self.started = true;
             let cell = self.data.clone();
@@ -123,7 +136,7 @@ impl GameDataCell {
                 .spawn(move || {
                     let data = load().unwrap_or_default();
                     if let Ok(mut c) = cell.lock() {
-                        *c = Some(data);
+                        *c = Some(Arc::new(data));
                     }
                 })
                 .ok();
@@ -201,11 +214,12 @@ pub fn load() -> Option<GameData> {
         let _ = std::fs::write(&cache, text);
     }
     info!(
-        "gamedata: {} thieving targets, {} spells, {} staves and wands, {} bars read from the game",
+        "gamedata: {} thieving targets, {} spells, {} staves and wands, {} bars, {} recipes read from the game",
         data.thieving.len(),
         data.spells.len(),
         data.magic_weapons.len(),
-        data.bars.len()
+        data.bars.len(),
+        data.recipes.len()
     );
     Some(data)
 }
@@ -345,7 +359,48 @@ pub fn parse(m: &[u8]) -> GameData {
         );
     }
     let (spells, magic_weapons) = parse_magic(m);
-    GameData { thieving, spells, magic_weapons, bars: parse_bars(m) }
+    GameData { thieving, spells, magic_weapons, bars: parse_bars(m), recipes: parse_recipes(m) }
+}
+
+/// Things that grow, burn or are ground have ingredients too, but no recipe page: "Normal Log" takes a Normal Log.
+const NO_RECIPE_PAGE: &[&str] = &["Allotments", "Herbs", "Trees", "Flowers", "Orchard", "MillFarm", "TheMill", "CompostBins", "Logs"];
+
+/// Every recipe with its ingredients and the levels it asks for.
+fn parse_recipes(m: &[u8]) -> BTreeMap<String, Vec<RecipeData>> {
+    let mut out: BTreeMap<String, Vec<RecipeData>> = BTreeMap::new();
+    let pat = br#""Ingredients": {"#;
+    let mut i = find(m, pat, 0);
+    while let Some(at) = i {
+        i = find(m, pat, at + 1);
+        let Some(obj) = enclosing(m, at) else { continue };
+        let category = bare(obj.get("Category").and_then(Value::as_str).unwrap_or(""));
+        let Some(items) = obj.pointer("/Ingredients/Items").and_then(Value::as_array) else { continue };
+        if category.is_empty() || NO_RECIPE_PAGE.contains(&category) {
+            continue;
+        }
+        let inputs: Vec<(String, i64)> = items
+            .iter()
+            .filter_map(|i| Some((melvor_save::display_name(i.get("Item")?.as_str()?), i.get("Quantity")?.as_i64()?)))
+            .collect();
+        let levels = obj
+            .get("Requirements")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|r| r.get("Data"))
+                    .filter(|d| d.get("IsOr").and_then(Value::as_bool) != Some(true))
+                    .filter_map(|d| Some((bare(d.pointer("/Component/Entity")?.as_str()?).to_string(), d.get("Level")?.as_u64()? as u32)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let recipe = RecipeData { inputs, levels };
+        let ways = out.entry(display(&obj)).or_default();
+        if !recipe.inputs.is_empty() && !ways.contains(&recipe) {
+            ways.push(recipe);
+        }
+    }
+    out.retain(|_, ways| !ways.is_empty());
+    out
 }
 
 /// The smelting recipes: every bar and its ingredients.
@@ -523,6 +578,20 @@ mod tests {
         let bars = parse_bars(blob);
         assert_eq!(bars.len(), 1);
         assert_eq!(bars["Test Bar"], vec![("Test Ore".to_string(), 2), ("Coal".to_string(), 7)]);
+    }
+
+    #[test]
+    fn reads_recipes_with_every_ingredient() {
+        // Made-up names: the shape of the game's embedded data, none of its content.
+        let blob = br#"{"Id": "TestPie", "DisplayName": "Test Pie", "Category": "MelvorBase:Pies", "Ingredients": {
+              "Items": [{"Item": "MelvorBase:TestDough", "Quantity": 1}, {"Item": "MelvorBase:TestFruit", "Quantity": 2}], "Currencies": []},
+              "Requirements": [{"Type": "MelvorBase:Level", "Data": {"Component": {"Entity": "MelvorBase:Cooking"}, "Level": 50, "IsOr": false}}]}
+            {"Id": "TestFruit", "DisplayName": "Test Fruit", "Category": "MelvorBase:Orchard", "Ingredients": {
+              "Items": [{"Item": "MelvorBase:TestSeed", "Quantity": 3}]}}"#;
+        let r = parse_recipes(blob);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r["Test Pie"][0].inputs, vec![("Test Dough".to_string(), 1), ("Test Fruit".to_string(), 2)]);
+        assert_eq!(r["Test Pie"][0].levels, vec![("Cooking".to_string(), 50)]);
     }
 
     #[test]

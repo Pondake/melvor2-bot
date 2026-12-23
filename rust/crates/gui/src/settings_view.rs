@@ -906,7 +906,9 @@ fn supply_turn_text(n: &SupplyNote, snap: &Snapshot) -> Option<(String, bool)> {
     if !n.filling || n.source.is_none() {
         return None;
     }
-    let text = if n.rest_until > now() {
+    let text = if !n.lacks.is_empty() {
+        format!("Waits for {}.", n.lacks.join(" and "))
+    } else if n.rest_until > now() {
         format!("Its last turn brought nothing in. Again after {}.", when(n.rest_until))
     } else if snap.next_supply.as_ref() == Some(&n.item) {
         "Gets its turn after the current step.".into()

@@ -182,7 +182,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         {
             categories.push(category);
         }
-        let recipes = self.g.survey_cooking(&categories)?;
+        let mut recipes = self.g.survey_cooking(&categories)?;
         for r in &recipes {
             self.rs.food.insert(r.name.clone(), (r.stock, r.heals));
         }
@@ -190,6 +190,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if !recipes.is_empty() {
             self.save_state();
         }
+        let lacking = self.drop_lacking("Cooking", &mut recipes);
         let full = self.bank_full();
         // A fish an until step keeps a stock of is not cooked ("Fishing Raw Shrimp until 150"): the game cooks
         // until the fish is gone.
@@ -216,7 +217,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             match ready.iter().find(|r| similar(&r.name, want) >= 0.85) {
                 Some(r) => *r,
                 None => {
-                    self.skip_reason = format!("no ingredients for {want}");
+                    let what = lacking.iter().find(|(n, _)| similar(n, want) >= 0.85).map(|(_, w)| w.join(" and "));
+                    self.skip_reason = what.map_or_else(|| format!("no ingredients for {want}"), |w| format!("{want} needs {w}"));
                     return Ok(false);
                 }
             }
@@ -395,6 +397,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if !self.rs.recipe_index.items.is_empty() && self.rs.recipe_index.learn(seen) {
             self.save_state();
         }
+        let on_page: Vec<String> = recipes.iter().map(|r| r.name.clone()).collect();
+        let lacking = self.drop_lacking(skill, &mut recipes);
         let enough = self.sub_num("recipes", "min_makes", 100.0) as i64;
         let made = self.rs.recipes_made.get(skill).cloned().unwrap_or_default();
         let mut order = recipe_order(&recipes, &made, enough, &wanted);
@@ -429,6 +433,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if !all_potions && (only || (skill == "Smithing" && named)) && !wanted.is_empty() {
             let read = std::mem::take(&mut order);
             order = named_recipes(read.clone(), &wanted);
+            if let Some((name, what)) = lacking.iter().find(|(n, _)| order.is_empty() && same_item(n, &wanted, 0.9)) {
+                self.skip_reason = format!("{name} needs {}", what.join(" and "));
+                return Ok(false);
+            }
             if order.is_empty()
                 && let Some(guess) = unread_named(&read, &wanted, step)
             {
@@ -467,7 +475,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             // The all-potions step wants the potion it pressed Create for, not one still running from before.
             let detail = st_now.detail.clone();
-            let other_potion = all_potions && is_other_potion(&detail, &r.name, recipes.iter().map(|r| r.name.as_str()));
+            let other_potion = all_potions && is_other_potion(&detail, &r.name, on_page.iter().map(String::as_str));
             if other_potion {
                 info!("{skill}: Create for {} but {detail} runs - taken as not started", r.name);
             }

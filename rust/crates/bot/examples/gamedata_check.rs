@@ -10,6 +10,10 @@ fn main() -> anyhow::Result<()> {
     for w in rust.magic_weapons.iter().take(14) {
         println!("weapon {} lvl {} {} 2h {} {:?}", w.name, w.level, w.element, w.two_handed, w.rune_bonus);
     }
+    println!("{} recipes, {} bars", rust.recipes.len(), rust.bars.len());
+    for n in ["Apple Pie", "Magic Potion P1-A", "Molten Glass", "Air Rune", "Adamant Arrows"] {
+        println!("recipe {n}: {:?}", rust.recipes.get(n));
+    }
     println!("{} spells, {} weapons", rust.spells.len(), rust.magic_weapons.len());
     let cache = melvor_store::data_dir().join("logs").join("gamedata.json");
     let py: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(cache)?)?;

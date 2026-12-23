@@ -246,6 +246,8 @@ pub struct SupplyNote {
     pub low_kinds: Vec<String>,
     /// What its own turn does ("Runecrafting Air Rune"); None when the bot does not know how to make it.
     pub source: Option<String>,
+    /// What its step needs first: "Apple (0 of 2)". It gets no turn until that is there.
+    pub lacks: Vec<String>,
     /// Under its minimum or being filled up from there, and until when it rests after a turn without result.
     pub filling: bool,
     pub rest_until: f64,
@@ -285,7 +287,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let count = |key: &String| stock.get(key).copied().unwrap_or(0);
             // A kind whose recipe did not start (an ingredient is missing) cannot be topped up: it stays in the list of
             // what is low, but Fishing Potion at 0 must not hide that the others are stocked.
-            let failed: Vec<String> = self
+            let mut failed: Vec<String> = self
                 .rs
                 .failed_recipes
                 .iter()
@@ -293,6 +295,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 .filter_map(|(k, _)| k.strip_prefix("Herblore|"))
                 .map(|n| potion_key(&potion_base(n)))
                 .collect();
+            failed.extend(self.unmakeable_potions());
             let makeable = kinds.keys().filter(|k| count(k) >= s.min || !failed.contains(k)).map(count).min();
             let have = makeable.or_else(|| kinds.keys().map(count).min())?;
             let low_kinds = kinds.iter().filter(|(k, _)| count(k) < s.min).map(|(k, n)| format!("{n} {}", count(k))).collect();
@@ -306,7 +309,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         Some(Reading { have, total: have, low_kinds: Vec::new() })
     }
 
-    fn save_is_fresh(&mut self) -> bool {
+    pub(crate) fn save_is_fresh(&mut self) -> bool {
         self.read_save(5.0);
         self.save.as_ref().is_some_and(|s| now() - s.header.written_unix < SAVE_MAX_AGE)
     }
@@ -368,7 +371,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             let what = if r.low_kinds.is_empty() { format!("{} {}", s.item, r.have) } else { r.low_kinds.join(", ") };
             let none = self.step_for(&s).is_none() && !self.cfg.rotation.iter().any(|a| a.is_enabled() && makes(a, &s.item));
-            let hint = if none { "; the bot does not know how to make it" } else { "" };
+            let lacks = self.step_for(&s).map(|step| self.step_lacks(&step)).unwrap_or_default();
+            let hint = match (none, lacks.is_empty()) {
+                (true, _) => "; the bot does not know how to make it".to_string(),
+                (_, false) => format!("; it needs {}", lacks.join(" and ")),
+                _ => String::new(),
+            };
             let text = format!("Supplies: under the minimum of {} for {} rounds: {what}{hint}", s.min, self.rs.supplies[&s.item].rounds);
             self.event("warn", &text);
         }
@@ -393,7 +401,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let st = self.rs.supplies.entry(s.item.clone()).or_default();
             st.filling = r.have < s.min || (st.filling && r.have < s.goal);
             let (order, ready) = ((st.turn_at, r.have, s.min), st.filling && t >= st.rest_until);
-            if ready && let Some(step) = self.step_for(&s) {
+            if ready
+                && let Some(step) = self.step_for(&s)
+                && self.step_lacks(&step).is_empty()
+            {
                 waiting.push((order, s, step));
             }
         }
@@ -469,10 +480,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         for s in supplies(&self.cfg) {
             let r = self.read_supply(&s);
             let st = self.rs.supplies.get(&s.item).cloned().unwrap_or_default();
+            let step = self.step_for(&s);
+            let lacks = step.as_ref().map(|step| self.step_lacks(step)).unwrap_or_default();
             notes.push(SupplyNote {
+                lacks,
                 have: r.as_ref().map(|r| r.have),
                 low_kinds: r.map(|r| r.low_kinds).unwrap_or_default(),
-                source: self.step_for(&s).as_ref().map(step_key),
+                source: step.as_ref().map(step_key),
                 filling: st.filling,
                 rest_until: st.rest_until,
                 item: s.item,

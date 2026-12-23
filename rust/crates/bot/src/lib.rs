@@ -33,6 +33,7 @@ mod feeds;
 mod fishing;
 pub mod gamedata;
 mod gear;
+mod inputs;
 mod learn;
 mod magic;
 mod makes;

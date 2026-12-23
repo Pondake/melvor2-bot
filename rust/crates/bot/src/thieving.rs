@@ -629,7 +629,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// second first. A target whose max hit reaches 0.9x the auto-eat line is left out.
     fn unique_target(&mut self, min_success: f64, hp_max: Option<i64>) -> Result<Option<(String, String, Vec<String>)>> {
         self.best_thieving_location(min_success)?; // keeps the survey fresh
-        let data = self.thief.game.get().thieving;
+        let game = self.thief.game.get();
+        let data = &game.thieving;
         self.read_save(600.0);
         let Some(save) = self.save.as_ref().filter(|s| s.header.age_seconds() < 24.0 * 3600.0) else {
             info!("thieving: uniques unknown (no save) - best xp");
