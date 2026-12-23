@@ -116,6 +116,27 @@ impl Default for RecipeMemory {
 }
 
 /// Lines with the icon scraps in front taken off ("0 Trout" -> "Trout"), same place.
+/// The tier code of a potion the way OCR may read it: "Magic Potion PI-A" gives "1A"; None without one.
+pub fn potion_tier(name: &str) -> Option<String> {
+    let m = POTION_TIER.find(name.trim())?;
+    let code: String = m.as_str().chars().filter(char::is_ascii_alphanumeric).skip(1).collect();
+    Some(code.replace(['I', 'l'], "1"))
+}
+
+/// May this line be the card of `name`? Tiers of one potion differ by a letter ("Mining Potion P2-B" was clicked for
+/// P1-A), and a line without a tier is no card of a tier: the click on "Magic Potion" selected nothing and Create
+/// went on with the potion made before.
+fn same_tier(line: &str, name: &str) -> bool {
+    potion_tier(name).is_none_or(|t| potion_tier(line).as_ref() == Some(&t))
+}
+
+/// Leave out a potion read without its tier when the same potion was read with one.
+fn drop_untiered(recipes: &mut Vec<Recipe>) {
+    let bare = |n: &str| norm(&POTION_TIER.replace(n, ""));
+    let tiered: Vec<String> = recipes.iter().filter(|r| potion_tier(&r.name).is_some()).map(|r| bare(&r.name)).collect();
+    recipes.retain(|r| potion_tier(&r.name).is_some() || !tiered.contains(&norm(&r.name)));
+}
+
 fn named(lines: &[Line]) -> Vec<Line> {
     lines.iter().map(|ln| Line { text: ICON_SCRAPS.replace(&ln.text, "").into_owned(), ..ln.clone() }).collect()
 }
@@ -400,7 +421,8 @@ impl<S: FrameSource> Game<S> {
     /// A recipe card by name. At small UI scales a long name wraps ("Headless" / "Arrows") and is read
     /// whole one time and cut the next: a card whose name starts with the other counts too.
     fn find_card(&mut self, name: &str) -> Result<Option<Line>> {
-        let lines = named(&self.read_union(0.24, 0.12, 0.62, 0.95)?);
+        let mut lines = named(&self.read_union(0.24, 0.12, 0.62, 0.95)?);
+        lines.retain(|ln| same_tier(&ln.text, name));
         if let Some(hit) = find_where(&lines, name, 0.85, |ln| same_item(&ln.text, name, 0.85)) {
             return Ok(Some(hit.clone()));
         }
@@ -462,6 +484,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
             r.below = true;
             r
         }));
+        drop_untiered(&mut recipes);
         Ok(recipes)
     }
 
@@ -916,6 +939,17 @@ impl<S: FrameSource + InputTarget> Game<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_potion_card_has_the_same_tier() {
+        assert_eq!(potion_tier("Magic Potion PI-A").as_deref(), Some("1A"));
+        assert_eq!(potion_tier("Mining Potion P2-B").as_deref(), Some("2B"));
+        assert_eq!(potion_tier("Magic Potion"), None);
+        assert!(same_tier("Mining Potion P1-A", "Mining Potion PI-A"));
+        assert!(!same_tier("Mining Potion P2-B", "Mining Potion PI-A"));
+        assert!(!same_tier("Magic Potion", "Magic Potion PI-A"));
+        assert!(same_tier("Copper 2H Sword", "Copper 2H Sword"));
+    }
 
     #[test]
     fn counts_with_a_one_read_as_a_letter() {

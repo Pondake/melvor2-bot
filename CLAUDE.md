@@ -1080,6 +1080,9 @@ behaviour they describe holds for the Rust bot.
 - Shop tab: a tick (`shop.save_for`, by `upgrade_key`) buys that upgrade first and holds back every upgrade that costs
   the same currency (`spends_savings`), but only while gold, coins or a material is what it lacks. Bank space still goes
   first once the bank is full.
+- Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
+  without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
+  Both were then put aside as "another ingredient missing?".
 - Tested live: Mining, Woodcutting (Cut), Astrology (Select + Study), Fishing spot choice,
   Farming harvest, plant and water, Cooking (Create), Firemaking, Fletching, Runecrafting,
   equipping food from the bank, Thieving with the Eat click, Combat, opening Bird Nests, buying
