@@ -226,6 +226,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let gold = self.shop.gold.or(self.save.as_ref().map(|s| s.header.gp));
         let keep = self.keep_gold();
         f.shop = self
+            .rs
             .shop
             .entries
             .iter()

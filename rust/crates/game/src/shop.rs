@@ -62,7 +62,8 @@ fn is_costs_head(text: &str) -> bool {
 pub type Chip = (i32, i32, i32, i32);
 
 /// One upgrade card of a Shop category (`survey_shop`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ShopEntry {
     pub category: String,
     pub name: String,

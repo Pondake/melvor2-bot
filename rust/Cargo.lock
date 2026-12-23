@@ -1502,6 +1502,7 @@ dependencies = [
  "melvor-ocr",
  "melvor-window",
  "regex",
+ "serde",
  "tracing",
 ]
 

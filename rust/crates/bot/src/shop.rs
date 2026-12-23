@@ -62,6 +62,9 @@ pub struct ShopState {
     /// "category|name|skill|level" -> prices read so far.
     #[serde(default)]
     pub catalog: BTreeMap<String, PriceVotes>,
+    /// The upgrades of the last look, prices voted: without them the Shop tab was empty for an hour after a restart.
+    #[serde(default)]
+    pub entries: Vec<ShopEntry>,
     /// Upgrade -> when buying it did not go through (rests 4 h). Python keeps this in memory only.
     #[serde(default)]
     pub failed: BTreeMap<String, f64>,
@@ -89,8 +92,6 @@ pub struct ShopRun {
     pub goals_at: f64,
     /// Gold as the last look at the Shop agreed on.
     pub gold: Option<i64>,
-    /// The upgrades of the last look, prices voted.
-    pub entries: Vec<ShopEntry>,
     /// A priority upgrade is not affordable yet: nothing below it is bought.
     pub saving: bool,
     saving_logged: f64,
@@ -697,7 +698,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             if let Some(&(_, gap, i)) = short.iter().min_by_key(|s| (s.0, s.1)) {
                 let name = entries[i].name.clone();
                 if gap as f64 <= self.sub_num("sell", "max_gap", 20000.0) && self.sell_for(gap, &name)? >= gap {
-                    self.shop.entries = entries;
+                    self.rs.shop.entries = entries;
                     return self.read_shop(true, false); // the gold is there now: buy it
                 }
             }
@@ -734,7 +735,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 info!("shop: saving for {}", names.join(", "));
             }
         }
-        self.shop.entries = entries.clone();
+        self.rs.shop.entries = entries.clone();
+        self.save_state();
         if wanted.is_empty() || !buy {
             return Ok(());
         }
@@ -1165,6 +1167,14 @@ mod tests {
         assert_eq!(shop_rank(&entry("Combat Upgrades", "Auto Eat 2", &[]), true), 1);
         assert_eq!(shop_rank(&entry("Combat Upgrades", "Auto Eat 2", &[]), false), 2);
         assert_eq!(shop_rank(&entry("Mining", "Pickaxe", &[]), false), 2);
+    }
+
+    #[test]
+    fn the_last_look_survives_a_restart() {
+        let state = ShopState { entries: vec![entry("Mining", "Big Pickaxe", &[(30_000, 90_000)])], ..Default::default() };
+        let back: ShopState = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(back.entries, state.entries);
+        assert!(serde_json::from_str::<ShopState>("{}").unwrap().entries.is_empty(), "an older state file");
     }
 
     #[test]
