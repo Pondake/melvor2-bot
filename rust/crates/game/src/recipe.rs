@@ -116,6 +116,9 @@ impl Default for RecipeMemory {
 }
 
 /// Lines with the icon scraps in front taken off ("0 Trout" -> "Trout"), same place.
+/// Left edge of the names in the two card columns, as a share of the frame's width.
+const POTION_COLUMNS: [f64; 2] = [0.301, 0.4535];
+
 /// The tier code of a potion the way OCR may read it: "Magic Potion PI-A" gives "1A"; None without one.
 pub fn potion_tier(name: &str) -> Option<String> {
     let m = POTION_TIER.find(name.trim())?;
@@ -378,8 +381,88 @@ impl<S: FrameSource> Game<S> {
         Ok(out)
     }
 
+    /// The arrow at the right end of a section's black bar ("Magic Potion"): Some(true) = collapsed ("<"),
+    /// Some(false) = open ("v"), None = this line is no section bar.
+    fn section_collapsed(&mut self, img: &RgbImage, line: &Line) -> Result<Option<bool>> {
+        let (w, h) = (img.width() as i32, img.height() as i32);
+        let (p10, p16) = (self.px(10.0)?, self.px(18.0)?);
+        let (cy, at) = (line.cy(), |f: f64| (w as f64 * f) as i32);
+        if cy - p16 < 0 || cy + p16 >= h || line.x + line.w > at(0.49) {
+            return Ok(None);
+        }
+        let min = |x: i32, y: i32| *img.get_pixel(x as u32, y as u32).0.iter().min().unwrap();
+        let max = |x: i32, y: i32| *img.get_pixel(x as u32, y as u32).0.iter().max().unwrap();
+        // The bar is pure black, a card is dark grey.
+        let (mut black, mut all) = (0, 0);
+        for y in cy - p10..cy + p10 {
+            for x in at(0.49)..at(0.53) {
+                all += 1;
+                black += i32::from(max(x, y) <= 10);
+            }
+        }
+        if black * 10 < all * 8 {
+            return Ok(None);
+        }
+        let lit: Vec<(i32, i32)> =
+            (cy - p16..cy + p16).flat_map(|y| (at(0.547)..at(0.572)).map(move |x| (x, y))).filter(|&(x, y)| min(x, y) > 200).collect();
+        let span = |v: Vec<i32>| v.iter().max().zip(v.iter().min()).map_or(0, |(a, b)| a - b + 1);
+        let (sw, sh) = (span(lit.iter().map(|p| p.0).collect()), span(lit.iter().map(|p| p.1).collect()));
+        Ok((lit.len() >= 15 && sw.max(sh) <= self.px(30.0)?).then_some(sh > sw))
+    }
+
+    /// The potion cards under the open sections that the page read missed, each name read on its own: the read of the
+    /// whole list left out a full row ("Mining Potion P1-A" and "P2-A") at every scale.
+    fn missed_potions(&mut self, lines: &[Line]) -> Result<Vec<Line>> {
+        let img = self.frame()?;
+        let w = img.width() as f64;
+        let mut heads: Vec<Line> = Vec::new();
+        for ln in named(lines).into_iter().filter(|l| l.text.trim_end().ends_with("Potion")) {
+            if let Some(collapsed) = self.section_collapsed(&img, &ln)? {
+                heads.push(ln.clone());
+                if collapsed {
+                    heads.last_mut().unwrap().text.clear(); // only marks where the section above ends
+                }
+            }
+        }
+        heads.sort_by_key(Line::cy);
+        let (first, pitch, p14, p24, p8) = (self.px(56.0)?, self.px(114.0)?, self.px(16.0)?, self.px(28.0)?, self.px(8.0)?);
+        let mut out = Vec::new();
+        for (i, head) in heads.iter().enumerate().filter(|(_, h)| !h.text.is_empty()) {
+            let end = heads.get(i + 1).map_or(img.height() as i32 - pitch, Line::cy);
+            for row in 0..3 {
+                let cy = head.cy() + first + row * pitch;
+                if cy + p24 > end {
+                    break;
+                }
+                for col in POTION_COLUMNS {
+                    let x = (w * col) as i32;
+                    if lines.iter().any(|l| (l.cy() - cy).abs() < p14 && (l.x - x).abs() < p24) {
+                        continue; // read, or a locked card
+                    }
+                    let (cw, ch) = ((w * 0.105) as i32, 2 * p14);
+                    for scale in [2.0, 3.0, 4.0] {
+                        let s = self.ocr_scale(scale)?;
+                        let read = self.ocr.read(&img, Some((x - p8, cy - p14, cw, ch)), s)?;
+                        let hit = read.into_iter().find(|l| {
+                            potion_tier(&l.text).is_some() && similar(&POTION_TIER.replace(l.text.trim(), ""), head.text.trim()) >= 0.85
+                        });
+                        if let Some(hit) = hit {
+                            out.push(hit);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     fn recipes_on_screen(&mut self, category: &str) -> Result<Vec<Recipe>> {
-        let lines = self.read_union(0.24, 0.12, 0.57, 0.95)?;
+        let mut lines = self.read_union(0.24, 0.12, 0.57, 0.95)?;
+        let missed = self.missed_potions(&lines)?;
+        lines.extend(missed);
+        let columns = POTION_COLUMNS.map(|c| (self.frame().map_or(0, |f| f.width()) as f64 * c) as i32);
+        let p12 = self.px(14.0)?;
         let (p40, p11, p14, p300) = (self.px(40.0)?, self.px(11.0)?, self.px(14.0)?, self.px(300.0)?);
         let mut order: Vec<&Line> = lines.iter().collect();
         order.sort_by_key(|l| (py_round(l.cy() as f64 / p40 as f64), l.cx()));
@@ -399,7 +482,13 @@ impl<S: FrameSource> Game<S> {
                 continue;
             }
             // Locked cards and section headers have no count.
-            let Some((have, need)) = self.count_below(&lines, name)? else { continue };
+            let (have, need) = match self.count_below(&lines, name)? {
+                Some(count) => count,
+                // A card with its tier in a card's own place is unlocked, also when its count does not read ("3K / 1"
+                // on the green card of Melee Potion): the save knows what is there.
+                None if potion_tier(&text).is_some() && columns.iter().any(|c| (name.x - c).abs() <= p12) => (1, 1),
+                None => continue,
+            };
             // "111 +3": the bar icon reads as "111"; the nearest badge to the right is this card's.
             let badge = lines
                 .iter()
@@ -421,7 +510,12 @@ impl<S: FrameSource> Game<S> {
     /// A recipe card by name. At small UI scales a long name wraps ("Headless" / "Arrows") and is read
     /// whole one time and cut the next: a card whose name starts with the other counts too.
     fn find_card(&mut self, name: &str) -> Result<Option<Line>> {
-        let mut lines = named(&self.read_union(0.24, 0.12, 0.62, 0.95)?);
+        let mut lines = self.read_union(0.24, 0.12, 0.62, 0.95)?;
+        if potion_tier(name).is_some() {
+            let missed = self.missed_potions(&lines)?;
+            lines.extend(missed);
+        }
+        let mut lines = named(&lines);
         lines.retain(|ln| same_tier(&ln.text, name));
         if let Some(hit) = find_where(&lines, name, 0.85, |ln| same_item(&ln.text, name, 0.85)) {
             return Ok(Some(hit.clone()));
@@ -446,6 +540,24 @@ impl<S: FrameSource + InputTarget> Game<S> {
         Ok(())
     }
 
+    /// Open every collapsed section on screen; the game remembers them. A click on the name of a section closes it: the
+    /// Magic, Resilience and Cooking Potion were out of sight for days after the bot took their bars for cards.
+    fn open_sections(&mut self, skill: &str) -> Result<()> {
+        let lines = named(&self.read_union(0.24, 0.12, 0.57, 0.95)?);
+        let img = self.frame()?;
+        let mut closed = Vec::new();
+        for ln in lines {
+            if self.section_collapsed(&img, &ln)? == Some(true) && !closed.iter().any(|c: &Line| (c.cy() - ln.cy()).abs() < ln.h) {
+                closed.push(ln);
+            }
+        }
+        closed.sort_by_key(|l| std::cmp::Reverse(l.cy())); // bottom first: the positions above stay
+        for head in &closed {
+            self.click(head, &format!("{skill}: open section {}", head.text.trim()), 0.6, false)?;
+        }
+        Ok(())
+    }
+
     /// Unlocked recipes of one category (page open) with the first ingredient's have / need.
     pub fn category_recipes(&mut self, skill: &str, category: &str) -> Result<Vec<Recipe>> {
         if let Some(cat) = find(&self.read_union(0.10, 0.08, 0.335, 0.96)?, category, 0.85).cloned() {
@@ -454,6 +566,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
             debug!("{skill}: category {category} not found");
             return Ok(Vec::new());
         }
+        self.open_sections(skill)?;
         let mut recipes = self.recipes_on_screen(category)?;
         if recipes.is_empty() {
             // Collapsible sections ("Elemental Runes" under Standard Runes) show no card when collapsed.
@@ -476,14 +589,23 @@ impl<S: FrameSource + InputTarget> Game<S> {
         }
         // Long categories go on below the fold: scroll once and add what shows up, then scroll back so the
         // first cards are where `create_recipe` looks.
-        self.scroll_recipes(-6, 0.5)?;
-        let more: Vec<Recipe> = self.recipes_on_screen(category)?;
-        self.scroll_recipes(6, 0.4)?;
-        let seen: BTreeSet<String> = recipes.iter().map(|r| r.name.clone()).collect();
-        recipes.extend(more.into_iter().filter(|r| !seen.contains(&r.name)).map(|mut r| {
-            r.below = true;
-            r
-        }));
+        let mut down = 0;
+        for _ in 0..4 {
+            self.scroll_recipes(-6, 0.5)?;
+            down += 6;
+            self.open_sections(skill)?;
+            let more: Vec<Recipe> = self.recipes_on_screen(category)?;
+            let seen: BTreeSet<String> = recipes.iter().map(|r| r.name.clone()).collect();
+            let before = recipes.len();
+            recipes.extend(more.into_iter().filter(|r| !seen.contains(&r.name)).map(|mut r| {
+                r.below = true;
+                r
+            }));
+            if recipes.len() == before {
+                break;
+            }
+        }
+        self.scroll_recipes(down, 0.4)?;
         drop_untiered(&mut recipes);
         Ok(recipes)
     }
@@ -516,7 +638,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         }
         // Not on screen: below the fold, or above it (the list keeps the scroll of the last survey).
         let mut card = self.find_card(&recipe.name)?;
-        for notches in [-6, 12] {
+        for notches in [-6, -6, -6, 30] {
             if card.is_some() {
                 break;
             }
@@ -939,6 +1061,37 @@ impl<S: FrameSource + InputTarget> Game<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Frames of 2026-12-24: Magic, Resilience and Cooking Potion collapsed, the count of Melee and the row of Mining
+    /// not read by the page read.
+    #[test]
+    fn potion_sections_and_missed_cards() {
+        let open = |f: &str| {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(f);
+            Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap()
+        };
+        let closed = |g: &mut Game<melvor_window::ImageSource>| -> Vec<String> {
+            let lines = named(&g.read_union(0.24, 0.12, 0.57, 0.95).unwrap());
+            let img = g.frame().unwrap();
+            lines.iter().filter(|l| g.section_collapsed(&img, l).unwrap() == Some(true)).map(|l| l.text.trim().to_string()).collect()
+        };
+        let names = |g: &mut Game<melvor_window::ImageSource>| -> Vec<String> {
+            let tidy = |r: &Recipe| format!("{} {}", POTION_TIER.replace(&r.name, ""), potion_tier(&r.name).unwrap_or_default());
+            let mut v: Vec<String> = g.recipes_on_screen("Potions").unwrap().iter().map(tidy).collect();
+            v.sort();
+            v
+        };
+        let mut g = open("potions_combat.png");
+        let shut = closed(&mut g);
+        assert!(shut.len() == 2 && shut[0].ends_with("Magic Potion") && shut[1].ends_with("Resilience Potion"), "{shut:?}");
+        assert_eq!(names(&mut g), ["Melee Potion 1A", "Ranged Potion 1A", "Slayer Potion 1A", "Slow Potion 1A"]);
+        let mut g = open("potions_skilling.png");
+        assert_eq!(closed(&mut g), ["Cooking Potion"]);
+        let read = names(&mut g);
+        for n in ["Mining Potion 1A", "Mining Potion 2A", "Mining Potion 2B", "Woodcutting Potion 2A", "Fishing Potion 1A"] {
+            assert!(read.iter().any(|r| r == n), "{n} not in {read:?}");
+        }
+    }
 
     #[test]
     fn a_potion_card_has_the_same_tier() {

@@ -1083,6 +1083,11 @@ behaviour they describe holds for the Rust bot.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".
+- Potions sit in collapsible sections, a black bar with the potion's name and an arrow ("v" open, "<" closed): a click
+  on the bar closes it and the game remembers that. Magic, Resilience and Cooking Potion were closed that way.
+  `open_sections` opens what is closed before every read, `missed_potions` reads each card slot under an open bar on its
+  own (the page read left out Mining Potion P1-A and P2-A), and a potion card whose count does not read still counts:
+  the ingredient check against the save decides. Test frames: `fixtures/potions_*.png`.
 - Tested live: Mining, Woodcutting (Cut), Astrology (Select + Study), Fishing spot choice,
   Farming harvest, plant and water, Cooking (Create), Firemaking, Fletching, Runecrafting,
   equipping food from the bank, Thieving with the Eat click, Combat, opening Bird Nests, buying
