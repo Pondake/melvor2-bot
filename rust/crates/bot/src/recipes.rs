@@ -487,6 +487,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let other_potion = all_potions && is_other_potion(&detail, &r.name, on_page.iter().map(String::as_str));
             if other_potion {
                 info!("{skill}: Create for {} but {detail} runs - taken as not started", r.name);
+                // Left running, 726 Prayer Potions came in while the bot went on with the list.
+                self.g.stop_creating(skill)?;
             }
             if now_doing.as_deref() == Some(skill) && !other_potion {
                 self.target_name = r.name.clone();

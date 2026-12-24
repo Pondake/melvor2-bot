@@ -58,7 +58,9 @@ impl<S: FrameSource> Game<S> {
         let out_head = lines
             .iter()
             .find(|l| similar(l.text.trim(), "Output") >= 0.9 && first_table.is_some_and(|t| l.cy() > t + p20))
-            .map(|l| l.cy());
+            .map(|l| l.cy())
+            // "Output" not read: the second table is the output all the same.
+            .or_else(|| tables.iter().find(|t| first_table.is_some_and(|f| t.cy() > f + p20)).map(|t| t.cy()));
         let mut result = RecipeIo { output: 1, ..Default::default() };
         result.seconds = lines.iter().find_map(|l| SECONDS.captures(&l.text)).and_then(|m| m[1].replace(',', ".").parse().ok());
         let Some(table_cy) = first_table else { return Ok(result) };

@@ -119,7 +119,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             info!("make: {item} not found in {skill} > {category}");
             return Ok(false);
         };
-        let io = self.g.recipe_io()?;
+        let mut io = self.g.recipe_io()?;
+        if let Some(own) = io.inputs.keys().find(|k| k.eq_ignore_ascii_case(item)).cloned() {
+            // The output row taken for an ingredient: "Earth Rune needs 1080 more Earth Rune", and none was made.
+            let (qty, _) = io.inputs.remove(&own).unwrap_or((1, 0));
+            io.output = io.output.max(qty);
+        }
         let output = io.output.max(1);
         let makes = (amount + output - 1) / output; // each make gives `output` pieces
         let mut seen: Vec<String> = Vec::new();
