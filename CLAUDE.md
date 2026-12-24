@@ -1108,6 +1108,9 @@ behaviour they describe holds for the Rust bot.
   its longer form, so `same_item` says no.
 - The auto-eat line is 25% of max HP, but the bar reads it a few HP off (154 or 157 of 630), so Mangrove Mantis (max hit
   140, limit 0.9x the line) was too strong in one turn and fine in the next. `exact_auto_line` rounds to whole 5% shares.
+- UI scale changed while the bot ran (2026-12-24, 0.744 to 0.915): the scale was measured every 10 minutes, so for minutes
+  every bank search clicked beside the items and Adamant Platelegs and Rune Gloves were smithed again. It is measured every
+  minute now (`SCALE_SECONDS`). The bank counter ran into the gold beside it ("322 / 770 783.6K" as 770783, `bank_pair`).
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

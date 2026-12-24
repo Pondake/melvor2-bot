@@ -114,6 +114,7 @@ re!(WORD_SPLIT, r"[\s|]+");
 re!(LEADING_NON_ALPHA, r"^[^A-Za-z]+");
 re!(DIGIT, r"\d");
 re!(BANK_PAIR, r"(\d+)\s*/\s*(\d+)");
+re!(GOLD_TAIL, r"\s+[\d.,]+\s?[KMB]\b.*$");
 re!(BANK_PAIR_LOOSE, r"^\D{0,3}(\d+)\s*/\s*(\d+)$");
 re!(LEVEL_WORD, r"Leve[l1I]\s?(\d{1,3})");
 re!(RATE, r"(?i)([+-])\s*(\d[\d ,]*)(?:[.,]\d\d)?\s*/\s*hr");
@@ -127,6 +128,19 @@ fn best_skill(word: &str) -> (f64, &'static str) {
 
 fn alnum_count(s: &str) -> usize {
     s.chars().filter(|c| c.is_ascii_alphanumeric()).count()
+}
+
+/// The UI scale is measured again after this long. The user can change it at any time; at ten minutes the bot clicked with
+/// the old scale all that time, and gear in the bank was "not found" and smithed again. One measurement takes about 0.1 s.
+const SCALE_SECONDS: f64 = 60.0;
+
+/// "322 / 770" under Bank. At a larger UI scale the gold beside it is in the same line: "322 / 770 783.6K" was read as a
+/// bank of 770783 slots.
+fn bank_pair(text: &str) -> Option<(u64, u64)> {
+    let squeezed = GOLD_TAIL.replace(text, "").replace(' ', "");
+    let m = BANK_PAIR.captures(&squeezed)?;
+    let (used, total) = (m[1].parse::<u64>().ok()?, m[2].parse::<u64>().ok()?);
+    (used <= total && total < 10_000).then_some((used, total)) // "773 / 295" was a misread 223
 }
 
 pub struct Game<S: FrameSource> {
@@ -200,7 +214,7 @@ impl<S: FrameSource> Game<S> {
     /// measurement has worked. Before that: client width / `REF_WIDTH`.
     pub fn ui(&mut self) -> Result<f64> {
         let size = self.win.raw.size()?;
-        let fresh = self.scale_at.is_some_and(|t| t.elapsed().as_secs_f64() < 600.0);
+        let fresh = self.scale_at.is_some_and(|t| t.elapsed().as_secs_f64() < SCALE_SECONDS);
         if self.scale != 0.0 && self.scale_size == size && fresh {
             return Ok(self.scale);
         }
@@ -420,13 +434,9 @@ impl<S: FrameSource> Game<S> {
 
         let (mut used, mut total) = (None, None);
         for ln in self.ocr.read(&img, Some(((w * 0.20) as i32, top_y, (w * 0.10) as i32, top_h)), s_top)? {
-            let squeezed = ln.text.replace(' ', "");
-            if let Some(m) = BANK_PAIR.captures(&squeezed)
-                && let (Ok(a), Ok(b)) = (m[1].parse::<u64>(), m[2].parse::<u64>())
-                    && a <= b {
-                        // "773 / 295" was a misread 223
-                        (used, total) = (Some(a), Some(b));
-                    }
+            if let Some((a, b)) = bank_pair(&ln.text) {
+                (used, total) = (Some(a), Some(b));
+            }
         }
         if used.is_none() {
             // The small strip came back empty: read the whole stretch of the top bar.
@@ -515,5 +525,18 @@ impl<S: FrameSource> Game<S> {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bank_counter_leaves_out_the_gold() {
+        assert_eq!(bank_pair("322 / 770 783.6K"), Some((322, 770)));
+        assert_eq!(bank_pair("322 / 770 1.2M"), Some((322, 770)));
+        assert_eq!(bank_pair("3 22 / 7 70"), Some((322, 770)));
+        assert_eq!((bank_pair("322 / 770783"), bank_pair("773 / 295"), bank_pair("Bank")), (None, None, None));
     }
 }

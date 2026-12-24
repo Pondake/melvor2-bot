@@ -894,7 +894,7 @@ fn exact_auto_line(read: i64, hp_max: i64) -> i64 {
     }
     let share = read as f64 / hp_max as f64;
     let round = (share * 20.0).round() / 20.0;
-    if round > 0.0 && (share - round).abs() <= 0.01 { (hp_max as f64 * round + 1e-6).floor() as i64 } else { read }
+    if round > 0.0 && (share - round).abs() <= 0.015 { (hp_max as f64 * round + 1e-6).floor() as i64 } else { read }
 }
 
 #[cfg(test)]
@@ -903,7 +903,7 @@ mod tests {
 
     #[test]
     fn the_auto_eat_line_is_a_round_share() {
-        assert_eq!([154, 157, 160].map(|a| exact_auto_line(a, 630)), [157, 157, 157]);
+        assert_eq!([151, 154, 157, 160].map(|a| exact_auto_line(a, 630)), [157; 4]);
         assert_eq!((exact_auto_line(143, 580), exact_auto_line(139, 560)), (145, 140));
         assert_eq!((exact_auto_line(170, 630), exact_auto_line(5, 630), exact_auto_line(98, 0)), (170, 5, 98));
     }
