@@ -1092,6 +1092,9 @@ behaviour they describe holds for the Rust bot.
   one per make; no step or supply makes Earth Runes, so the potion was left out for good. The all-potions step now
   crafts the runes first when runes are all a potion lacks (`craft_potion_runes`, 40 at a time). Other ingredients
   (Mithril Arrows for Ranged Potion) are not made for a potion.
+- Crop picker grid (2026-12-24): the icons sit at a fixed place in the plot, but the "Product:" label they are counted from
+  sits 112 reference px further right on tabs without a "Compost:" picker (Flowers, Compost Bins). The flower scan began
+  at the second icon and never saw Sunflower. `picker_grid` corrects for it; frames: `fixtures/picker_*.png`.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

@@ -58,7 +58,10 @@ pub const FARM_TABS: &[&str] = &["Allotments", "Herbs", "Trees", "Flowers", "Orc
 /// edge; the icon grid opens below it, 4 wide.
 pub const PICKER_SELECT_DX: f64 = 150.0;
 /// First icon dx, dy from Select; column and row step.
-pub const PICKER_GRID: (f64, f64, f64, f64) = (-103.0, 89.0, 103.0, 104.0);
+pub const PICKER_GRID: (f64, f64, f64, f64) = (-84.0, 84.0, 92.0, 92.0);
+/// Without a "Compost:" picker beside it (Flowers, Compost Bins) the "Product:" label sits this much further right in the
+/// header, while the grid stays where it is.
+const PICKER_NO_COMPOST_DX: f64 = 112.0;
 /// Compost picker: Select sits this far right of the plot's "Product:" label.
 pub const COMPOST_SELECT_DX: f64 = 379.0;
 /// First tile dx from "Product:", dy; column and row step.
@@ -641,7 +644,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     }
                     if plants.iter().any(|btn| head.x <= btn.cx() && btn.cx() <= head.x + p390 && btn.cy() > head.cy()) {
                         picked.insert((head.x, head.cy()));
-                        match self.choose_crop(&head, &current) {
+                        match self.choose_crop(&head, &current, &lines) {
                             Ok(Some(crop)) if crop != current => done.switched.push(crop),
                             Ok(Some(_)) => {}
                             Ok(None) => {
@@ -726,20 +729,30 @@ impl<S: FrameSource + InputTarget> Game<S> {
         Ok(())
     }
 
+    /// Where the first icon of the product picker sits under the plot header `head`, and the column and row step.
+    ///
+    /// Counted from the label alone, the scan of the Flowers tab began at the second icon: Sunflower (6 seeds) was never
+    /// seen and the flower plot stood empty as "nothing to plant".
+    fn picker_grid(&mut self, head: &Line, lines: &[Line]) -> Result<(f64, f64, f64, f64)> {
+        let (p12, p330) = (self.px(12.0)?, self.px(330.0)?);
+        let compost = lines.iter().any(|ln| {
+            ln.text.contains("Compost") && (ln.cy() - head.cy()).abs() < p12 && head.x <= ln.x + ln.w && ln.x < head.x + p330
+        });
+        let shift = if compost { 0 } else { self.px(PICKER_NO_COMPOST_DX)? };
+        let x = head.x + self.px(PICKER_SELECT_DX)? + self.px(PICKER_GRID.0)? - shift;
+        let y = head.cy() + self.px(PICKER_GRID.1)?;
+        Ok((x as f64, y as f64, self.px(PICKER_GRID.2)? as f64, self.px(PICKER_GRID.3)? as f64))
+    }
+
     /// Real mouse: open the plot's product picker, read every unlocked crop and pick the one with the
     /// smallest stock among those with enough seeds. Returns the crop now chosen, or None.
     ///
     /// The product picker ignores background input (a posted click selects nothing, a posted hover shows
     /// no tooltip). The crops keep a stockpile each: the plot moves on to the next crop whenever that one
     /// can be planted, and stays on what it has when nothing else can.
-    pub fn choose_crop(&mut self, head: &Line, current: &str) -> Result<Option<String>> {
+    pub fn choose_crop(&mut self, head: &Line, current: &str, lines: &[Line]) -> Result<Option<String>> {
         let (sx, sy) = ((head.x + self.px(PICKER_SELECT_DX)?) as f64, head.cy() as f64);
-        let (dx0, dy0, step_x, step_y) = (
-            self.px(PICKER_GRID.0)? as f64,
-            self.px(PICKER_GRID.1)? as f64,
-            self.px(PICKER_GRID.2)? as f64,
-            self.px(PICKER_GRID.3)? as f64,
-        );
+        let (x0, y0, step_x, step_y) = self.picker_grid(head, lines)?;
         // (tooltip, where its icon sits)
         let mut crops: Vec<(CropTip, (f64, f64))> = Vec::new();
         let mut m = self.win.real_mouse()?;
@@ -748,7 +761,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         let mut open = false;
         for _ in 0..2 {
             m.click(sx, sy, Duration::from_millis(800))?;
-            let (x, y) = (sx + dx0, sy + dy0);
+            let (x, y) = (x0, y0);
             m.hover(x, y, Duration::from_millis(600))?;
             open = match self.crop_tooltip(x, y)? {
                 Some(CropTip::Locked(_)) => true,
@@ -768,7 +781,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         'grid: for row in 0..3 {
             // three rows show without scrolling; crops unlock in this order
             for col in 0..4 {
-                let (x, y) = (sx + dx0 + col as f64 * step_x, sy + dy0 + row as f64 * step_y);
+                let (x, y) = (x0 + col as f64 * step_x, y0 + row as f64 * step_y);
                 m.hover(x, y, Duration::from_millis(600))?;
                 let mut tip = self.crop_tooltip(x, y)?;
                 if tip.is_none() {
@@ -984,6 +997,22 @@ mod tests {
         assert!(is_action_button("Water L", "Water"));
         assert!(!is_action_button("pls water me", "Water"));
         assert!(is_action_button("Hold to Buy Plot", "Buy Plot"));
+    }
+
+    /// Live frames of 2026-12-24 with the picker open: the first icon is at 472..476, 353 in both, 80 px apart, though
+    /// the "Product:" label of the flower plot sits 97 px further right.
+    #[test]
+    fn the_picker_scan_starts_at_the_first_icon() {
+        for name in ["picker_herbs", "picker_flowers"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("fixtures/{name}.png"));
+            let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+            let lines = g.farm_lines().unwrap();
+            let heads = g.plot_headers(&lines).unwrap();
+            let (x, y, step_x, step_y) = g.picker_grid(&heads[0].0, &lines).unwrap();
+            for (at, icon) in [(x, 474.0), (x + 3.0 * step_x, 713.0), (y, 353.0), (y + step_y, 433.0)] {
+                assert!((at - icon).abs() < 15.0, "{name}: {at} for {icon}");
+            }
+        }
     }
 
     #[test]
