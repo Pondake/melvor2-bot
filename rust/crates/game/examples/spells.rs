@@ -26,8 +26,8 @@ fn main() -> Result<()> {
     let mut g = Game::new(ImageSource::open(args.first().context("frame")?.as_ref())?)?;
     println!("ui scale: {:.3}", g.ui()?);
     let px = g.px_fn()?;
-    println!("combat style: {:?}", style_from_lines(&g.read_union(0.24, 0.18, 0.40, 0.32)?, &px));
-    let lines = g.read_union(0.22, 0.16, 0.42, 0.34)?;
+    println!("combat style: {:?}", style_from_lines(&g.read_union(0.24, 0.18, 0.50, 0.32)?, &px));
+    let lines = g.read_union(0.22, 0.16, 0.50, 0.34)?;
     let Some(std) = lines.iter().find(|l| l.text.contains("Standard")).map(|l| words_only(l, "Standard")) else { return Ok(()) };
     println!("button {:?} at x {} w {}", std.text, std.x, std.w);
     let img = g.snap()?;

@@ -1111,6 +1111,8 @@ behaviour they describe holds for the Rust bot.
 - UI scale changed while the bot ran (2026-12-24, 0.744 to 0.915): the scale was measured every 10 minutes, so for minutes
   every bank search clicked beside the items and Adamant Platelegs and Rune Gloves were smithed again. It is measured every
   minute now (`SCALE_SECONDS`). The bank counter ran into the gold beside it ("322 / 770 783.6K" as 770783, `bank_pair`).
+- At UI scale 0.915 the middle panel of the Combat page reaches 0.48 of the width: "Combat Style" and "Standard Spells" were cut
+  off (reads ended at 0.40 and 0.42), so no spell could have been picked. Those reads go to 0.50 now.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

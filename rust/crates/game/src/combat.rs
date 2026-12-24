@@ -383,7 +383,7 @@ impl<S: FrameSource> Game<S> {
     /// The stance named in Offensive Stats ("Attack Stance  Block"); the name can be a line of its own
     /// right of the label.
     pub fn current_stance(&mut self) -> Result<Option<String>> {
-        let lines = self.read_union(0.25, 0.15, 0.45, 0.70)?;
+        let lines = self.read_union(0.25, 0.15, 0.50, 0.70)?;
         let Some(head) = lines.iter().find(|ln| ln.text.contains("Attack Stance")) else { return Ok(None) };
         if let Some(name) = stance_in_line(&head.text) {
             return Ok(Some(name));
@@ -574,14 +574,14 @@ impl<S: FrameSource + InputTarget> Game<S> {
     /// opened when another tab shows). None when it is not read.
     pub fn combat_style(&mut self) -> Result<Option<String>> {
         let px = self.px_fn()?;
-        if let Some(style) = style_from_lines(&self.read_union(0.24, 0.18, 0.40, 0.32)?, &px) {
+        if let Some(style) = style_from_lines(&self.read_union(0.24, 0.18, 0.50, 0.32)?, &px) {
             return Ok(Some(style));
         }
         let lines = self.read_union(0.10, 0.10, 0.26, 0.40)?;
         let Some(head) = loadout_head(&lines, &px).cloned() else { return Ok(None) };
         let tab = Line { text: "stats tab".into(), x: head.cx() + px(STATS_TAB_DX - 8.0), y: head.cy() - px(8.0), w: px(16.0), h: px(16.0) };
         self.click(&tab, "combat stats tab", 0.8, false)?;
-        Ok(style_from_lines(&self.read_union(0.24, 0.18, 0.40, 0.32)?, &px))
+        Ok(style_from_lines(&self.read_union(0.24, 0.18, 0.50, 0.32)?, &px))
     }
 
     /// The monster's "Max Hit" in its stats panel on the right. None while the next one spawns ("-").
@@ -592,7 +592,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
 
     /// The "Standard Spells" button of the Magic Spells tab, when that tab shows.
     fn standard_spells(&mut self) -> Result<Option<Line>> {
-        let lines = self.read_union(0.22, 0.16, 0.42, 0.34)?;
+        let lines = self.read_union(0.22, 0.16, 0.50, 0.34)?;
         Ok(lines.into_iter().find(|ln| similar(ln.text.trim(), "Standard Spells") >= 0.8).map(|ln| words_only(&ln, "Standard")))
     }
 
