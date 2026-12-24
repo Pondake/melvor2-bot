@@ -716,8 +716,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let Some(path) = melvor_save::find_save() else { return };
         match melvor_save::Save::load(&path) {
             Ok(save) => {
-                for (skill, level) in save.skill_levels() {
-                    self.levels.insert(skill, level);
+                let levels = save.skill_levels();
+                let gained = levels_gained(&self.levels, &levels);
+                self.levels.extend(levels);
+                for text in gained {
+                    self.event("level", &text);
                 }
                 let (version, known) = (save.header.version, save.version_known());
                 self.save = Some(save);
@@ -1706,9 +1709,29 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 }
 
+/// Journal lines for the levels that went up since the last save. A skill not seen before (the first save after a start)
+/// gives none.
+fn levels_gained<'a>(old: &BTreeMap<String, u32>, new: impl IntoIterator<Item = &'a (String, u32)>) -> Vec<String> {
+    new.into_iter()
+        .filter_map(|(skill, level)| {
+            let was = *old.get(skill)?;
+            let jump = if *level > was + 1 { format!(" (was {was})") } else { String::new() };
+            (*level > was).then(|| format!("{skill} level {level}{jump}"))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_level_gained_is_a_journal_line() {
+        let old = BTreeMap::from([("Magic".to_string(), 57), ("Attack".to_string(), 44), ("Mining".to_string(), 77)]);
+        let new = [("Magic".to_string(), 58), ("Attack".to_string(), 46), ("Mining".to_string(), 77), ("Fishing".to_string(), 50)];
+        assert_eq!(levels_gained(&old, &new), ["Magic level 58", "Attack level 46 (was 44)"]);
+        assert!(levels_gained(&BTreeMap::new(), &new).is_empty());
+    }
 
     fn step(json: &str) -> Step {
         serde_json::from_str(json).unwrap()

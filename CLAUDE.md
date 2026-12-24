@@ -1098,6 +1098,8 @@ behaviour they describe holds for the Rust bot.
 - Plot prices (2026-12-24): a farm tab can have several plots for sale at once, and `plot_price` gave whichever OCR line
   came first (Trees: 6,500,000 for 400,000). It takes the cheapest now. The Rust bot only shows these prices: buying
   farm plots (`buy_plot`) was never wired up there.
+- Levels in the journal (2026-12-24): the window counted "levels gained" and had a filter for them, but the Rust bot never
+  wrote a "level" event. `levels_gained` compares each save with the one before; the first save after a start gives none.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".
