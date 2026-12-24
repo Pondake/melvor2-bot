@@ -34,8 +34,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// The scarecrow and skill-gear part of the errand round. True when the bank was visited.
     pub(crate) fn gear_errand(&mut self) -> Result<bool> {
         let skill = self.current().skill.clone();
-        let fighting = self.status.as_ref().is_some_and(|s| matches!(s.skill.as_deref(), Some("Combat" | "Thieving")));
-        if matches!(skill.as_str(), "Thieving" | "Combat") || fighting {
+        if self.errands_must_wait() {
             return Ok(false);
         }
         let t = now();

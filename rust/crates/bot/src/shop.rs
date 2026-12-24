@@ -566,11 +566,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     }
 
     /// The errand round's Shop part: duplicates and spare food sold hourly, goals saved for, and a look at
-    /// the Shop every `shop.every_minutes`. Never during Thieving or Combat (they need their own page).
+    /// the Shop every `shop.every_minutes`. Never during Thieving or a fight (`errands_wait`).
     pub(crate) fn shop_errand(&mut self) -> Result<()> {
         let skill = self.current().skill.clone();
-        let fighting = self.status.as_ref().is_some_and(|s| matches!(s.skill.as_deref(), Some("Combat" | "Thieving")));
-        if matches!(skill.as_str(), "Thieving" | "Combat") || fighting {
+        if self.errands_must_wait() {
             return Ok(());
         }
         let t = now();

@@ -1080,6 +1080,9 @@ behaviour they describe holds for the Rust bot.
 - Shop tab: a tick (`shop.save_for`, by `upgrade_key`) buys that upgrade first and holds back every upgrade that costs
   the same currency (`spends_savings`), but only while gold, coins or a material is what it lacks. Bank space still goes
   first once the bank is full.
+- Long rounds (bank, Shop, sales, gear, quests, armour) wait only for Thieving and a running fight (`errands_wait`): they
+  also run at the start of a Combat turn, before the fight. With the rune goals reached the rotation was three Combat
+  steps in a row and the Shop was not read for over two hours.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

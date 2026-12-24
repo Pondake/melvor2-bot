@@ -53,11 +53,10 @@ static FIGHT: LazyLock<Regex> =
 
 impl<S: FrameSource + InputTarget> Bot<S> {
     /// The quest part of the errand round: every `quests.every_minutes` (20), never during Thieving or
-    /// Combat. True when the Quests page was visited.
+    /// a fight. True when the Quests page was visited.
     pub(crate) fn quest_errand(&mut self) -> Result<bool> {
         let skill = self.current().skill.clone();
-        let fighting = self.status.as_ref().is_some_and(|s| matches!(s.skill.as_deref(), Some("Combat" | "Thieving")));
-        if matches!(skill.as_str(), "Thieving" | "Combat") || fighting || !self.sub_flag("quests", "enabled", true) {
+        if self.errands_must_wait() || !self.sub_flag("quests", "enabled", true) {
             return Ok(false);
         }
         let t = now();

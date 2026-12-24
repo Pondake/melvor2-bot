@@ -571,6 +571,12 @@ pub struct Bot<S: FrameSource + InputTarget> {
     potions_look: f64,
 }
 
+/// Thieving and a running fight need the bot on their own page: the long rounds (bank, Shop, gear, quests) wait. A Combat
+/// step whose fight has not started yet does not.
+fn errands_wait(step: &str, doing: Option<&str>) -> bool {
+    step == "Thieving" || matches!(doing, Some("Combat" | "Thieving"))
+}
+
 impl<S: FrameSource + InputTarget> Bot<S> {
     pub fn new(mut g: Game<S>, cfg: Config, ctl: Arc<Controls>, state_path: Option<PathBuf>) -> Self {
         let mut rs: RustState = state_path.as_ref().and_then(|p| melvor_store::load(p).ok()).unwrap_or_default();
@@ -1117,6 +1123,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         Ok(ok)
     }
 
+    /// Must the bank, Shop, gear and quest rounds wait? See `errands_wait`.
+    pub(crate) fn errands_must_wait(&self) -> bool {
+        errands_wait(&self.current().skill, self.status.as_ref().and_then(|s| s.skill.as_deref()))
+    }
+
     fn try_start(&mut self) -> Result<()> {
         self.skip_reason.clear();
         self.publish(); // a start can take minutes (potions are made in it): the window shows the new turn from here
@@ -1124,6 +1135,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         // the monsters of the rotation are too strong to leave alone.
         if self.current().skill == "Combat" && !self.fighting() {
             self.farm_errand()?;
+            // The other rounds too, at the start of a turn only: with the rune goals reached the rotation was three
+            // Combat steps in a row, and the Shop, the sales and the gear were not looked at for hours.
+            if now() - self.started_at < 120.0 {
+                self.shop_errand()?;
+                self.gear_errand()?;
+                self.quest_errand()?;
+                self.armour_errand()?;
+            }
         }
         if self.start_current()? {
             (self.failures, self.skips) = (0, 0);
@@ -1667,6 +1686,14 @@ mod tests {
 
     fn step(json: &str) -> Step {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn long_rounds_wait_for_a_running_fight_only() {
+        assert!(!errands_wait("Combat", None) && !errands_wait("Combat", Some("Herblore")));
+        assert!(errands_wait("Combat", Some("Combat")) && errands_wait("Mining", Some("Combat")));
+        assert!(errands_wait("Thieving", None) && errands_wait("Mining", Some("Thieving")));
+        assert!(!errands_wait("Mining", Some("Mining")));
     }
 
     #[test]

@@ -180,9 +180,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// The errand round's armour part: when a new tier is reached (or near) or every `armour.every_hours`.
     pub(crate) fn armour_errand(&mut self) -> Result<()> {
         let t = now();
-        let skill = self.current().skill.clone();
-        let busy = self.status.as_ref().is_some_and(|s| matches!(s.skill.as_deref(), Some("Combat" | "Thieving")));
-        if matches!(skill.as_str(), "Thieving" | "Combat") || busy || !self.armour_flag("enabled", true) {
+        if self.errands_must_wait() || !self.armour_flag("enabled", true) {
             return Ok(());
         }
         if t - self.armour.errand_at < self.num("errand_minutes", 10.0) * 60.0 {
