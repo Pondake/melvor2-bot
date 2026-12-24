@@ -593,11 +593,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.sell_spare()?;
             visited = true;
         }
-        let goals = self.cfg.rest.get("goals").and_then(Value::as_object).is_some_and(|g| !g.is_empty());
-        if goals && t - self.shop.goals_at >= self.num("goals_minutes", 30.0) * 60.0 {
-            self.shop.goals_at = t;
-            self.check_goals()?;
-            visited = true;
+        if !self.round_in_fight {
+            visited |= self.goals_round()?;
         }
         if t - self.rs.shop.read_at >= self.sub_num("shop", "every_minutes", 120.0) * 60.0 {
             self.read_shop(true, true)?;
@@ -607,6 +604,17 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.g.open_skill(&skill)?; // back to the activity's own page
         }
         Ok(())
+    }
+
+    /// The goals when due. Never beside a fight: it can smelt glass, which would end the fight.
+    pub(crate) fn goals_round(&mut self) -> Result<bool> {
+        let goals = self.cfg.rest.get("goals").and_then(Value::as_object).is_some_and(|g| !g.is_empty());
+        if !goals || now() - self.shop.goals_at < self.num("goals_minutes", 30.0) * 60.0 {
+            return Ok(false);
+        }
+        self.shop.goals_at = now();
+        self.check_goals()?;
+        Ok(true)
     }
 
     /// Ticked in the Shop tab (config `shop.save_for`, by `upgrade_key`).

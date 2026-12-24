@@ -543,6 +543,10 @@ pub struct Bot<S: FrameSource + InputTarget> {
     money: money::MoneyRun,
     /// The last look at the Quests page.
     quest_at: f64,
+    /// The Shop and gear rounds run beside this fight (`fight_may_wait`).
+    round_in_fight: bool,
+    /// The last fight looked at was too strong for them: they run before the next one instead.
+    rounds_blocked: bool,
     combat: combat::CombatRun,
     armour: armour::ArmourRun,
     ranged: ranged::RangedRun,
@@ -573,8 +577,9 @@ pub struct Bot<S: FrameSource + InputTarget> {
 
 /// Thieving and a running fight need the bot on their own page: the long rounds (bank, Shop, gear, quests) wait. A Combat
 /// step whose fight has not started yet does not.
-fn errands_wait(step: &str, doing: Option<&str>) -> bool {
-    step == "Thieving" || matches!(doing, Some("Combat" | "Thieving"))
+/// `beside`: this fight is weak enough to run on alone.
+fn errands_wait(step: &str, doing: Option<&str>, beside: bool) -> bool {
+    step == "Thieving" || doing == Some("Thieving") || (doing == Some("Combat") && !beside)
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -634,6 +639,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             gear: Default::default(),
             money: Default::default(),
             quest_at: 0.0,
+            round_in_fight: false,
+            rounds_blocked: false,
             combat: Default::default(),
             armour: Default::default(),
             ranged: Default::default(),
@@ -1125,7 +1132,20 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     /// Must the bank, Shop, gear and quest rounds wait? See `errands_wait`.
     pub(crate) fn errands_must_wait(&self) -> bool {
-        errands_wait(&self.current().skill, self.status.as_ref().and_then(|s| s.skill.as_deref()))
+        errands_wait(&self.current().skill, self.status.as_ref().and_then(|s| s.skill.as_deref()), self.round_in_fight)
+    }
+
+    /// The Shop and gear rounds beside a weak fight, on the farm's terms. At the start of a turn they left the character
+    /// idle for five minutes.
+    fn rounds_beside_fight(&mut self) -> Result<()> {
+        self.rounds_blocked = !self.fight_may_wait();
+        if self.rounds_blocked {
+            return Ok(());
+        }
+        self.round_in_fight = true;
+        let done = self.shop_errand().and_then(|()| self.gear_errand());
+        self.round_in_fight = false;
+        done.map(|_| ())
     }
 
     fn try_start(&mut self) -> Result<()> {
@@ -1138,8 +1158,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             // The other rounds too, at the start of a turn only: with the rune goals reached the rotation was three
             // Combat steps in a row, and the Shop, the sales and the gear were not looked at for hours.
             if now() - self.started_at < 120.0 {
-                self.shop_errand()?;
-                self.gear_errand()?;
+                if self.rounds_blocked {
+                    self.shop_errand()?;
+                    self.gear_errand()?;
+                }
+                if !self.errands_must_wait() {
+                    self.goals_round()?;
+                    self.fireflies_round()?;
+                }
                 self.quest_errand()?;
                 self.armour_errand()?;
             }
@@ -1381,8 +1407,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 self.run_from_fight()?;
                 return self.try_start();
             }
-            if self.fighting() {
-                self.farm_errand()?;
+            if self.fighting() && !self.farm_errand()? {
+                self.rounds_beside_fight()?;
             }
             return Ok(());
         }
@@ -1690,10 +1716,11 @@ mod tests {
 
     #[test]
     fn long_rounds_wait_for_a_running_fight_only() {
-        assert!(!errands_wait("Combat", None) && !errands_wait("Combat", Some("Herblore")));
-        assert!(errands_wait("Combat", Some("Combat")) && errands_wait("Mining", Some("Combat")));
-        assert!(errands_wait("Thieving", None) && errands_wait("Mining", Some("Thieving")));
-        assert!(!errands_wait("Mining", Some("Mining")));
+        assert!(!errands_wait("Combat", None, false) && !errands_wait("Combat", Some("Herblore"), false));
+        assert!(errands_wait("Combat", Some("Combat"), false) && errands_wait("Mining", Some("Combat"), false));
+        assert!(!errands_wait("Combat", Some("Combat"), true));
+        assert!(errands_wait("Thieving", None, true) && errands_wait("Mining", Some("Thieving"), true));
+        assert!(!errands_wait("Mining", Some("Mining"), false));
     }
 
     #[test]

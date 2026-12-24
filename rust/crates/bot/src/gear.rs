@@ -56,17 +56,24 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.check_gear()?;
             visited = true;
         }
-        if self.sub_flag("fireflies", "enabled", true)
-            && t - self.gear.fireflies_at >= self.sub_num("fireflies", "every_hours", 4.0) * 3600.0
-        {
-            self.gear.fireflies_at = t;
-            self.check_fireflies()?;
-            visited = true;
+        if !self.round_in_fight {
+            visited |= self.fireflies_round()?;
         }
         if visited {
             self.g.open_skill(&skill)?; // back to the activity's own page
         }
         Ok(visited)
+    }
+
+    /// The Fireflies in a Jar when due. Never beside a fight: making a jar would end the fight.
+    pub(crate) fn fireflies_round(&mut self) -> Result<bool> {
+        let every = self.sub_num("fireflies", "every_hours", 4.0) * 3600.0;
+        if !self.sub_flag("fireflies", "enabled", true) || now() - self.gear.fireflies_at < every {
+            return Ok(false);
+        }
+        self.gear.fireflies_at = now();
+        self.check_fireflies()?;
+        Ok(true)
     }
 
     /// Keep a scarecrow on the Farming Toolbelt against pests: equip one from the bank, or buy a stack
