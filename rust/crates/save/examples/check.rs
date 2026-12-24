@@ -13,5 +13,8 @@ fn main() -> Result<()> {
     println!("passes the check: {} levels, {} stacks, {} hp", save.header.total_level, save.bank()?.len(), save.hp()?);
     println!("food: {:?}, potion: {:?}", save.selected_food("Combat")?, save.combat_potion());
     println!("worn: {:?}", save.equipped()?);
+    for (skill, slot, item, n) in save.toolbelt() {
+        println!("toolbelt: {skill} {slot}: {item} x{n}");
+    }
     Ok(())
 }

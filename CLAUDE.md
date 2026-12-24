@@ -713,6 +713,8 @@ behaviour they describe holds for the Rust bot.
   comes from "Equip To: <Skill> Potion". A potion is used up, so when its slot holds the same potion
   ("Will Replace: Woodcutting Potion P1-A (1)", compared by `_potion_base`) the bot presses All and
   Equip To to add the whole stack; any other item in a taken slot stays the user's call.
+- "Equip To" puts on the amount the panel shows, often 1: a potion for an empty slot also goes through `equip_all` (All
+  first). `cargo run -p melvor-save --example check` lists the pieces in every Toolbelt slot.
 - Containers opened in the bank: `open_items.names`, `ALWAYS_OPEN` in `bot/main.py` (Small Survey
   Findings, from Hunting) and every learned item of kind "container".
 - UI scale changes move things apart: Hunting animal names sit up to ~260 px (reference) left of

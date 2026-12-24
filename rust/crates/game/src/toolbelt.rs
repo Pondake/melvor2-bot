@@ -241,7 +241,12 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 } else if potion && no_equip.iter().any(|n| same_potion(title, n)) {
                     // switched off in Settings > Potions
                 } else if equip && entry.stack >= 1 && !wearing && let Some(free) = free {
-                    g.click(&free.line, &format!("equip {title} in {skill} Utility {}", free.n), 0.8, true)?;
+                    // A potion goes on with the whole stack: Equip To takes the amount the panel happens to show, and
+                    // one Farming Potion went on while 51 stayed in the bank.
+                    let all = potion && g.equip_all(&entry, &free, panel, &format!("equip {title} in {skill} Potion"))?;
+                    if !all {
+                        g.click(&free.line, &format!("equip {title} in {skill} Utility {}", free.n), 0.8, true)?;
+                    }
                     entry.equipped = !g.dry_run;
                 } else if equip && entry.stack >= 1 && let Some(refill) = refill {
                     if g.equip_all(&entry, &refill, panel, &format!("top up {title} in {skill} Potion"))? {
