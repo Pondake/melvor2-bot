@@ -36,7 +36,8 @@ re!(FARMING_LEVEL, r"Farming Level\s*([\dIlO]+)");
 re!(TIP_NUMBER, r"^[\d,.Oo]+$");
 re!(NON_DIGIT, r"\D");
 re!(SEED_WORD, r"\bSeeds?\b");
-re!(NOT_TITLE, r"Input|Output|Qty|Have|Seed|options");
+// The plot's own "Waiting..." and "No Compost applied." show beside the tooltip, often cut ("Wait", "No Con").
+re!(NOT_TITLE, r"Input|Output|Qty|Have|Seed|options|^Wait|^No C|Compost");
 re!(COMPOST_SHORT, r"(?i)no compost selected|not enough");
 re!(NOT_ENOUGH_ANY, r"(?i)not enough|no product");
 re!(NOT_ENOUGH_SEED, r"(?i)not enough\s+seed|no product");
@@ -1012,6 +1013,16 @@ mod tests {
             for (at, icon) in [(x, 474.0), (x + 3.0 * step_x, 713.0), (y, 353.0), (y + step_y, 433.0)] {
                 assert!((at - icon).abs() < 15.0, "{name}: {at} for {icon}");
             }
+        }
+    }
+
+    #[test]
+    fn text_behind_the_tooltip_is_no_crop() {
+        for text in ["Wait", "Waiting", "No Coml", "No Compost applied", "Compost"] {
+            assert!(NOT_TITLE.is_match(text), "{text}");
+        }
+        for crop in ["Penril Herb", "Corn", "Nomel Herb", "Watermelon", "Wheat", "Cabbage", "Nasturtium"] {
+            assert!(!NOT_TITLE.is_match(crop), "{crop}");
         }
     }
 
