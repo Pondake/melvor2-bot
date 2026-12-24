@@ -181,8 +181,12 @@ pub fn same_item(a: &str, b: &str, cut: f64) -> bool {
     wa.len() < 2 || wb.len() < 2 || similar(wa[0], wb[0]) >= 0.75 && !other_word(wa[0], wb[0])
 }
 
-/// Short words more than one edit apart are two words, not a misread: "Death" and "Earth" score 0.8.
+/// Short words more than one edit apart are two words, not a misread: "Death" and "Earth" score 0.8. So are a word and
+/// its longer form: for the Runecrafting Potion the bot clicked the Crafting Potion and made 132 of those.
 fn other_word(a: &str, b: &str) -> bool {
+    if a.len().abs_diff(b.len()) >= 3 && (a.ends_with(b) || b.ends_with(a)) {
+        return true;
+    }
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     if a.len().max(b.len()) > 6 {
         return false;

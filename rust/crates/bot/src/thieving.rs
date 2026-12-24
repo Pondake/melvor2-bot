@@ -279,6 +279,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             debug!("HP bar: auto-eat read at {a} of {hp_max} - ignored");
             auto = None;
         }
+        auto = auto.map(|a| exact_auto_line(a, hp_max));
         if auto.is_some_and(|a| a > 0) {
             self.thief.auto_line = auto;
             if self.rs.auto_line != auto {
@@ -885,9 +886,27 @@ fn herb_seed_target(tcfg: &Value) -> Option<(String, String, f64)> {
     Some((text("location", "Farmers Market"), text("npc", "Herbalist"), floor))
 }
 
+/// The auto-eat line is a round share of max HP (25% at every max HP from 550 to 630); read from the pixels of the bar it
+/// moved between 154 and 157 of 630, and a monster with max hit 140 was too strong in one turn and fine in the next.
+fn exact_auto_line(read: i64, hp_max: i64) -> i64 {
+    if hp_max <= 0 {
+        return read;
+    }
+    let share = read as f64 / hp_max as f64;
+    let round = (share * 20.0).round() / 20.0;
+    if round > 0.0 && (share - round).abs() <= 0.01 { (hp_max as f64 * round + 1e-6).floor() as i64 } else { read }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_auto_eat_line_is_a_round_share() {
+        assert_eq!([154, 157, 160].map(|a| exact_auto_line(a, 630)), [157, 157, 157]);
+        assert_eq!((exact_auto_line(143, 580), exact_auto_line(139, 560)), (145, 140));
+        assert_eq!((exact_auto_line(170, 630), exact_auto_line(5, 630), exact_auto_line(98, 0)), (170, 5, 98));
+    }
 
     #[test]
     fn a_pixel_is_no_new_marker() {

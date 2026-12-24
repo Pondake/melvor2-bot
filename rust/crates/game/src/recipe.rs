@@ -1144,6 +1144,9 @@ mod tests {
         assert!(!same_tier("Mining Potion P2-B", "Mining Potion PI-A"));
         assert!(!same_tier("Magic Potion", "Magic Potion PI-A"));
         assert!(same_tier("Copper 2H Sword", "Copper 2H Sword"));
+        assert!(!same_item("Crafting Potion PI-A", "Runecrafting Potion PI-A", 0.85));
+        assert!(!same_item("Runecrafting Potion PI-A", "Beastcrafting Potion PI-A", 0.85));
+        assert!(same_item("Runecraftlng Potion PI-A", "Runecrafting Potion PI-A", 0.85));
     }
 
     #[test]

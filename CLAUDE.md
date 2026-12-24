@@ -1104,6 +1104,10 @@ behaviour they describe holds for the Rust bot.
   "Sell 1 for" above it was left out: every staff had stack 0 and "could not be put on". Always take it from `sell_head`.
 - A staff that could not be put on left the bot on the Bank page: the worn staff planned next found no loadout header
   there and was passed over for a day too. `prepare_magic` opens Combat again after a failure.
+- "Crafting Potion" was clicked for "Runecrafting Potion" (0.9 alike, first words 0.8): `other_word` also tells a word from
+  its longer form, so `same_item` says no.
+- The auto-eat line is 25% of max HP, but the bar reads it a few HP off (154 or 157 of 630), so Mangrove Mantis (max hit
+  140, limit 0.9x the line) was too strong in one turn and fine in the next. `exact_auto_line` rounds to whole 5% shares.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".
