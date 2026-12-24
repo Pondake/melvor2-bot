@@ -486,16 +486,18 @@ impl<S: FrameSource> Game<S> {
         Ok(format!("{} {}", if clean { "clean" } else { "loose" }, seen.join(", ")))
     }
 
-    /// Farming page: gold price of the plot that can be bought ("Purchase to Unlock"), if any.
+    /// Farming page: gold price of the cheapest plot that can be bought ("Purchase to Unlock"), if any. Several can be for
+    /// sale at once (Trees: 400,000, 1,500,000 and 6,500,000); the first line read gave another of them at every visit.
     pub fn plot_price(&mut self) -> Result<Option<i64>> {
         let lines = self.read_union(0.10, 0.10, 0.95, 0.95)?;
-        let Some(buy) = find(&lines, "Purchase to Unlock", 0.8).cloned() else { return Ok(None) };
         // The price sits one line under it: coin, the gold owned in colour, then "/ 40,000" in white.
         let (p26, p60, p25, p45) = (self.px(26.0)?, self.px(60.0)?, self.px(25.0)?, self.px(45.0)?);
         let img = self.frame()?;
-        let (x0, y0) = ((buy.x - p25).max(0), buy.cy() + p26);
-        let price = white_need(&self.ocr, &img, x0, y0, buy.x + buy.w + p45 - x0, p60 - p26);
-        Ok(price.filter(|p| *p >= 1000))
+        let price = |buy: &Line| {
+            let (x0, y0) = ((buy.x - p25).max(0), buy.cy() + p26);
+            white_need(&self.ocr, &img, x0, y0, buy.x + buy.w + p45 - x0, p60 - p26).filter(|p| *p >= 1000)
+        };
+        Ok(lines.iter().filter(|ln| similar(ln.text.trim(), "Purchase to Unlock") >= 0.8).filter_map(price).min())
     }
 
     /// Read the tooltip of the picker icon under the real mouse at x, y (frame pixels).
@@ -1014,6 +1016,14 @@ mod tests {
                 assert!((at - icon).abs() < 15.0, "{name}: {at} for {icon}");
             }
         }
+    }
+
+    /// Live frame of 2026-12-24: three tree plots for sale at once.
+    #[test]
+    fn the_cheapest_plot_for_sale() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/farming_trees.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        assert_eq!(g.plot_price().unwrap(), Some(400_000));
     }
 
     #[test]
