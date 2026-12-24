@@ -356,7 +356,7 @@ pub fn food_slot(panel: &[Line], slot: &str, px: &dyn Fn(f64) -> i32) -> FoodSlo
     if !panel.iter().any(|ln| similar(&ln.text, "Food") >= 0.8) {
         return FoodSlot::NotFood;
     }
-    let sell = find(panel, "Sell Item", 0.7);
+    let sell = sell_head(panel);
     let above_sell = |ln: &Line, margin: i32| sell.is_none_or(|s| ln.cy() < s.cy() - margin);
     let want = norm(slot);
     let Some(head) = panel
@@ -383,7 +383,7 @@ pub fn food_slot(panel: &[Line], slot: &str, px: &dyn Fn(f64) -> i32) -> FoodSlo
 /// and whether an upgrade exists. When the level is too low the Equip block shows the requirement
 /// instead of "Equip To".
 pub fn read_gear_panel(panel: &[Line], name: &str, px: &dyn Fn(f64) -> i32) -> GearPanel {
-    let sell = find(panel, "Sell Item", 0.7);
+    let sell = sell_head(panel);
     // Toolbelt items say "Equip to Toolbelt" instead.
     let head = find(panel, "Equip Item", 0.8).or_else(|| find(panel, "Equip to Toolbelt", 0.8));
     let need = panel
@@ -488,15 +488,18 @@ pub fn open_count(rows: &[Line]) -> Option<u64> {
     count
 }
 
-pub fn sell_block(lines: &[Line], px: &dyn Fn(f64) -> i32) -> SellBlock {
-    // The block header, not the button: with Disable Press and Hold the button reads "Sell Items",
-    // which beat a header read with its icon ("(9 Sell Item"). The header is the upper one.
-    let head = lines
+/// The Sell block's header, not its button: with Disable Press and Hold the button reads "Sell Items", which beat a
+/// header read with its icon ("(9 Sell Item"). The header is the upper one.
+fn sell_head(lines: &[Line]) -> Option<&Line> {
+    lines
         .iter()
         .filter(|ln| SELL_HEAD.is_match(&ln.text) && !SELL_BUTTON_END.is_match(ln.text.trim()))
         .min_by_key(|ln| ln.cy())
-        .or_else(|| find(lines, "Sell Item", 0.7));
-    let Some(head) = head else { return (Vec::new(), None) };
+        .or_else(|| find(lines, "Sell Item", 0.7))
+}
+
+pub fn sell_block(lines: &[Line], px: &dyn Fn(f64) -> i32) -> SellBlock {
+    let Some(head) = sell_head(lines) else { return (Vec::new(), None) };
     let rows: Vec<Line> = lines
         .iter()
         .filter(|ln| head.cy() + px(10.0) < ln.cy() && ln.cy() < head.cy() + px(150.0))
@@ -895,7 +898,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
     fn open_items_selected(&mut self, name: &str) -> Result<(u64, Vec<(u64, String)>)> {
         let none = Ok((0, Vec::new()));
         let Some(panel) = self.bank_select(name)? else { return none };
-        let (Some(head), Some(sell)) = (find(&panel, "Open Item", 0.8).cloned(), find(&panel, "Sell Item", 0.7).cloned())
+        let (Some(head), Some(sell)) = (find(&panel, "Open Item", 0.8).cloned(), sell_head(&panel).cloned())
         else {
             info!("bank: {name} has no Open control (none in the bank?)");
             return none;
@@ -1258,6 +1261,18 @@ mod tests {
         assert_eq!(food_slot(&panel, "Thieving", &id), FoodSlot::AlreadyEquipped);
         assert_eq!(food_slot(&panel, "Agility", &id), FoodSlot::NoSlot);
         assert_eq!(food_slot(&panel[..1], "Combat", &id), FoodSlot::NotFood);
+    }
+
+    /// Live frame at UI scale 0.744 (2026-12-24): the header reads "(S) Sell Item", and "Sell 1 for" stands above the
+    /// button "Sell Items".
+    #[test]
+    fn a_staff_in_the_bank_has_a_stack() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/bank_staff.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        let (px, panel) = (g.px_fn().unwrap(), g.bank_panel().unwrap());
+        let info = read_gear_panel(&panel, "Water Staff", &px);
+        assert_eq!((info.stack, info.worn, info.replaces.as_str()), (1, false, "Fire Staff"));
+        assert!(info.can_equip());
     }
 
     #[test]

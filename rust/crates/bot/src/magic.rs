@@ -315,6 +315,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             if !self.put_on_magic_weapon(loadout, &plan.weapon.name)? {
                 self.combat.magic_failed.insert(plan.weapon.name.clone(), now());
                 info!("magic: {} could not be put on - planning without it", plan.weapon.name);
+                // The next plan can be what is worn already: it picks its spell on the Combat page, not in the bank.
+                self.g.open_combat()?;
                 return self.prepare_magic(loadout);
             }
             self.g.open_combat()?;

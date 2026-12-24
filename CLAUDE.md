@@ -1100,6 +1100,10 @@ behaviour they describe holds for the Rust bot.
   farm plots (`buy_plot`) was never wired up there.
 - Levels in the journal (2026-12-24): the window counted "levels gained" and had a filter for them, but the Rust bot never
   wrote a "level" event. `levels_gained` compares each save with the one before; the first save after a start gives none.
+- Sell header (2026-12-24): at UI scale 0.744 it reads "(S) Sell Item", so the button "Sell Items" won as the best match and
+  "Sell 1 for" above it was left out: every staff had stack 0 and "could not be put on". Always take it from `sell_head`.
+- A staff that could not be put on left the bot on the Bank page: the worn staff planned next found no loadout header
+  there and was passed over for a day too. `prepare_magic` opens Combat again after a failure.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".
