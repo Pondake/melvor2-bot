@@ -715,6 +715,8 @@ behaviour they describe holds for the Rust bot.
   Equip To to add the whole stack; any other item in a taken slot stays the user's call.
 - "Equip To" puts on the amount the panel shows, often 1: a potion for an empty slot also goes through `equip_all` (All
   first). `cargo run -p melvor-save --example check` lists the pieces in every Toolbelt slot.
+- A stack that goes on leaves its bank cell and the cells after it move up: `bank_matches` looks at the same cell again
+  (`cell_left`). Before, every potion right after one that went on was passed over.
 - Containers opened in the bank: `open_items.names`, `ALWAYS_OPEN` in `bot/main.py` (Small Survey
   Findings, from Hunting) and every learned item of kind "container".
 - UI scale changes move things apart: Hunting animal names sit up to ~260 px (reference) left of

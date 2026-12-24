@@ -101,6 +101,8 @@ pub struct BankMemory {
     /// between bank and loadout and are no loot. Ranged's switch to Adamant Arrows put 382 Mithril Arrows back in
     /// the bank, and the turn's loot line counted them.
     pub moved: Vec<String>,
+    /// A stack was just put on and may have left its cell, with the cells after it moved up one (see `bank_matches`).
+    pub cell_left: bool,
 }
 
 /// A piece of gear as its bank panel shows it (`Game::gear_panel`).
@@ -824,8 +826,16 @@ impl<S: FrameSource + InputTarget> Game<S> {
         for tab in self.result_tabs(&tabs)? {
             self.click(&tab, &format!("bank {}", tab.text), 0.5, false)?;
             let row_y = tab.cy() + px(116.0);
-            let img = self.snap()?;
-            for i in 0..8 {
+            let mut img = self.snap()?;
+            self.bank.cell_left = false;
+            let mut i = 0;
+            while i < 8 || self.bank.cell_left {
+                if std::mem::take(&mut self.bank.cell_left) {
+                    // The next item sits in this same cell now: every other potion was passed over (Farming, Herblore
+                    // and Agility, each right after one that went on). An item still here is in `seen`.
+                    i -= 1;
+                    img = self.snap()?;
+                }
                 let cx = first.cx() - px(20.0) + i * px(95.0);
                 let std = crop_std(&img, cx - px(20.0), row_y - px(20.0), cx + px(20.0), row_y + px(20.0));
                 if std.is_none_or(|s| s < EMPTY_CELL_STD) {
@@ -833,6 +843,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 }
                 let cell = Line { text: format!("bank item {}", i + 1), x: cx - px(12.0), y: row_y - px(12.0), w: px(24.0), h: px(24.0) };
                 self.click(&cell, "select bank item", 0.6, false)?;
+                i += 1;
                 let panel = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.97)?;
                 // The panel's own tabs ("Selected Item", "Bank Settings") sit just above the item title.
                 let head = panel

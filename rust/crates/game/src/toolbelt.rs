@@ -194,6 +194,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         let all = Line { text: "All".into(), x: ln.x + ln.w - px(26.0), y: ln.y, w: px(22.0), h: ln.h };
         self.click(&all, &format!("all {} {}", entry.stack, entry.name), 0.5, false)?;
         self.click(&slot.line, what, 0.8, true)?;
+        self.bank.cell_left = !self.dry_run;
         Ok(true)
     }
 
@@ -246,6 +247,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     let all = potion && g.equip_all(&entry, &free, panel, &format!("equip {title} in {skill} Potion"))?;
                     if !all {
                         g.click(&free.line, &format!("equip {title} in {skill} Utility {}", free.n), 0.8, true)?;
+                        g.bank.cell_left = !g.dry_run;
                     }
                     entry.equipped = !g.dry_run;
                 } else if equip && entry.stack >= 1 && let Some(refill) = refill {
