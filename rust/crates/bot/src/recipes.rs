@@ -386,6 +386,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 .map(|(_, category)| vec![category]),
             other => other,
         };
+        if all_potions {
+            let goal = step.rest.get("until").and_then(Value::as_i64).filter(|g| *g > 0).unwrap_or(POTION_GOAL);
+            self.craft_potion_runes(goal)?;
+        }
         let mut recipes = self.g.survey_recipes(skill, categories.as_deref())?;
         if skill == "Herblore"
             && !recipes.is_empty()

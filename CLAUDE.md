@@ -1088,6 +1088,10 @@ behaviour they describe holds for the Rust bot.
   over two hours. The Shop, sales and gear rounds now run beside a fight that may wait (`rounds_beside_fight`), after a
   stronger fight at the start of the next turn. Quests, armour (it switches loadouts), goals and fireflies (they can make
   glass, which ends a fight) always run at the start of a turn.
+- Runes for potions (2026-12-24): a Magic turn cast Earth Wave until the last Earth Rune was gone, and Magic Potion needs
+  one per make; no step or supply makes Earth Runes, so the potion was left out for good. The all-potions step now
+  crafts the runes first when runes are all a potion lacks (`craft_potion_runes`, 40 at a time). Other ingredients
+  (Mithril Arrows for Ranged Potion) are not made for a potion.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

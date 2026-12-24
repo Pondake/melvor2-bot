@@ -4,8 +4,9 @@
 //! A recipe that lacks an ingredient or a level is left out before its page is even opened, and the supplies list says
 //! what is missing. Without the save or the game's data nothing is known and the old way counts: press Create and look.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use anyhow::Result;
 use melvor_game::bank::same_last_word;
 use melvor_game::text::other_item;
 use melvor_game::{Recipe, similar};
@@ -15,10 +16,12 @@ use tracing::info;
 
 use crate::gamedata::RecipeData;
 use crate::recipes::potion_key;
-use crate::{Bot, until_item};
+use crate::{Bot, now, until_item};
 
 /// Made by the bot itself when Herblore has nothing ready (`supply_vials`).
 const VIAL: &str = "Empty Vial";
+/// Runes crafted at once for a potion that has none: a batch takes about ten.
+const POTION_RUNES: i64 = 40;
 
 /// A name the way OCR may read it: letters and digits only, with 1/l/I and 0/O as one ("Slayer Potion PI-A").
 fn read_key(name: &str) -> String {
@@ -73,6 +76,27 @@ pub fn lacks(ways: &[RecipeData], stock: &BTreeMap<String, i64>, levels: &BTreeM
     first.unwrap_or_default()
 }
 
+/// The runes to craft before `name` can be made, when runes that Runecrafting can make now are all it lacks.
+pub fn missing_runes(
+    all: &BTreeMap<String, Vec<RecipeData>>,
+    name: &str,
+    stock: &BTreeMap<String, i64>,
+    levels: &BTreeMap<String, u32>,
+) -> Option<Vec<String>> {
+    let craftable = |rune: &str| {
+        rune.ends_with(" Rune")
+            && all.get(rune).is_some_and(|ways| {
+                ways.iter().any(|w| w.levels.iter().any(|(s, _)| s == "Runecrafting")) && lacks(ways, stock, levels).is_empty()
+            })
+    };
+    recipes_for(all, name)?.iter().find_map(|way| {
+        let low = way.levels.iter().any(|(skill, need)| levels.get(skill).is_some_and(|have| have < need));
+        let short = |(i, need): &&(String, i64)| i != VIAL && stock.get(i).copied().unwrap_or(0) < *need;
+        let missing: Vec<String> = way.inputs.iter().filter(short).map(|(i, _)| i.clone()).collect();
+        (!low && !missing.is_empty() && missing.iter().all(|i| craftable(i))).then_some(missing)
+    })
+}
+
 impl<S: FrameSource + InputTarget> Bot<S> {
     /// What the bank lacks to make each of `names` once; a name is left out when nothing is known about it.
     pub(crate) fn lacking(&mut self, names: &[String]) -> BTreeMap<String, Vec<String>> {
@@ -80,9 +104,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if data.recipes.is_empty() || !self.save_is_fresh() {
             return BTreeMap::new();
         }
-        let Some(stock) = self.bank_stacks().map(|s| s.into_iter().collect::<BTreeMap<_, _>>()) else { return BTreeMap::new() };
-        let levels: BTreeMap<String, u32> = self.levels.iter().map(|(s, l)| (s.clone(), *l)).collect();
+        let Some((stock, levels)) = self.stock_and_levels() else { return BTreeMap::new() };
         names.iter().filter_map(|n| Some((n.clone(), lacks(recipes_for(&data.recipes, n)?, &stock, &levels)))).collect()
+    }
+
+    fn stock_and_levels(&mut self) -> Option<(BTreeMap<String, i64>, BTreeMap<String, u32>)> {
+        let stock = self.bank_stacks()?.into_iter().collect();
+        Some((stock, self.levels.iter().map(|(s, l)| (s.clone(), *l)).collect()))
     }
 
     /// Leave out the recipes that cannot be made; returns them with what they lack.
@@ -115,8 +143,55 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.lacking(std::slice::from_ref(&item)).remove(&item).unwrap_or_default()
     }
 
-    /// Of these potions (by `potion_key`) the ones no known tier of which can be made now.
+    /// Of these potions (by `potion_key`) the ones no known tier of which can be made now, not even after crafting runes.
     pub(crate) fn unmakeable_potions(&mut self) -> Vec<String> {
+        let runes = self.potion_runes();
+        self.potions_lacking().into_iter().filter(|k| !runes.contains_key(k)).collect()
+    }
+
+    /// Per potion (`potion_key`) that cannot be made now the runes to craft first. A Magic turn cast Earth Wave until the
+    /// last Earth Rune was gone; nothing in the rotation or the supplies makes those, so Magic Potion stayed at 0.
+    fn potion_runes(&mut self) -> BTreeMap<String, Vec<String>> {
+        let short = self.potions_lacking();
+        let data = self.thief.game.get();
+        if short.is_empty() {
+            return BTreeMap::new();
+        }
+        let Some((stock, levels)) = self.stock_and_levels() else { return BTreeMap::new() };
+        let mut out = BTreeMap::new();
+        for name in data.recipes.keys().filter(|n| n.contains("Potion") && short.contains(&potion_key(n))) {
+            if let Some(runes) = missing_runes(&data.recipes, name, &stock, &levels)
+                && !runes.iter().any(|r| now() - self.rs.failed_recipes.get(&format!("Runecrafting|{r}")).copied().unwrap_or(0.0) < 7200.0)
+            {
+                out.entry(potion_key(name)).or_insert(runes);
+            }
+        }
+        out
+    }
+
+    /// Before the all-potions step reads the Herblore page: craft the runes that potions under `goal` wait for.
+    pub(crate) fn craft_potion_runes(&mut self, goal: i64) -> Result<()> {
+        let wanted = self.potion_runes();
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let stock = self.potion_stock();
+        let runes: BTreeSet<String> = wanted
+            .into_iter()
+            .filter(|(potion, _)| stock.get(potion).copied().unwrap_or(0) < goal && self.potion_on(potion, "make"))
+            .flat_map(|(_, runes)| runes)
+            .collect();
+        for rune in runes {
+            info!("Herblore: a potion waits for {rune} - crafting {POTION_RUNES}");
+            if !self.make_item(&rune, POTION_RUNES, 0, "for the potions")? {
+                self.rs.failed_recipes.insert(format!("Runecrafting|{rune}"), now());
+                self.save_state();
+            }
+        }
+        Ok(())
+    }
+
+    fn potions_lacking(&mut self) -> Vec<String> {
         let data = self.thief.game.get();
         let names: Vec<String> = data.recipes.keys().filter(|n| n.contains("Potion")).cloned().collect();
         let lacking = self.lacking(&names);
@@ -147,6 +222,28 @@ mod tests {
         assert_eq!(lacks(&[recipe(&[], 70)], &stock, &levels), vec!["Cooking level 70"]);
         // Vials are made when they run out.
         assert!(lacks(&[recipe(&[(VIAL, 1)], 1)], &stock, &levels).is_empty());
+    }
+
+    #[test]
+    fn a_potion_that_only_lacks_runes_gets_them_first() {
+        let with = |skill: &str, inputs: &[(&str, i64)]| {
+            vec![RecipeData { inputs: inputs.iter().map(|(i, n)| (i.to_string(), *n)).collect(), levels: vec![(skill.into(), 5)] }]
+        };
+        let all = BTreeMap::from([
+            ("Glow Rune".to_string(), with("Runecrafting", &[("Pebble", 1)])),
+            ("Shine Potion P1-A".to_string(), with("Herblore", &[(VIAL, 1), ("Leaf", 1), ("Glow Rune", 1)])),
+            ("Dull Potion P1-A".to_string(), with("Herblore", &[("Glow Rune", 1), ("Claw", 1)])),
+        ]);
+        let levels = BTreeMap::from([("Runecrafting".to_string(), 9), ("Herblore".to_string(), 9)]);
+        let mut stock = BTreeMap::from([("Pebble".to_string(), 50), ("Leaf".to_string(), 5)]);
+        let runes = |stock: &BTreeMap<String, i64>, name: &str| missing_runes(&all, name, stock, &levels);
+        assert_eq!(runes(&stock, "Shine Potion P1-A"), Some(vec!["Glow Rune".to_string()]));
+        assert_eq!(runes(&stock, "Dull Potion P1-A"), None); // the claw is no rune
+        stock.insert("Glow Rune".into(), 3);
+        assert_eq!(runes(&stock, "Shine Potion P1-A"), None); // nothing missing
+        stock.remove("Glow Rune");
+        stock.remove("Pebble");
+        assert_eq!(runes(&stock, "Shine Potion P1-A"), None); // the rune cannot be made either
     }
 
     #[test]
