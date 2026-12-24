@@ -402,6 +402,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 recipes = self.g.survey_recipes(skill, categories.as_deref())?;
             }
         }
+        if skill == "Herblore" {
+            self.name_potions(&mut recipes);
+        }
         let seen: Vec<_> = recipes.iter().map(|r| (r.name.clone(), (skill.to_string(), r.category.clone()))).collect();
         if !self.rs.recipe_index.items.is_empty() && self.rs.recipe_index.learn(seen) {
             self.save_state();
@@ -635,6 +638,39 @@ pub(crate) fn anvil_allowed(step: &Step, rotation: &[Step]) -> bool {
     }
 }
 
+impl<S: FrameSource + InputTarget> Bot<S> {
+    /// Give the potions on the Herblore page the game's names, once each, and clear names no potion has from the recipe
+    /// index: "Huntina Potion" stood on the list as a potion of its own, at 0 of 50 for good.
+    fn name_potions(&mut self, recipes: &mut Vec<Recipe>) {
+        let known: Vec<String> = self.thief.game.get().recipes.keys().filter(|n| n.contains("Potion")).cloned().collect();
+        if known.is_empty() {
+            return;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        recipes.retain_mut(|r| {
+            if melvor_game::recipe::potion_tier(&r.name).is_none() {
+                return true;
+            }
+            let Some(name) = true_potion(&r.name, known.iter()) else { return false };
+            r.name = name;
+            seen.insert(r.name.clone())
+        });
+        let keys: std::collections::BTreeSet<String> = known.iter().map(|k| potion_key(k)).collect();
+        self.rs.recipe_index.items.retain(|name, (skill, _)| skill != "Herblore" || !name.to_lowercase().contains("potion") || keys.contains(&potion_key(name)));
+    }
+}
+
+/// The potion a card's name was read from, by the game's own list: "Huntina Potion PI-A" is Hunting Potion. The tier stays
+/// as read. None when no potion of the game is close ("yer Potion PI-A", a name cut off).
+fn true_potion<'a>(read: &str, known: impl Iterator<Item = &'a String>) -> Option<String> {
+    let base = |n: &str| n.to_ascii_lowercase().find("potion").map(|at| n[..at].trim().to_string());
+    let read = read.trim();
+    let mine = base(read)?;
+    let tier = read.get(mine.len()..)?.trim_start().get("potion".len()..)?.trim();
+    let best = known.filter_map(|k| base(k)).max_by(|a, b| similar(&mine, a).total_cmp(&similar(&mine, b)))?;
+    (similar(&mine, &best) >= 0.8).then(|| format!("{best} Potion {tier}").trim().to_string())
+}
+
 /// Does the status bar (`detail`) show another potion than `wanted`? A read that lost the first word ("Potion PI-A" for
 /// Slow Potion) is no other potion, nor is a misread whose closest potion is the wanted one: "SlovvPotionPI-A" counted
 /// as another, so Slow Potion was left running unwatched and called "did not start" (seven times in a day).
@@ -650,6 +686,19 @@ fn is_other_potion<'a>(detail: &str, wanted: &str, names: impl Iterator<Item = &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_misread_card_gets_the_games_name() {
+        let known: Vec<String> = ["Hunting Potion P1-A", "Mining Potion P2-A", "Slayer Potion P1-A", "Prayer Potion P1-A", "Illness Cure Potion P1-A", "Crafting Potion P1-A", "Runecrafting Potion P1-A"]
+            .map(String::from)
+            .into();
+        let name = |read: &str| true_potion(read, known.iter());
+        assert_eq!(name("Huntina Potion PI-A").as_deref(), Some("Hunting Potion PI-A"));
+        assert_eq!(name("Mining potion P2-A").as_deref(), Some("Mining Potion P2-A"));
+        assert_eq!(name("Runecrafting Potion PI-A").as_deref(), Some("Runecrafting Potion PI-A"));
+        assert_eq!(name("Crafting Potion PI-A").as_deref(), Some("Crafting Potion PI-A"));
+        assert_eq!((name("yer Potion PI-A"), name("Potion"), name("Ily")), (None, None, None));
+    }
 
     #[test]
     fn a_misread_potion_is_the_closest_one() {

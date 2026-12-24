@@ -1117,6 +1117,8 @@ behaviour they describe holds for the Rust bot.
   width: at UI scale 0.915 "iyer Potion" and "yer Potion" went on the list, nothing was topped up and 726 Prayer Potions were
   made. A potion that runs instead of the one asked for is stopped. An item is never its own ingredient (`make_item`: "Earth
   Rune needs 1080 more Earth Rune").
+- Potion names from the page are matched with the game's own list (`true_potion`): "Huntina Potion" was a potion of its own, at
+  0 of 50 for good. The recipe index drops potion names the game does not have (they were rows in Settings > Potions too).
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".
