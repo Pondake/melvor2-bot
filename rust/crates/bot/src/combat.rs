@@ -620,11 +620,23 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         // Slayer mode: the task names the monster and "Jump To Enemy" finds it. Without a readable task the
         // configured area and monster are the fallback.
-        let mut task = if self.combat_mode() == "slayer" { self.g.slayer_task()? } else { None };
+        let slayer = self.combat_mode() == "slayer";
+        let mut task = if slayer { self.g.slayer_task()? } else { None };
+        if slayer && task.is_none() {
+            // One read without the block sent Melee to the fixed monster for a whole turn, without a word in the log.
+            sleep(Duration::from_secs_f64(1.5));
+            task = self.g.slayer_task()?;
+            if task.is_none() {
+                info!("combat: the Slayer Task block was not read");
+                self.g.keep_picture("slayer_task_not_read.png");
+            }
+        }
         // Melee keeps its own master. The task block shows the master fought last: after a Magic turn on Allevia's task
         // Melee took Rainbow Slime, ran after 7 minutes and fought Evil Plant while Kuren's Golbin (83 of 129) waited.
         let mut melee_card: Option<MasterTask> = None;
-        if style == "Melee" && task.is_some() && self.combat_flag("vary_masters", true) {
+        // With the block not read, the popup still tells the task of Melee's master.
+        let has_task = task.is_some() || (slayer && self.rs.melee_master.is_some());
+        if style == "Melee" && has_task && self.combat_flag("vary_masters", true) {
             let cards = self.g.slayer_masters()?;
             if !cards.is_empty() && !self.g.close_masters()? {
                 self.skip_reason = "the Slayer Masters popup did not close".into();

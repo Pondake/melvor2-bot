@@ -1123,6 +1123,8 @@ behaviour they describe holds for the Rust bot.
   the survey while the bot fished there, and a check after a restart left Glowing Rift (248) for Gusty Cliffside (141).
   `location_cards` adds a read of the near-white pixels alone (`white_lines`), and a check stays when the current spot was
   not read. Look at it with `--example fishing_locations` (bot stopped).
+- One missed read of the Slayer Task block sent Melee to Evil Plant for a whole turn (2026-12-25, nothing in the log). It is
+  read again, and with Melee's master known the Slayer Masters popup gives the task (picture: `slayer_task_not_read.png`).
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".
