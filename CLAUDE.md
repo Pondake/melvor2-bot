@@ -1150,6 +1150,8 @@ behaviour they describe holds for the Rust bot.
   Flax Bush and String counted as one, so potions and twice Maple Log came in a row while Thieving waited (2026-12-25).
 - Thieving HP at UI scale 0.695 (2026-12-25): "537 / 630" read as "537 f 630", so the bot ate a Salmon Sushi every look "to
   be safe". `HP_PAIR` takes the misread slash, and HP that is not read comes from the save (`thief_vitals`).
+- The crop scan ends at a locked crop or at two icons in a row without a tooltip: one icon missed twice ended it after Potato,
+  so Potato (95,380 in the bank) went on the plot (3 of 52 scans, 2026-12-25).
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

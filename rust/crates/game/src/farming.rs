@@ -781,6 +781,9 @@ impl<S: FrameSource + InputTarget> Game<S> {
             self.farm.crop_rest.insert(format!("{current}@{}", head.x), std::time::Instant::now() + Duration::from_secs(3600));
             return Ok(Some(current.to_string()));
         }
+        // One icon without a tooltip is a missed read, two in a row are the end of the grid: with Onion missed twice only
+        // Potato (95,380 in the bank) was left to choose from.
+        let mut missed = 0;
         'grid: for row in 0..3 {
             // three rows show without scrolling; crops unlock in this order
             for col in 0..4 {
@@ -794,7 +797,11 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     tip = self.crop_tooltip(x, y)?;
                 }
                 match tip {
-                    Some(tip @ CropTip::Crop { .. }) => crops.push((tip, (x, y))),
+                    Some(tip @ CropTip::Crop { .. }) => {
+                        missed = 0;
+                        crops.push((tip, (x, y)));
+                    }
+                    None if missed == 0 => missed = 1,
                     _ => break 'grid,
                 }
             }
