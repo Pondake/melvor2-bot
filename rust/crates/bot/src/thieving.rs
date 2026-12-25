@@ -32,7 +32,7 @@ pub const THIEF_XP_MAX: i64 = 400;
 /// Every location is read again after this long, or on a Thieving level-up.
 const SURVEY_SECONDS: f64 = 3.0 * 3600.0;
 /// Version of the survey format (Python: v2 stalls, v3 known xp kept, v4 xp misreads).
-const SURVEY_V: u32 = 4;
+const SURVEY_V: u32 = 5;
 
 static MIN_TARGET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^min\s*(\d+)\s*%?$").unwrap());
 static STALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bstall\b").unwrap());
@@ -109,12 +109,18 @@ pub fn max_hit_key(known: &BTreeMap<String, i64>, names: &[String]) -> String {
 
 /// The best target per location and over all, at `min_success`: ((rate, location, name), other
 /// locations best first).
-pub fn rank_survey(survey: &ThiefSurvey, min_success: f64, stun: f64) -> (Option<(f64, String, String)>, Vec<String>) {
+/// `avoid`: targets left out because they hit too hard.
+pub fn rank_survey(
+    survey: &ThiefSurvey,
+    min_success: f64,
+    stun: f64,
+    avoid: &[String],
+) -> (Option<(f64, String, String)>, Vec<String>) {
     let mut best: Option<(f64, String, String)> = None;
     let mut by_loc: Vec<(String, f64)> = Vec::new();
     for (loc, npcs) in &survey.spots {
         for (n, s, x, secs) in npcs {
-            let Some(s) = s.filter(|s| *s >= min_success) else { continue };
+            let Some(s) = s.filter(|s| *s >= min_success && !avoid.contains(n)) else { continue };
             let rate = thief_rate(s, *x, *secs, stun);
             if best.as_ref().is_none_or(|b| rate > b.0) {
                 best = Some((rate, loc.clone(), n.clone()));
@@ -507,11 +513,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         // narrow window the sidebar covers them), and the plain start then fell back to the last card.
         let stun = self.thieving_num("stun_seconds", 3.0);
         let mut name = match self.thief.best.clone() {
-            Some((_, npc)) => self.g.start_thieving_npc(&npc, min_success)?,
-            None => None,
+            // A stall that would not start leaves its own location open: go back first.
+            Some((loc, npc)) if self.g.go_thieving_location(&loc)? => self.g.start_thieving_npc(&npc, min_success)?,
+            _ => None,
         };
+        let avoid = self.thief_too_strong();
         if name.is_none() {
-            name = self.g.start_thieving(min_success, stun)?;
+            name = self.g.start_thieving(min_success, stun, &avoid)?;
         }
         for loc in others.iter().take(2) {
             // The best location read nothing safe this time: try the next ones instead of skipping
@@ -521,7 +529,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             info!("thieving: nothing safe read here - trying {loc}");
             if self.g.go_thieving_location(loc)? {
-                name = self.g.start_thieving(min_success, stun)?;
+                name = self.g.start_thieving(min_success, stun, &avoid)?;
             }
         }
         self.target_name = name.clone().unwrap_or_default();
@@ -559,6 +567,27 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.rs.thief_xp.insert(t.name.clone(), (xp, secs));
         }
         (xp, secs)
+    }
+
+    /// Surveyed targets whose max hit (the game's data, or seen on the HP bar) reaches 0.9x the auto-eat line: two hits
+    /// between two looks can kill. Only a target named in the rotation still goes there.
+    fn thief_too_strong(&mut self) -> Vec<String> {
+        let game = self.thief.game.get();
+        let line = self
+            .thief
+            .auto_line
+            .map(|a| a as f64)
+            .unwrap_or_else(|| self.g.combat.hp_max_seen.unwrap_or(0) as f64 * 0.25);
+        if line <= 0.0 {
+            return Vec::new();
+        }
+        let hit_of = |n: &String| {
+            let known = game.thieving.iter().max_by(|a, b| similar(a.0, n).total_cmp(&similar(b.0, n)));
+            let data = known.filter(|(k, _)| similar(k, n) >= 0.9).and_then(|(_, d)| d.damage).unwrap_or(0.0) as i64;
+            data.max(self.rs.max_hits.get(n).copied().unwrap_or(0))
+        };
+        let names = self.rs.thief_survey.spots.values().flatten().map(|(n, ..)| n);
+        names.filter(|n| hit_of(n) as f64 >= line * 0.9).cloned().collect()
     }
 
     /// Go to the location whose best safe target gives the most xp per second. Every location is looked
@@ -614,7 +643,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
         }
         let stun = self.thieving_num("stun_seconds", 3.0);
-        let (best, others) = rank_survey(&self.rs.thief_survey, min_success, stun);
+        let avoid = self.thief_too_strong();
+        let (best, others) = rank_survey(&self.rs.thief_survey, min_success, stun, &avoid);
         self.thief.best = None;
         if let Some((rate, loc, npc)) = best {
             info!("thieving: best target {npc} in {loc} ({rate:.2} xp/s)");
@@ -946,7 +976,7 @@ mod tests {
 
     #[test]
     fn best_target_by_rate_with_stun() {
-        let (best, others) = rank_survey(&survey(), 50.0, 3.0);
+        let (best, others) = rank_survey(&survey(), 50.0, 3.0, &[]);
         let (rate, loc, npc) = best.unwrap();
         assert_eq!((loc.as_str(), npc.as_str()), ("Farmers Market", "Craftsman"));
         assert!((rate - 16.0 / 3.6).abs() < 1e-9);
@@ -955,8 +985,12 @@ mod tests {
 
     #[test]
     fn floor_keeps_risky_targets_out() {
-        let (best, _) = rank_survey(&survey(), 90.0, 3.0);
+        let (best, _) = rank_survey(&survey(), 90.0, 3.0, &[]);
         assert_eq!(best.unwrap().2, "Thug");
+        // One that hits past the auto-eat line is no pick, however much xp it gives.
+        let (best, others) = rank_survey(&survey(), 50.0, 3.0, &["Craftsman".to_string()]);
+        assert_eq!(best.unwrap().2, "Thug");
+        assert_eq!(others, vec!["Farmers Market".to_string()]);
     }
 
     #[test]

@@ -1129,6 +1129,11 @@ behaviour they describe holds for the Rust bot.
   step waited on for 4 minutes with nothing running: it stops after three looks at an empty status bar.
 - The Slayer Task count "23 / 71" reads as "23 171" at UI scale 0.780: with a space it was no merged count and the block
   counted as not read, every time (`progress_merged`). Look at a frame with `--example slayer_task -- <frame>`.
+- Thieving chances at UI scale 0.780 (2026-12-25): "Success Chance: 91.55%" sat further left of its button than the 260 px
+  that were searched, so half of the cards had no chance ("Bandit 0%" in the survey) and a running stall counted as gone.
+  Look at a frame with `--example thief_frame -- <frame>`. The bot then looked for the Herbalist in the stall's location
+  and ended on the Bandit Leader (max hit 165, auto-eat line 157): "auto" now leaves out every target whose max hit reaches
+  0.9x the line (`thief_too_strong`); only a target named in the rotation still goes there.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

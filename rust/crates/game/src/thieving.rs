@@ -280,7 +280,7 @@ impl<S: FrameSource> Game<S> {
         let lines = self.read_union(0.10, 0.12, 0.61, 0.96)?;
         let p = |g: &mut Self, v: f64| g.px(v);
         let (n_l, n_r, n_up0, n_up1, n_h) = (p(self, 320.0)?, p(self, 100.0)?, p(self, 150.0)?, p(self, 230.0)?, p(self, 18.0)?);
-        let (row_y, row_x) = (p(self, 40.0)?, p(self, 260.0)?);
+        let (row_y, row_x) = (p(self, 40.0)?, p(self, 340.0)?);
         let (xp_l, xp_r, xp_up0, xp_up1) = (p(self, 380.0)?, p(self, 180.0)?, p(self, 55.0)?, p(self, 120.0)?);
         let (s_x, s_up0, s_up1) = (p(self, 160.0)?, p(self, 15.0)?, p(self, 70.0)?);
         let mut targets = Vec::new();
@@ -302,11 +302,13 @@ impl<S: FrameSource> Game<S> {
                 continue;
             }
             // "Success Chance: 100.00%" is one OCR line, but "Success Chance:" and "63.64%" can come back
-            // as two. Any percentage in the row of the button counts ("60 91%": dot unread).
+            // as two. Any percentage in the row left of the button counts ("60 91%": dot unread). At UI scale
+            // 0.780 the middle of the whole line is 270 (reference px) from the button's.
             let success = lines
                 .iter()
                 .filter(|ln| {
-                    (ln.cy() - btn.cy()).abs() < row_y && (ln.cx() - btn.cx()).abs() < row_x && PERCENT_ANY.is_match(&ln.text)
+                    let dx = btn.cx() - ln.cx();
+                    (ln.cy() - btn.cy()).abs() < row_y && 0 < dx && dx < row_x && PERCENT_ANY.is_match(&ln.text)
                 })
                 .find_map(|ln| chance_in(&ln.text));
             // "+13" sits under the portrait, left of "Your Stats"; "3.00s" right of "Waiting".
@@ -516,8 +518,8 @@ impl<S: FrameSource + InputTarget> Game<S> {
     }
 
     /// Steal from the target with the most xp per second whose success chance is still at least
-    /// `min_success`; without any xp read, the last safe card (the hardest).
-    pub fn start_thieving(&mut self, min_success: f64, stun: f64) -> Result<Option<String>> {
+    /// `min_success`; without any xp read, the last safe card (the hardest). `avoid`: targets that hit too hard.
+    pub fn start_thieving(&mut self, min_success: f64, stun: f64, avoid: &[String]) -> Result<Option<String>> {
         let st = self.status()?;
         let running = if st.skill.as_deref() == Some("Thieving") { st.detail.clone() } else { String::new() };
         if !self.open_skill("Thieving")? {
@@ -525,7 +527,10 @@ impl<S: FrameSource + InputTarget> Game<S> {
         }
         self.close_thieving_locations()?;
         let safe_of = |ts: &[ThiefTarget]| -> Vec<ThiefTarget> {
-            ts.iter().filter(|t| t.success.is_some_and(|s| s >= min_success)).cloned().collect()
+            ts.iter()
+                .filter(|t| t.success.is_some_and(|s| s >= min_success) && !avoid.iter().any(|a| similar(a, &t.name) >= 0.9))
+                .cloned()
+                .collect()
         };
         let mut targets = self.thieving_targets(&running)?;
         let mut safe = safe_of(&targets);
@@ -579,6 +584,22 @@ mod tests {
     fn bar_ends_survive_another_ui_scale() {
         assert!(same_bar(2386, 2386) && same_bar(2386, 2650));
         assert!(!same_bar(2386, 1400));
+    }
+
+    /// UI scale 0.780: the chance sat too far left of its button, and three of these four had none (2026-12-25).
+    #[test]
+    fn every_card_has_its_chance() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/thieving_npcs.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        let read: Vec<(String, Option<f64>, bool)> =
+            g.thieving_targets("").unwrap().into_iter().map(|t| (t.name, t.success, t.active)).collect();
+        let want = [
+            ("Bandit", 91.55, false),
+            ("Bandit Fletcher", 69.93, false),
+            ("Bandit Woodcutter", 56.68, false),
+            ("Bandit Leader", 55.58, true),
+        ];
+        assert_eq!(read, want.map(|(n, s, a)| (n.to_string(), Some(s), a)));
     }
 
     #[test]
