@@ -577,6 +577,11 @@ pub struct Bot<S: FrameSource + InputTarget> {
     potions_look: f64,
 }
 
+/// `only_while_stock_below` decides whether an until step begins; once it runs, its own goal ends it.
+fn past_the_gate(step: &Step, ran: f64) -> bool {
+    step.rest.get("until").and_then(Value::as_i64).is_some_and(|n| n > 0) && ran > 5.0
+}
+
 /// Thieving and a running fight need the bot on their own page: the long rounds (bank, Shop, gear, quests) wait. A Combat
 /// step whose fight has not started yet does not.
 /// `beside`: this fight is weak enough to run on alone.
@@ -1060,6 +1065,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             && let (Some(item), Some(goal)) = (cond.first().and_then(Value::as_str), cond.get(1).and_then(Value::as_i64))
             && let Some(have) = self.bank_count(item)
             && have >= goal
+            && !past_the_gate(&step, now() - self.started_at)
         {
             self.skip_reason = format!("{have} {item} in the bank, enough (goal {goal})");
             self.last_reselect = now();
@@ -1738,6 +1744,14 @@ mod tests {
 
     fn step(json: &str) -> Step {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_stock_gate_does_not_end_a_running_until_step() {
+        let both = step(r#"{"skill": "Woodcutting", "target": "Normal Tree", "until": 1000, "only_while_stock_below": ["Normal Log", 800]}"#);
+        assert!(!past_the_gate(&both, 0.1) && past_the_gate(&both, 600.0));
+        let gate = step(r#"{"skill": "Crafting", "target": "String", "only_while_stock_below": ["String", 150]}"#);
+        assert!(!past_the_gate(&gate, 600.0));
     }
 
     #[test]
