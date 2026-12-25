@@ -511,12 +511,19 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     info!("{skill}: a batch of {} takes {batch:.0} s{}", r.name, if read.is_some() { "" } else { " at most (not read)" });
                     let (began, limit) = (now(), topup_seconds(n, batch));
                     let mut after = before;
+                    // Looks in a row at which nothing ran: three give the save time to show the last batch.
+                    let mut idle = 0;
                     while now() - began < limit && !self.ctl.stop.load(std::sync::atomic::Ordering::SeqCst) {
                         std::thread::sleep(Duration::from_secs(5));
                         self.save_read_at = 0.0;
                         after = self.potion_stock().get(&key).copied().unwrap_or(0);
                         self.publish();
                         if after >= before + n || (after <= before && now() - began > first_batch(batch)) {
+                            break;
+                        }
+                        idle = if self.g.status()?.skill.is_none() { idle + 1 } else { 0 };
+                        if idle >= 3 {
+                            info!("{skill}: {} ended by itself (an ingredient ran out)", r.name);
                             break;
                         }
                     }
