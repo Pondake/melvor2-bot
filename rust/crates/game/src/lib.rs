@@ -116,6 +116,7 @@ re!(DIGIT, r"\d");
 re!(BANK_PAIR, r"(\d+)\s*/\s*(\d+)");
 re!(GOLD_TAIL, r"\s+[\d.,]+\s?[KMB]\b.*$");
 re!(BANK_PAIR_LOOSE, r"^\D{0,3}(\d+)\s*/\s*(\d+)$");
+re!(LEFT_TO, r"(?i)left\s*t[o0]\W*$");
 re!(LEVEL_WORD, r"Leve[l1I]\s?(\d{1,3})");
 re!(RATE, r"(?i)([+-])\s*(\d[\d ,]*)(?:[.,]\d\d)?\s*/\s*hr");
 re!(RATE_DECIMALS, r"[.,]\d\d\s*/");
@@ -133,6 +134,16 @@ fn alnum_count(s: &str) -> usize {
 /// The UI scale is measured again after this long. The user can change it at any time; at ten minutes the bot clicked with
 /// the old scale all that time, and gear in the bank was "not found" and smithed again. One measurement takes about 0.1 s.
 const SCALE_SECONDS: f64 = 60.0;
+
+/// The level in the status bar's text, "Level 67 | 2h 1m left to | Level 68": the first one. With that one unread the level
+/// after "left to" is the next one: Cooking counted as 67 at level 66.
+fn bar_level(text: &str) -> Option<u32> {
+    LEVEL_WORD.captures_iter(text).find_map(|c| {
+        let n = c[1].parse::<u32>().ok()?;
+        let next = LEFT_TO.is_match(&text[..c.get(0)?.start()]);
+        Some(if next { n.checked_sub(1)? } else { n }).filter(|n| (1..=120).contains(n))
+    })
+}
 
 /// "322 / 770" under Bank. At a larger UI scale the gold beside it is in the same line: "322 / 770 783.6K" was read as a
 /// bank of 770783 slots.
@@ -449,14 +460,10 @@ impl<S: FrameSource> Game<S> {
             }
             self.img = Some(img.clone());
         }
-        // "Level 67 | 2h 1m left to | Level 68": the first one in reading order is the current level.
         let mut sorted: Vec<&Line> = bar.iter().collect();
         sorted.sort_by_key(|ln| ln.x);
         let text = sorted.iter().map(|ln| ln.text.as_str()).collect::<Vec<_>>().join(" ");
-        let level = LEVEL_WORD
-            .captures_iter(&text)
-            .filter_map(|c| c[1].parse::<u32>().ok())
-            .find(|n| (1..=120).contains(n));
+        let level = bar_level(&text);
         let gp_hour = if skill.is_some() { self.gp_per_hour(&img)? } else { None };
         Ok(Status { skill: skill.map(str::to_string), detail, bank_used: used, bank_max: total, level, gp_hour })
     }
@@ -531,6 +538,13 @@ impl<S: FrameSource> Game<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_level_is_not_the_current_one() {
+        assert_eq!(bar_level("Cooking Beef Level 66 7h 42m left to Level 67 5,280"), Some(66));
+        assert_eq!(bar_level("Cooking Beef 7h 42m left to Level 67 5,280"), Some(66));
+        assert_eq!(bar_level("Cooking Beef"), None);
+    }
 
     #[test]
     fn the_bank_counter_leaves_out_the_gold() {

@@ -1153,6 +1153,8 @@ behaviour they describe holds for the Rust bot.
 - Crop tooltips open right of and below the pointer, but near the window's right edge (fourth and fifth plot of a row) they sit
   against that edge above the pointer. The scan ended there after one or two icons and Potato (95,380 in the bank) was planted
   again. `crop_tooltip` looks there too, and `fill_grid` takes what is still missed from the longest scan of the same list.
+- "Level 66 | 7h 42m left to | Level 67": with the first level unread the bar gave the next one (Cooking 67 at 66). A level
+  after "left to" counts as one more than the current one (`bar_level`).
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".
