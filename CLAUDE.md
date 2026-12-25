@@ -1134,6 +1134,9 @@ behaviour they describe holds for the Rust bot.
   Look at a frame with `--example thief_frame -- <frame>`. The bot then looked for the Herbalist in the stall's location
   and ended on the Bandit Leader (max hit 165, auto-eat line 157): "auto" now leaves out every target whose max hit reaches
   0.9x the line (`thief_too_strong`); only a target named in the rotation still goes there.
+- Two tiers of a potion shared one bank title ("Mining Potion"), so 10 P2-A took the place of 132 P1-A and the next gear
+  round would have swapped them back, and the second tier in the bank was never looked at. `tiered_title` keeps the tier:
+  a stronger potion goes on, a weaker one waits in the bank until the slot is empty (`against_worn`).
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

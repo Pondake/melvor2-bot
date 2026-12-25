@@ -6,6 +6,7 @@
 //! nothing (slot free). A worn item keeps a placeholder with 0 pieces in the bank, so the stack is read
 //! before anything is clicked.
 
+use std::cmp::Ordering;
 use std::sync::LazyLock;
 
 use anyhow::Result;
@@ -16,6 +17,7 @@ use tracing::{info, warn};
 
 use crate::Game;
 use crate::bank::potion_base;
+use crate::recipe::potion_tier;
 use crate::text::{find, similar};
 
 /// Toolbelt slots are "<Skill> Utility" but also "<Skill> Helmet" (a Balaclava) and so on; the search
@@ -140,6 +142,17 @@ fn same_potion(title: &str, base: &str) -> bool {
     similar(&key(title), &key(base)) >= 0.9
 }
 
+/// Is the potion worn of another strength than the one in the bank: Greater when the bank's is the better one ("P2-A"
+/// over "P1-B"). The other variant of the same level (P2-B for P2-A) is no better: Less. Equal when a tier was not read.
+fn against_worn(title: &str, held: &str) -> Ordering {
+    match (potion_tier(title), potion_tier(held)) {
+        (Some(a), Some(b)) if a == b => Ordering::Equal,
+        (Some(a), Some(b)) if a.chars().next() > b.chars().next() => Ordering::Greater,
+        (Some(_), Some(_)) => Ordering::Less,
+        _ => Ordering::Equal,
+    }
+}
+
 /// A potion for the Combat slot. Every loadout has its own slot, so which one goes on depends on the style that fights
 /// (`wear_potion`), not on which potion the search finds first.
 fn is_combat_potion(entry: &ToolbeltEntry) -> bool {
@@ -251,8 +264,20 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     }
                     entry.equipped = !g.dry_run;
                 } else if equip && entry.stack >= 1 && let Some(refill) = refill {
-                    if g.equip_all(&entry, &refill, panel, &format!("top up {title} in {skill} Potion"))? {
-                        entry.topped_up = if g.dry_run { 0 } else { entry.stack };
+                    match against_worn(title, &refill.item) {
+                        // 132 Mining Potions P1-A came off for 10 P2-A, and the next round would have put them back on.
+                        Ordering::Less => info!("gear: {title} waits in the bank: {} is worn", refill.item),
+                        Ordering::Equal => {
+                            if g.equip_all(&entry, &refill, panel, &format!("top up {title} in {skill} Potion"))? {
+                                entry.topped_up = if g.dry_run { 0 } else { entry.stack };
+                            }
+                        }
+                        Ordering::Greater => {
+                            if g.equip_all(&entry, &refill, panel, &format!("equip {title} in {skill} Potion"))? && !g.dry_run {
+                                entry.equipped = true;
+                                g.bank.moved.push(potion_base(&refill.item)); // the weaker stack is back in the bank
+                            }
+                        }
                     }
                 }
                 out.push(entry);
@@ -321,6 +346,15 @@ mod tests {
         let states: Vec<(SlotState, &str)> = e.slots.iter().map(|s| (s.state, s.item.as_str())).collect();
         assert_eq!(states, vec![(SlotState::Taken, "Craftman's Monocle")]);
         assert_eq!(e.stack, 1);
+    }
+
+    #[test]
+    fn the_stronger_potion_stays_on() {
+        assert_eq!(against_worn("Mining Potion P1-A", "Mining Potion P2-A"), Ordering::Less);
+        assert_eq!(against_worn("Woodcutting Potion P2-A", "Woodcutting Potion PI-A"), Ordering::Greater);
+        assert_eq!(against_worn("Mining Potion P1-A", "Mining Potion PI-A"), Ordering::Equal);
+        assert_eq!(against_worn("Mining Potion P2-B", "Mining Potion P2-A"), Ordering::Less);
+        assert_eq!(against_worn("Mining Potion", "Mining Potion P2-A"), Ordering::Equal);
     }
 
     #[test]

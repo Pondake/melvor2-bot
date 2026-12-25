@@ -53,6 +53,7 @@ re!(NAME_WORD, r"^(?:[A-Za-z']+|2H|\([A-Za-z]+\))$");
 re!(UPGRADED, r"(?i)\(\s*u\s*\)?\s*$");
 re!(POTION_COUNT, r"\s*\([\d,.]+[KkMm]?\)\s*$");
 re!(POTION_TIER, r"\s+P\s*[\dIl]+\s*-?\s*[A-Z]?\s*$|\s+P\s*$");
+re!(TITLE_TIER, r"\bP\s?([\dIl]+)\s*-\s*([A-Z])\b");
 re!(BRACKETS, r"\s*\(.*?\)");
 re!(POTION_WORD, r"\bPotion\b");
 re!(LEVEL_NEED, r"(Defence|Attack|Strength|Ranged|Magic) Level\s*(\d+)");
@@ -172,6 +173,19 @@ pub fn item_title(text: &str) -> String {
         name.pop();
     }
     name.join(" ")
+}
+
+/// The title of a potion with its tier, written one way: "Mining Potion PI-A e" gives "Mining Potion P1-A"; any other
+/// item as `item_title`. Two tiers of a potion are two stacks in the bank.
+pub fn tiered_title(text: &str) -> String {
+    let title = item_title(text);
+    if !title.to_lowercase().contains("potion") {
+        return title;
+    }
+    match TITLE_TIER.captures(text) {
+        Some(c) => format!("{} P{}-{}", potion_base(&title), c[1].replace(['I', 'l'], "1"), &c[2]),
+        None => title,
+    }
 }
 
 /// Is this the upgraded version of an item ("Mithril Boots (u)")? OCR can drop the closing bracket.
@@ -858,7 +872,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     })
                     .min_by_key(|ln| ln.cy());
                 let Some(head) = head else { continue };
-                let title = item_title(&head.text);
+                let title = tiered_title(&head.text);
                 if !title.is_empty() && !seen.contains(&title) {
                     seen.push(title.clone());
                     if !each(self, &title, &panel)? {
@@ -1195,6 +1209,10 @@ mod tests {
         assert_eq!(search_query("Cooking Potion P 1A"), "Cooking Potion");
         assert_eq!(search_query("Trout"), "Trout");
         assert_eq!(potion_base("Woodcutting Potion P1-A (1,201)"), "Woodcutting Potion");
+        assert_eq!(tiered_title("Mining Potion PI-A e"), "Mining Potion P1-A");
+        assert_eq!(tiered_title("Woodcutting Potion P2-A 1"), "Woodcutting Potion P2-A");
+        assert_eq!(tiered_title("Magic Potion"), "Magic Potion");
+        assert_eq!(tiered_title("Oak Log e"), "Oak Log");
     }
 
     #[test]
