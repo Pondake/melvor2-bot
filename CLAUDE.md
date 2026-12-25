@@ -1127,6 +1127,8 @@ behaviour they describe holds for the Rust bot.
   read again, and with Melee's master known the Slayer Masters popup gives the task (picture: `slayer_task_not_read.png`).
 - A potion whose ingredient ran out after one batch (Thieving Potion, the last Topaz) ended by itself while the all-potions
   step waited on for 4 minutes with nothing running: it stops after three looks at an empty status bar.
+- The Slayer Task count "23 / 71" reads as "23 171" at UI scale 0.780: with a space it was no merged count and the block
+  counted as not read, every time (`progress_merged`). Look at a frame with `--example slayer_task -- <frame>`.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

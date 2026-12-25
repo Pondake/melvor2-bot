@@ -256,9 +256,11 @@ pub fn parse_progress(text: &str) -> Option<(i64, i64)> {
     PROGRESS.captures(text).map(|c| (progress_number(&c[1]), progress_number(&c[2])))
 }
 
-/// A progress whose slash OCR read as a digit ("23127" for "23 / 27"): that spot is read again.
+/// A progress whose slash OCR read as a digit ("23127" for "23 / 27", "23 171" for "23 / 71"): that spot is
+/// read again.
 pub fn progress_merged(text: &str) -> bool {
-    PROGRESS.captures(text).is_none() && PROGRESS_MERGED.is_match(text)
+    let joined: String = text.split_whitespace().collect();
+    PROGRESS.captures(text).is_none() && PROGRESS_MERGED.is_match(&joined)
 }
 
 /// The second read of a merged progress, where the slash can still come back as "|", "I" or "l".
@@ -934,12 +936,21 @@ mod tests {
         assert_eq!(parse_progress("2O / 27"), Some((20, 27)));
         assert_eq!(parse_progress("23127"), None);
         assert!(progress_merged("23127"));
+        assert!(progress_merged("23 171")); // 2026-12-25, UI scale 0.780: "23 / 71"
         assert!(!progress_merged("12 / 27"));
         assert!(!progress_merged("Scarecrow"));
         assert_eq!(parse_progress_loose("23/27"), Some((23, 27)));
         assert_eq!(parse_progress_loose("23 | 27"), Some((23, 27)));
         assert_eq!(parse_progress_loose("23 l 27"), Some((23, 27)));
         assert_eq!(parse_progress_loose("23127"), None);
+    }
+
+    /// UI scale 0.780: the count reads as "23 171", so the block counted as not read (2026-12-25).
+    #[test]
+    fn slayer_task_with_a_spaced_count() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/slayer_task_merged.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        assert_eq!(g.slayer_task().unwrap(), Some(("Mangrove Mantis".into(), 23, 71)));
     }
 
     #[test]
