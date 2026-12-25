@@ -18,7 +18,7 @@ use anyhow::Result;
 use melvor_ocr::Line;
 use melvor_window::{FrameSource, InputTarget};
 use regex::Regex;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::small::{Ink, sentence_read};
 use crate::text::{find, find_where, norm, similar};
@@ -748,6 +748,11 @@ impl<S: FrameSource + InputTarget> Game<S> {
             return Ok(Vec::new());
         };
         self.click(&opener, "open Slayer Masters", 0.9, false)?;
+        self.read_masters()
+    }
+
+    /// The cards of the open Slayer Masters popup.
+    pub fn read_masters(&mut self) -> Result<Vec<MasterTask>> {
         let lines = self.read_union(0.03, 0.08, 0.97, 0.96)?;
         let img = self.frame()?;
         // With a master selected the panel on the right has its own Fight Now, above "Base Reward: 26 per kill": no card.
@@ -771,7 +776,8 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 .filter(|ln| (ln.cx() - f.cx()).abs() < reach && ln.cy() < f.cy() && f.cy() - ln.cy() < tall)
                 .collect();
             col.sort_by_key(|ln| ln.cy());
-            let progress = col.iter().find_map(|ln| TASK_PROGRESS.captures(&ln.text)).map(|c| (c[1].parse().unwrap_or(0), c[2].parse().unwrap_or(0)));
+            let line = col.iter().find_map(|ln| TASK_PROGRESS.captures(&ln.text)).map(|c| (c[1].parse().unwrap_or(0), c[2].parse().unwrap_or(0)));
+            let progress = self.master_count(&img, f)?.or(line);
             let words: Vec<String> = col
                 .iter()
                 .map(|ln| ln.text.trim().to_string())
@@ -805,6 +811,21 @@ impl<S: FrameSource + InputTarget> Game<S> {
             .collect();
         info!("combat: Slayer masters: {}", shown.join(", "));
         Ok(out)
+    }
+
+    /// The "106 / 164" of a master's card, by its place above Fight Now. It lies over the monster's picture: in the page read
+    /// "106 / 164" came back as "10/164" and "148 / 158" not at all, so only the near-white glyphs are read.
+    fn master_count(&mut self, img: &image::RgbImage, fight: &Line) -> Result<Option<(i64, i64)>> {
+        let (x, y) = (fight.cx() - self.px(80.0)?, fight.cy() - self.px(112.0)?);
+        let (w, h) = (self.px(160.0)?, self.px(42.0)?);
+        let ink = Ink::from_crop(img, x, y, w, h, |r, g, b| {
+            let (lo, hi) = (r.min(g).min(b), r.max(g).max(b));
+            if hi - lo < 40.0 { ((lo - 130.0) / 100.0).clamp(0.0, 1.0) } else { 0.0 }
+        });
+        let Some(ink) = ink else { return Ok(None) };
+        let raw = sentence_read(&self.ocr, &ink);
+        debug!("combat: master count {raw:?}");
+        Ok(raw.and_then(|t| parse_progress_loose(&t)).filter(|(done, total)| *total > 0 && done <= total))
     }
 
     /// Close the Slayer Masters popup: its close button is a red block with a white "X" at the top right, above
@@ -951,6 +972,16 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/slayer_task_merged.png");
         let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
         assert_eq!(g.slayer_task().unwrap(), Some(("Mangrove Mantis".into(), 23, 71)));
+    }
+
+    /// UI scale 0.695: the counts lie over the monsters' pictures ("10/164" for "106 / 164", 2026-12-25).
+    #[test]
+    fn every_master_has_its_count() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/slayer_masters.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        let cards: Vec<_> = g.read_masters().unwrap().into_iter().map(|c| (c.monster, c.done, c.total, c.enabled)).collect();
+        let want = [("Magic Cow", 148, 158, true), ("Blue Slime", 106, 164, true), ("Creeper Vines", 6, 92, true), ("Carrion Crow", 0, 95, false)];
+        assert_eq!(cards, want.map(|(m, d, t, e)| (m.to_string(), Some(d), Some(t), e)));
     }
 
     #[test]
