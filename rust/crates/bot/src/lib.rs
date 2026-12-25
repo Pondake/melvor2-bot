@@ -516,6 +516,8 @@ pub struct Bot<S: FrameSource + InputTarget> {
     level: Option<u32>,
     last_reselect: f64,
     target_name: String,
+    /// The Agility course this run picked; empty when unknown (after a restart, or its title was not read).
+    agility_course: String,
     announced: String,
     /// Skill levels from the save file (or the status bar).
     pub levels: BTreeMap<String, u32>,
@@ -621,6 +623,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             level: None,
             last_reselect: 0.0,
             target_name: String::new(),
+            agility_course: String::new(),
             announced: String::new(),
             levels: BTreeMap::new(),
             save: None,

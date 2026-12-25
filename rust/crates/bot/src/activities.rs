@@ -96,8 +96,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// Run the course with the most xp per second among the safe ones.
     pub(crate) fn start_agility(&mut self) -> Result<bool> {
         // A course this run did not pick itself (after a restart) or could not name is looked at again.
-        let known = !matches!(self.target_name.as_str(), "" | "?");
-        if known && self.status.as_ref().is_some_and(|st| st.skill.as_deref() == Some("Agility")) {
+        if !self.agility_course.is_empty() && self.status.as_ref().is_some_and(|st| st.skill.as_deref() == Some("Agility")) {
+            self.target_name = self.agility_course.clone();
             return Ok(true);
         }
         let min_success = self.activity_num("agility", "min_success", 80.0);
@@ -107,6 +107,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(false);
         };
         self.target_name = course.name.clone();
+        self.agility_course = if course.name == "?" { String::new() } else { course.name.clone() };
         if needs_agility_food(course.success, self.slot_food("Agility"), min_food) {
             // A failed run hurts (Climb 3: 1-42 HP): the game's auto-eat needs food in the Agility slot.
             // The course keeps running while the bank is open.
