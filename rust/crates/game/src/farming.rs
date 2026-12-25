@@ -91,6 +91,8 @@ pub struct FarmMemory {
     /// nothing with enough seeds. A Trees plot without any tree seeds opened it with the real mouse on
     /// every visit all night, waking the displays each time.
     pub crop_rest: BTreeMap<String, std::time::Instant>,
+    /// Picker grids as the longest scan of each gave them, in grid order (`fill_grid`).
+    pub grids: Vec<Vec<CropTip>>,
     /// Crop, its seeds and its pieces in the bank, from the save; empty when that could not be read.
     pub known_crops: Vec<(String, i64, i64)>,
 }
@@ -313,6 +315,37 @@ pub fn known_tip(tip: CropTip, known: &[(String, i64, i64)]) -> Option<CropTip> 
         None if matches!((need, have), (Some(n), Some(h)) if h >= n) => None,
         None => Some(CropTip::Crop { name, seed, need, have, stock }),
     }
+}
+
+/// A crop scan by place in the grid, with the places it missed filled in from the longest scan seen of the same grid (the
+/// same first crop). On the third and fourth plot the tooltips stop reading after one or two icons, and then Potato
+/// (95,380 in the bank) was the only crop to choose from.
+pub fn fill_grid(scan: Vec<(usize, CropTip)>, grids: &mut Vec<Vec<CropTip>>) -> Vec<(usize, CropTip)> {
+    let name = |t: &CropTip| match t {
+        CropTip::Crop { name, .. } => name.clone(),
+        CropTip::Locked(_) => String::new(),
+    };
+    let Some(first) = scan.iter().find(|(i, _)| *i == 0).map(|(_, t)| name(t)) else { return scan };
+    let known = grids.iter().position(|g| g.first().is_some_and(|t| similar(&name(t), &first) >= 0.9));
+    let whole = scan.iter().enumerate().all(|(n, (i, _))| n == *i);
+    if whole && known.is_none_or(|k| grids[k].len() <= scan.len()) {
+        let grid: Vec<CropTip> = scan.iter().map(|(_, t)| t.clone()).collect();
+        match known {
+            Some(k) => grids[k] = grid,
+            None => grids.push(grid),
+        }
+        return scan;
+    }
+    let mut out = scan;
+    if let Some(k) = known {
+        for (i, tip) in grids[k].iter().enumerate() {
+            if !out.iter().any(|(at, _)| *at == i) {
+                out.push((i, tip.clone()));
+            }
+        }
+        out.sort_by_key(|(i, _)| *i);
+    }
+    out
 }
 
 /// The crop with the smallest stock among those with enough seeds, and where its icon sits. A crop not
@@ -756,8 +789,8 @@ impl<S: FrameSource + InputTarget> Game<S> {
     pub fn choose_crop(&mut self, head: &Line, current: &str, lines: &[Line]) -> Result<Option<String>> {
         let (sx, sy) = ((head.x + self.px(PICKER_SELECT_DX)?) as f64, head.cy() as f64);
         let (x0, y0, step_x, step_y) = self.picker_grid(head, lines)?;
-        // (tooltip, where its icon sits)
-        let mut crops: Vec<(CropTip, (f64, f64))> = Vec::new();
+        // (place in the grid, tooltip)
+        let mut crops: Vec<(usize, CropTip)> = Vec::new();
         let mut m = self.win.real_mouse()?;
         // A lost click leaves the picker closed, and the hover then reads the plot's own "Plant" and "Not enough Seeds":
         // the plot was taken for one without any seeds and left alone for 6 hours.
@@ -781,8 +814,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
             self.farm.crop_rest.insert(format!("{current}@{}", head.x), std::time::Instant::now() + Duration::from_secs(3600));
             return Ok(Some(current.to_string()));
         }
-        // One icon without a tooltip is a missed read, two in a row are the end of the grid: with Onion missed twice only
-        // Potato (95,380 in the bank) was left to choose from.
+        // One icon without a tooltip is a missed read, two in a row are the end of the grid.
         let mut missed = 0;
         'grid: for row in 0..3 {
             // three rows show without scrolling; crops unlock in this order
@@ -799,9 +831,14 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 match tip {
                     Some(tip @ CropTip::Crop { .. }) => {
                         missed = 0;
-                        crops.push((tip, (x, y)));
+                        crops.push((row * 4 + col, tip));
                     }
-                    None if missed == 0 => missed = 1,
+                    None if missed == 0 => {
+                        missed = 1;
+                        if crops.len() < 3 {
+                            self.keep_picture("crop_tip_missed.png");
+                        }
+                    }
                     _ => break 'grid,
                 }
             }
@@ -809,7 +846,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         let o = |v: &Option<i64>| v.map_or("None".to_string(), |v| v.to_string());
         let listed: Vec<String> = crops
             .iter()
-            .filter_map(|(tip, _)| match tip {
+            .filter_map(|(_, tip)| match tip {
                 CropTip::Crop { name, need, have, stock, .. } => {
                     Some(format!("{name} {}/{} seeds, {} in bank", o(have), o(need), o(stock)))
                 }
@@ -818,7 +855,14 @@ impl<S: FrameSource + InputTarget> Game<S> {
             .collect();
         info!("crops: {}", if listed.is_empty() { "none read".to_string() } else { listed.join(", ") });
         // A crop not in the bank (stock unread) counts as stock 0. Python's `min` keeps the first of equals.
-        let crops: Vec<_> = crops.into_iter().filter_map(|(tip, at)| Some((known_tip(tip, &self.farm.known_crops)?, at))).collect();
+        let read: Vec<_> = crops.into_iter().filter_map(|(i, tip)| Some((i, known_tip(tip, &self.farm.known_crops)?))).collect();
+        let before = read.len();
+        let all = fill_grid(read, &mut self.farm.grids);
+        if all.len() > before {
+            info!("crops: {} more from the last whole look at this list", all.len() - before);
+        }
+        let place = |i: usize| (x0 + (i % 4) as f64 * step_x, y0 + (i / 4) as f64 * step_y);
+        let crops: Vec<_> = all.into_iter().filter_map(|(i, tip)| Some((known_tip(tip, &self.farm.known_crops)?, place(i)))).collect();
         let best = pick_crop(&crops);
         let Some((name, (x, y))) = best else {
             m.click(sx, sy, Duration::from_millis(400))?; // close the picker, keep what the plot has
@@ -891,6 +935,22 @@ mod tests {
 
     fn line(text: &str, x: i32, y: i32, w: i32, h: i32) -> Line {
         Line { text: text.into(), x, y, w, h }
+    }
+
+    #[test]
+    fn a_short_crop_scan_is_filled_from_the_whole_one() {
+        let tip = |name: &str| CropTip::Crop { name: name.into(), seed: String::new(), need: Some(3), have: Some(90), stock: Some(5) };
+        let names = |v: &[(usize, CropTip)]| -> Vec<(usize, String)> {
+            v.iter().map(|(i, t)| (*i, match t { CropTip::Crop { name, .. } => name.clone(), _ => String::new() })).collect()
+        };
+        let mut grids = Vec::new();
+        let whole = vec![(0, tip("Potato")), (1, tip("Onion")), (2, tip("Lettuce"))];
+        assert_eq!(fill_grid(whole.clone(), &mut grids), whole);
+        assert_eq!(names(&fill_grid(vec![(0, tip("Potato"))], &mut grids)), names(&whole));
+        assert_eq!(names(&fill_grid(vec![(0, tip("Potato")), (2, tip("Lettuce"))], &mut grids)), names(&whole));
+        // Another tab's list stays its own.
+        assert_eq!(fill_grid(vec![(0, tip("Penril Herb"))], &mut grids).len(), 1);
+        assert_eq!(grids.len(), 2);
     }
 
     #[test]

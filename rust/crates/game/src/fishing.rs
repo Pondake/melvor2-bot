@@ -748,6 +748,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 info!("bait: {done}");
                 // Right after a switch the label still reads as nothing: every switch was followed by a false
                 // "none selected" warning. Look again before believing it.
+                let switched = done.starts_with("switched");
                 let mut again = self.bait_state()?;
                 for _ in 0..3 {
                     if again.as_ref().is_some_and(|b| !no_bait_name(&b.name)) {
@@ -755,6 +756,10 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     }
                     std::thread::sleep(Duration::from_millis(700));
                     again = self.bait_state()?;
+                }
+                if switched && again.as_ref().is_none_or(|b| no_bait_name(&b.name)) {
+                    info!("bait: the name does not read yet after the switch");
+                    return Ok((true, real_failed));
                 }
                 match again {
                     Some(again) if again.count.is_some_and(|c| c != 0) => {
