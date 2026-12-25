@@ -254,8 +254,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             // Stay when already on the best spot, or when the best one is not new (the bot may have chosen
             // another spot on purpose, for variety or bait). With no earlier survey (bot just started)
             // "not the best" is enough to move.
+            // The spot it fishes at missing from the survey says nothing about how good it is.
+            let seen = spots.iter().any(|s| similar(&s.name, &current) >= 0.8);
             let stay = match &best {
                 None => true,
+                Some(_) if !current.is_empty() && !seen => {
+                    info!("fishing: {current} was not read this time - staying");
+                    true
+                }
                 Some(b) => similar(&b.name, &current) >= 0.8 || known.iter().any(|k| similar(&b.name, k) >= 0.8),
             };
             if stay {

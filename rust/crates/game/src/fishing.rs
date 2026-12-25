@@ -12,6 +12,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use anyhow::Result;
+use image::{Rgb, RgbImage};
 use melvor_ocr::Line;
 use melvor_window::{FrameSource, InputTarget};
 use regex::Regex;
@@ -218,12 +219,57 @@ pub fn choose_spot<'a>(
 }
 
 impl<S: FrameSource> Game<S> {
-    /// Unlocked location cards in the open popup: (name line, all rares found).
+    /// Unlocked location cards in the open popup: (name line, all rares found), left to right.
+    ///
+    /// The selected card is drawn bright: its white text over the artwork was not read, so the location the character
+    /// stood at (Glowing Depths) was "not found" and missing from the survey. `white_lines` reads that one; it only
+    /// adds cards the page read missed.
     pub fn location_cards(&mut self, lines: &[Line]) -> Result<Vec<(Line, bool)>> {
+        let (p70, p140) = (self.px(70.0)?, self.px(140.0)?);
+        let mut cards = self.cards_in(lines)?;
+        let rows: Vec<i32> = cards.iter().map(|(l, _)| l.cy()).collect();
+        if let (Some(top), Some(bottom)) = (rows.iter().min(), rows.iter().max()) {
+            let white = self.white_lines(top - p70, bottom + 2 * p70)?;
+            for (card, done) in self.cards_in(&white)? {
+                if !cards.iter().any(|(c, _)| (c.cx() - card.cx()).abs() < p140 && (c.cy() - card.cy()).abs() < p70) {
+                    cards.push((card, done));
+                }
+            }
+        }
+        cards.sort_by_key(|(l, _)| (l.cy() / p70.max(1), l.cx()));
+        Ok(cards)
+    }
+
+    /// The near-white text between two heights of the last frame (right of the sidebar), read as dark on white.
+    fn white_lines(&mut self, y0: i32, y1: i32) -> Result<Vec<Line>> {
+        let img = self.frame()?;
+        let (w, h) = (img.width(), img.height());
+        let (x, y0) = (w / 10, (y0.max(0) as u32).min(h));
+        let y1 = (y1.max(0) as u32).min(h);
+        if y1 <= y0 {
+            return Ok(Vec::new());
+        }
+        let white = RgbImage::from_fn(w - x, y1 - y0, |a, b| {
+            let p = img.get_pixel(x + a, y0 + b);
+            let m = p[0].min(p[1]).min(p[2]);
+            let v = if m > 150 { 255 - m } else { 255 };
+            Rgb([v, v, v])
+        });
+        let scale = self.ocr_scale(2.0)?;
+        let mut lines = self.ocr.read(&white, None, scale)?;
+        for ln in &mut lines {
+            (ln.x, ln.y) = (ln.x + x as i32, ln.y + y0 as i32);
+        }
+        Ok(lines)
+    }
+
+    /// The location cards in these lines, each found by its "Spots Unlocked: 2 / 3" line ("SPOLS Unlocked: 2/3").
+    fn cards_in(&mut self, lines: &[Line]) -> Result<Vec<(Line, bool)>> {
+        static UNLOCKED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)spots unlocked|^\S{3,7} ?unlocked: *\d").unwrap());
         let (p70, p150, p14, p50, p140, p280) =
             (self.px(70.0)?, self.px(150.0)?, self.px(14.0)?, self.px(50.0)?, self.px(140.0)?, self.px(280.0)?);
         let mut locations = Vec::new();
-        for spots_line in lines.iter().filter(|ln| ln.text.to_lowercase().contains("spots unlocked")) {
+        for spots_line in lines.iter().filter(|ln| UNLOCKED.is_match(ln.text.trim())) {
             let names: Vec<&Line> = lines
                 .iter()
                 .filter(|ln| {
@@ -842,6 +888,25 @@ mod tests {
 #[cfg(test)]
 mod title_tests {
     use super::*;
+
+    /// Frame of 2026-12-25 with Glowing Depths selected (drawn bright over its artwork).
+    #[test]
+    fn selected_location_card() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("fishing_locations_selected.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        let lines = g.read_union(0.10, 0.05, 1.0, 0.45).unwrap();
+        let cards = g.location_cards(&lines).unwrap();
+        let read: Vec<(&str, bool)> = cards.iter().map(|(l, done)| (l.text.as_str(), *done)).collect();
+        let want = [
+            ("Shallow Shores", true),
+            ("Shrapnel River", true),
+            ("Lemvor Pier", true),
+            ("Windy Coastline", true),
+            ("Glowing Depths", false),
+            ("Coral Reef", false),
+        ];
+        assert_eq!(read, want);
+    }
 
     #[test]
     fn fish_names_are_no_spot_titles() {

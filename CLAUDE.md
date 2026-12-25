@@ -1119,6 +1119,10 @@ behaviour they describe holds for the Rust bot.
   Rune needs 1080 more Earth Rune").
 - Potion names from the page are matched with the game's own list (`true_potion`): "Huntina Potion" was a potion of its own, at
   0 of 50 for good. The recipe index drops potion names the game does not have (they were rows in Settings > Potions too).
+- The selected Fishing location is drawn bright over its artwork, so its card was not read: Glowing Depths was missing from
+  the survey while the bot fished there, and a check after a restart left Glowing Rift (248) for Gusty Cliffside (141).
+  `location_cards` adds a read of the near-white pixels alone (`white_lines`), and a check stays when the current spot was
+  not read. Look at it with `--example fishing_locations` (bot stopped).
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".
