@@ -95,7 +95,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     /// Run the course with the most xp per second among the safe ones.
     pub(crate) fn start_agility(&mut self) -> Result<bool> {
-        if self.status.as_ref().is_some_and(|st| st.skill.as_deref() == Some("Agility")) {
+        // A course this run did not pick itself (after a restart) or could not name is looked at again.
+        let known = !matches!(self.target_name.as_str(), "" | "?");
+        if known && self.status.as_ref().is_some_and(|st| st.skill.as_deref() == Some("Agility")) {
             return Ok(true);
         }
         let min_success = self.activity_num("agility", "min_success", 80.0);

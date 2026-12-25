@@ -1137,6 +1137,10 @@ behaviour they describe holds for the Rust bot.
 - Two tiers of a potion shared one bank title ("Mining Potion"), so 10 P2-A took the place of 132 P1-A and the next gear
   round would have swapped them back, and the second tier in the bank was never looked at. `tiered_title` keeps the tier:
   a stronger potion goes on, a weaker one waits in the bank until the slot is empty (`against_worn`).
+- Agility at UI scale 0.695 (2026-12-25): the course titles sat above the read area (from 0.15 of the height, now 0.11) and
+  the seconds read as "@20.oos", so every course was "?" and the bot ran Climb 1 (+3) for Climb 4 (+55). A course is found
+  back by its xp too, the running one counts ("Stop Course"), and an unknown running course is looked at again. Look at a
+  frame with `--example agility_frame -- <frame>`.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

@@ -22,7 +22,7 @@ use crate::text::similar;
 
 static TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z]+\s*\d+$").unwrap());
 static SUCCESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*%").unwrap());
-static SECONDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+[.,]\d+)\s*s\b").unwrap());
+static SECONDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+[.,][\doO]+)\s*s\b").unwrap());
 static SKILL_XP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\+\s*(\d+)\s*Skill\s*XP").unwrap());
 
 /// One course card.
@@ -36,8 +36,9 @@ pub struct Course {
     pub seconds: Option<f64>,
     /// Skill xp for a completed run.
     pub xp: Option<i64>,
-    /// Its "Start Course" button.
+    /// Its "Start Course" button ("Stop Course" on the running one).
     pub start: Line,
+    pub running: bool,
 }
 
 impl Course {
@@ -54,10 +55,16 @@ impl Course {
 impl<S: FrameSource> Game<S> {
     /// Agility page: every course card with success %, seconds per run, skill xp and its Start Course button.
     pub fn agility_courses(&mut self) -> Result<Vec<Course>> {
-        let lines = self.read_union(0.25, 0.15, 0.97, 0.75)?;
+        // From 0.11: at UI scale 0.695 the titles sit at 0.15 of the height and every course was "?".
+        let lines = self.read_union(0.25, 0.11, 0.97, 0.75)?;
         let (side, up) = (self.px(220.0)?, self.px(560.0)?);
         let mut out = Vec::new();
-        for start in lines.iter().filter(|ln| similar(ln.text.trim(), "Start Course") >= 0.85) {
+        for start in &lines {
+            let button = start.text.trim();
+            let running = similar(button, "Stop Course") >= 0.9;
+            if !running && similar(button, "Start Course") < 0.85 {
+                continue;
+            }
             let card: Vec<&Line> = lines
                 .iter()
                 .filter(|ln| (ln.cx() - start.cx()).abs() < side && 0 < start.cy() - ln.cy() && start.cy() - ln.cy() < up)
@@ -68,7 +75,11 @@ impl<S: FrameSource> Game<S> {
             let success = card.iter().find_map(|ln| SUCCESS.captures(&ln.text).and_then(|m| m[1].parse::<f64>().ok()));
             let seconds = card
                 .iter()
-                .find_map(|ln| SECONDS.captures(&ln.text.replace(',', ".")).and_then(|m| m[1].parse::<f64>().ok()));
+                .find_map(|ln| {
+                    // "20.00s" comes back as "@20.oos" on small print
+                    let m = SECONDS.captures(&ln.text)?;
+                    m[1].replace(',', ".").replace(['o', 'O'], "0").parse::<f64>().ok()
+                });
             let xp = card
                 .iter()
                 .find_map(|ln| SKILL_XP.captures(&ln.text.replace('\u{a0}', " ")).and_then(|m| m[1].parse::<i64>().ok()));
@@ -78,6 +89,7 @@ impl<S: FrameSource> Game<S> {
                 seconds,
                 xp,
                 start: start.clone(),
+                running,
             });
         }
         Ok(out)
@@ -135,10 +147,16 @@ impl<S: FrameSource + InputTarget> Game<S> {
             if !self.go_thieving_location(&loc)? {
                 return Ok(None);
             }
-            let Some(again) = self.agility_courses()?.into_iter().find(|c| similar(&c.name, &best.name) >= 0.9) else {
+            // The xp too: with no title read every course is "?", and the first one (Climb 1) was started.
+            let same = |c: &Course| similar(&c.name, &best.name) >= 0.9 && c.xp == best.xp;
+            let Some(again) = self.agility_courses()?.into_iter().find(same) else {
                 return Ok(None);
             };
             best = Course { success: best.success, ..again }; // the survey's success decided the choice
+        }
+        if best.running {
+            info!("Agility: {} already running", best.name);
+            return Ok(Some(best));
         }
         self.click(&best.start, &format!("Agility: start {} ({loc})", best.name), PAGE_SETTLE, true)?;
         Ok(Some(best))
@@ -151,7 +169,19 @@ mod tests {
 
     fn course(success: f64, seconds: f64, xp: i64) -> Course {
         let start = Line { text: "Start Course".into(), x: 0, y: 0, w: 10, h: 10 };
-        Course { name: "Climb".into(), success: Some(success), seconds: Some(seconds), xp: Some(xp), start }
+        Course { name: "Climb".into(), success: Some(success), seconds: Some(seconds), xp: Some(xp), start, running: false }
+    }
+
+    /// UI scale 0.695: no title and no seconds were read, and the slowest course ran (2026-12-25).
+    #[test]
+    fn courses_at_a_small_ui_scale() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/agility_small.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        let mut read: Vec<(String, Option<f64>, Option<f64>, Option<i64>, bool)> =
+            g.agility_courses().unwrap().into_iter().map(|c| (c.name, c.success, c.seconds, c.xp, c.running)).collect();
+        read.sort_by(|a, b| a.0.cmp(&b.0));
+        let want = [("Climb 1", 5.0, 3, true), ("Climb 2", 6.0, 3, false), ("Climb 3", 9.0, 10, false), ("Climb 4", 20.0, 55, false)];
+        assert_eq!(read, want.map(|(n, s, x, r)| (n.to_string(), Some(100.0), Some(s), Some(x), r)));
     }
 
     #[test]
