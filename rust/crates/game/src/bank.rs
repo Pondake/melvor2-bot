@@ -636,6 +636,33 @@ impl<S: FrameSource + InputTarget> Game<S> {
         Ok(find(&self.read_union(0.40, 0.03, 0.85, 0.15)?, "Search for item...", 0.6).cloned())
     }
 
+    /// Bank open: click into an empty search box. False when it is nowhere to be found.
+    fn focus_search(&mut self) -> Result<bool> {
+        let mut found = self.search_box()?;
+        if found.is_none() {
+            // an old search is still in the box
+            self.clear_bank_search()?;
+            found = self.search_box()?;
+        }
+        let mut leftover = false;
+        if found.is_none() && self.bank.search_box.is_some() {
+            // An old word the clear did not remove hides the placeholder, or the placeholder was not read: use the box
+            // where it was and empty it with Backspace. Giving up here called an item in the bank "not found".
+            found = self.bank.search_box.clone();
+            leftover = true;
+        }
+        let Some(search) = found else {
+            warn!("bank: search box not found");
+            return Ok(false);
+        };
+        self.bank.search_box = Some(search.clone());
+        self.click(&search, "bank search box", 0.4, false)?;
+        if leftover {
+            self.clear_field(40)?;
+        }
+        Ok(true)
+    }
+
     /// Open the Bank through its top-bar icon (a click on the word was lost after the Cooking page).
     pub fn open_bank(&mut self) -> Result<bool> {
         let Some(bank) = find(&self.read_union(0.07, 0.0, 0.50, 0.08)?, "Bank", 0.85).cloned() else {
@@ -717,18 +744,9 @@ impl<S: FrameSource + InputTarget> Game<S> {
     }
 
     fn bank_select_once(&mut self, name: &str) -> Result<Option<Vec<Line>>> {
-        let mut found = self.search_box()?;
-        if found.is_none() {
-            // an old search is still in the box
-            self.clear_bank_search()?;
-            found = self.search_box()?;
-        }
-        let Some(search) = found else {
-            warn!("bank: search box not found");
+        if !self.focus_search()? {
             return Ok(None);
-        };
-        self.bank.search_box = Some(search.clone());
-        self.click(&search, "bank search box", 0.4, false)?;
+        }
         self.win.type_text(&search_query(name))?;
         pause(0.9);
         let w = match &self.img {
@@ -798,27 +816,8 @@ impl<S: FrameSource + InputTarget> Game<S> {
     where
         F: FnMut(&mut Self, &str, &[Line]) -> Result<bool>,
     {
-        let mut found = self.search_box()?;
-        if found.is_none() {
-            // an old search is still in the box
-            self.clear_bank_search()?;
-            found = self.search_box()?;
-        }
-        let mut leftover = false;
-        if found.is_none() && self.bank.search_box.is_some() {
-            // An old word the clear did not remove hides the placeholder: use the box where it was and
-            // empty it with Backspace (a warning here cost half a minute each errand round).
-            found = self.bank.search_box.clone();
-            leftover = true;
-        }
-        let Some(search) = found else {
-            warn!("bank: search box not found");
+        if !self.focus_search()? {
             return Ok(());
-        };
-        self.bank.search_box = Some(search.clone());
-        self.click(&search, "bank search box", 0.4, false)?;
-        if leftover {
-            self.clear_field(40)?;
         }
         self.win.type_text(word)?;
         pause(0.9);

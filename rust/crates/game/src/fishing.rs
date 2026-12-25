@@ -546,12 +546,19 @@ impl<S: FrameSource + InputTarget> Game<S> {
 
     /// Show a spot in the panel on the right (Fishing page open). Only changes the view.
     pub fn select_spot(&mut self, spot: &FishSpot) -> Result<bool> {
-        self.location_popup(true)?;
-        let lines = self.read_union(0.10, 0.05, 1.0, 0.45)?;
-        let cards = self.location_cards(&lines)?;
-        let loc = first_max(cards.iter(), |c| similar(&c.0.text, &spot.location))
-            .map(|c| c.0.clone())
-            .filter(|l| similar(&l.text, &spot.location) >= 0.8);
+        let mut loc = None;
+        for _ in 0..2 {
+            self.location_popup(true)?;
+            let lines = self.read_union(0.10, 0.05, 1.0, 0.45)?;
+            let cards = self.location_cards(&lines)?;
+            loc = first_max(cards.iter(), |c| similar(&c.0.text, &spot.location))
+                .map(|c| c.0.clone())
+                .filter(|l| similar(&l.text, &spot.location) >= 0.8);
+            if loc.is_some() {
+                break;
+            }
+            sleep(Duration::from_secs_f64(0.8)); // one read of the popup can miss a card
+        }
         let Some(loc) = loc else {
             warn!("Fishing: location {} not found", spot.location);
             return Ok(false);
