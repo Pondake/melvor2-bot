@@ -1150,9 +1150,9 @@ behaviour they describe holds for the Rust bot.
   Flax Bush and String counted as one, so potions and twice Maple Log came in a row while Thieving waited (2026-12-25).
 - Thieving HP at UI scale 0.695 (2026-12-25): "537 / 630" read as "537 f 630", so the bot ate a Salmon Sushi every look "to
   be safe". `HP_PAIR` takes the misread slash, and HP that is not read comes from the save (`thief_vitals`).
-- The crop scan stops after one icon on the third plot of a tab and after two on the fourth, whatever the tab (cause not
-  known yet; the frame goes to `logs/crop_tip_missed.png`), so Potato (95,380 in the bank) was planted again. `fill_grid` takes
-  the crops it missed from the longest scan of the same list, with seeds and stock from the save.
+- Crop tooltips open right of and below the pointer, but near the window's right edge (fourth and fifth plot of a row) they sit
+  against that edge above the pointer. The scan ended there after one or two icons and Potato (95,380 in the bank) was planted
+  again. `crop_tooltip` looks there too, and `fill_grid` takes what is still missed from the longest scan of the same list.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

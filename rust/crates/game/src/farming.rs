@@ -318,8 +318,7 @@ pub fn known_tip(tip: CropTip, known: &[(String, i64, i64)]) -> Option<CropTip> 
 }
 
 /// A crop scan by place in the grid, with the places it missed filled in from the longest scan seen of the same grid (the
-/// same first crop). On the third and fourth plot the tooltips stop reading after one or two icons, and then Potato
-/// (95,380 in the bank) was the only crop to choose from.
+/// same first crop): with a scan that stops early Potato (95,380 in the bank) was the only crop to choose from.
 pub fn fill_grid(scan: Vec<(usize, CropTip)>, grids: &mut Vec<Vec<CropTip>>) -> Vec<(usize, CropTip)> {
     let name = |t: &CropTip| match t {
         CropTip::Crop { name, .. } => name.clone(),
@@ -534,12 +533,26 @@ impl<S: FrameSource> Game<S> {
     }
 
     /// Read the tooltip of the picker icon under the real mouse at x, y (frame pixels).
+    ///
+    /// It opens right of and below the pointer. Where the window's right edge leaves no room it sits against that edge,
+    /// above the pointer: the scan ended after one icon on the fifth plot of a row and after two on the fourth.
     pub fn crop_tooltip(&mut self, x: f64, y: f64) -> Result<Option<CropTip>> {
         let (w, h) = self.win.size()?;
         let (w, h) = (w as f64, h as f64);
         let (p50, p70, p600, p340) = (self.px(50.0)? as f64, self.px(70.0)? as f64, self.px(600.0)? as f64, self.px(340.0)? as f64);
-        let (p12, p110) = (self.px(12.0)?, self.px(110.0)?);
         let lines = self.read_union((x - p50).max(0.0) / w, (y - p70).max(0.0) / h, (x + p600).min(w) / w, (y + p340).min(h) / h)?;
+        let tip = self.tip_in(&lines)?;
+        let (width, below) = (self.px(530.0)? as f64, self.px(30.0)? as f64);
+        if tip.is_some() || x + width < w {
+            return Ok(tip);
+        }
+        let lines = self.read_union((w - width).max(0.0) / w, (y - p340).max(0.0) / h, 1.0, (y + below).min(h) / h)?;
+        self.tip_in(&lines)
+    }
+
+    /// The crop tooltip among these lines.
+    fn tip_in(&mut self, lines: &[Line]) -> Result<Option<CropTip>> {
+        let (p12, p110) = (self.px(12.0)?, self.px(110.0)?);
         if let Some(level) = lines.iter().find(|ln| ln.text.contains("Farming Level")).map(|ln| FARMING_LEVEL.captures(&ln.text)) {
             // Python: a "Farming Level" line without a readable number raised; here it counts as not read.
             let Some(level) = level.and_then(|m| m[1].replace(['I', 'l'], "1").replace('O', "0").parse().ok()) else {
@@ -1083,6 +1096,16 @@ mod tests {
                 assert!((at - icon).abs() < 15.0, "{name}: {at} for {icon}");
             }
         }
+    }
+
+    /// Live frame of 2026-12-25: the pointer on Onion in the fifth plot, its tooltip above it at the window's right edge.
+    #[test]
+    fn a_crop_tooltip_at_the_right_edge() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/picker_right_edge.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        let tip = g.crop_tooltip(2095.0, 305.0).unwrap();
+        let Some(CropTip::Crop { name, need, have, stock, .. }) = tip else { panic!("{tip:?}") };
+        assert_eq!((name.as_str(), need, have, stock), ("Onion", Some(3), Some(3382), Some(16540)));
     }
 
     /// Live frame of 2026-12-24: three tree plots for sale at once.
