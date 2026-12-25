@@ -502,6 +502,8 @@ pub struct Bot<S: FrameSource + InputTarget> {
     /// The stock and the time it began with, and the supply whose turn is next.
     supply_from: Option<i64>,
     supply_began: f64,
+    /// A supply had a real turn and no rotation step has run since.
+    rotation_due: bool,
     next_supply: Option<String>,
     started_at: f64,
     duration: f64,
@@ -577,6 +579,12 @@ pub struct Bot<S: FrameSource + InputTarget> {
     potions_look: f64,
 }
 
+/// May a supply get a turn now? After a real one not before a rotation step ran: a skipped step (Flax Bush with enough
+/// String) does not count, unless every step of the rotation was skipped.
+fn supply_may(rotation_due: bool, skips: usize, steps: usize) -> bool {
+    !rotation_due || skips >= steps
+}
+
 /// `only_while_stock_below` decides whether an until step begins; once it runs, its own goal ends it.
 fn past_the_gate(step: &Step, ran: f64) -> bool {
     step.rest.get("until").and_then(Value::as_i64).is_some_and(|n| n > 0) && ran > 5.0
@@ -614,6 +622,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             supply: None,
             supply_from: None,
             supply_began: 0.0,
+            rotation_due: false,
             next_supply: None,
             idx: 0,
             started_at: 0.0,
@@ -987,17 +996,16 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return self.try_start();
         }
         self.fed.clear();
-        // After a supply turn that took its time the step it stood before comes first, so the rotation never waits long.
-        let mut supply_may = true;
+        // After a supply turn that took its time a step of the rotation comes first, so the rotation never waits long.
         if let Some((item, _)) = self.supply.take() {
-            supply_may = !self.supply_over(&item, reason);
+            self.rotation_due |= self.supply_over(&item, reason);
         } else {
             self.idx = (self.idx + 1) % self.cfg.rotation.len();
             if self.idx == 0 {
                 self.round_over();
             }
         }
-        if supply_may && self.begin_supply() {
+        if supply_may(self.rotation_due, self.skips, self.cfg.rotation.len()) && self.begin_supply() {
             self.supply_began = now();
             self.begin_activity();
             return self.try_start();
@@ -1184,6 +1192,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         if self.start_current()? {
             (self.failures, self.skips) = (0, 0);
+            if self.supply.is_none() {
+                self.rotation_due = false;
+            }
             let key = step_key(self.current());
             if self.current().rest.get("every_hours").is_some() {
                 self.rs.step_runs.insert(key.clone(), now());
@@ -1744,6 +1755,13 @@ mod tests {
 
     fn step(json: &str) -> Step {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn after_a_supply_turn_a_step_that_runs_comes_first() {
+        assert!(supply_may(false, 0, 18));
+        assert!(!supply_may(true, 0, 18) && !supply_may(true, 2, 18));
+        assert!(supply_may(true, 18, 18));
     }
 
     #[test]
