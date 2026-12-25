@@ -1146,6 +1146,10 @@ behaviour they describe holds for the Rust bot.
 - Slayer Masters popup at UI scale 0.695 (2026-12-25): the counts lie over the monsters' pictures, so "106 / 164" read as
   "10/164" and Kuren's "148 / 158" not at all; Melee then took the task block's monster and the journal said "Task done:
   Magic Cow" with 10 to go. `master_count` reads that spot on its own. Look at a frame with `--example masters_frame`.
+- After a real supply turn a rotation step has to run before the next supply (`supply_may`, `rotation_due`). The skipped steps
+  Flax Bush and String counted as one, so potions and twice Maple Log came in a row while Thieving waited (2026-12-25).
+- Thieving HP at UI scale 0.695 (2026-12-25): "537 / 630" read as "537 f 630", so the bot ate a Salmon Sushi every look "to
+  be safe". `HP_PAIR` takes the misread slash, and HP that is not read comes from the save (`thief_vitals`).
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

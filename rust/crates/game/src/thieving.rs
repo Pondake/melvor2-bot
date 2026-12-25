@@ -65,7 +65,8 @@ impl ThiefTarget {
 /// Where the own HP bar runs, measured at full HP: (left, right, frame width, row y).
 pub type BarExtent = (i32, i32, u32, i32);
 
-static HP_PAIR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\s*/\s*(\d+)").unwrap());
+/// The slash also comes back as "f", "l", "I" or "|" ("537 f 630" on every look at UI scale 0.695).
+static HP_PAIR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\s*(?:/|\s[f|Il\\]\s)\s*(\d+)").unwrap());
 static HP_ONLY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+\s*/\s*\d+$").unwrap());
 static HEAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\+\s*(\d+)\s*H\s*[Pp]").unwrap());
 static COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d\s*H\s*[Pp]\s*\W?\s*[a-zA-Z@]?\s*(\d+)\s*$").unwrap());
@@ -584,6 +585,16 @@ mod tests {
     fn bar_ends_survive_another_ui_scale() {
         assert!(same_bar(2386, 2386) && same_bar(2386, 2650));
         assert!(!same_bar(2386, 1400));
+    }
+
+    /// UI scale 0.695: the HP read as "537 f 630", so the bot ate every look "to be safe" (2026-12-25).
+    #[test]
+    fn hp_with_a_misread_slash() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/thieving_hp.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        let v = g.read_vitals().unwrap();
+        assert_eq!((v.hp, v.hp_max, v.food_heal, v.food_count), (Some(537), Some(630), Some(85), Some(179)));
+        assert!(HP_PAIR.captures("5371630").is_none());
     }
 
     /// UI scale 0.780: the chance sat too far left of its button, and three of these four had none (2026-12-25).

@@ -170,6 +170,17 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             v.food_count = Some(saved);
         }
+        // HP not read off the page: the save has it, up to some 10 s old (max HP is 10 per Hitpoints level).
+        if v.hp.is_none() {
+            self.read_save(0.0);
+            let hp = self.save.as_ref().filter(|s| now() - s.header.written_unix < 20.0).and_then(|s| s.hp().ok());
+            if let (Some(hp), Some(level)) = (hp, self.levels.get("Hitpoints"))
+                && hp > 0
+            {
+                (v.hp, v.hp_max) = (Some(hp as i64), Some(*level as i64 * 10));
+                debug!("thieving: HP not read, the save says {hp}");
+            }
+        }
         Ok(v)
     }
 
