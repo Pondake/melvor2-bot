@@ -244,8 +244,18 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 return Ok(false);
             }
             std::thread::sleep(Duration::from_secs_f64(2.5));
+            let mut st = self.g.status()?;
+            if st.skill.as_deref() != Some("Cooking") {
+                // A lost click left 30 Raw Mackerel uncooked and ended the turn: look again, then press Create once more.
+                std::thread::sleep(Duration::from_secs_f64(2.0));
+                st = self.g.status()?;
+                if st.skill.as_deref() != Some("Cooking") && self.g.cook(best)? {
+                    info!("Cooking: {} had not started - pressed Create again", best.name);
+                    std::thread::sleep(Duration::from_secs_f64(2.5));
+                    st = self.g.status()?;
+                }
+            }
             // The recipe itself must run: Chicken still cooking from the turn before counted as Apple Pie for 7 min.
-            let st = self.g.status()?;
             let other = !st.detail.trim().is_empty() && similar(&st.detail, &best.name) < 0.7 && !st.detail.contains(&best.name);
             if st.skill.as_deref() != Some("Cooking") || other {
                 if other {
