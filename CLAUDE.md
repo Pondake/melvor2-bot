@@ -1155,6 +1155,11 @@ behaviour they describe holds for the Rust bot.
   again. `crop_tooltip` looks there too, and `fill_grid` takes what is still missed from the longest scan of the same list.
 - "Level 66 | 7h 42m left to | Level 67": with the first level unread the bar gave the next one (Cooking 67 at 66). A level
   after "left to" counts as one more than the current one (`bar_level`).
+- Recipe categories (2026-12-26): "unlocked: 3/7" (small u), "Unlocked: 316" (for 3 / 6) and "e/' Javelins" (the icon read as
+  letters) each left out a whole category, another one on every look: Fletching went without its Bows or Arrows in five of nine
+  turns and made Steel Arrows for Maple Bows. At UI scale 0.695 the read also reaches into the recipe cards ("Mitt" was clicked
+  for Bolts). `every_category` reads the list again after the round and visits what was missed. Look at a frame with
+  `--example categories -- <frame>`.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

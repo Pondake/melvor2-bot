@@ -28,7 +28,9 @@ macro_rules! re {
 
 re!(ICON_SCRAPS, r"^(?:\S{1,2}\s+)+");
 re!(ICON_BEFORE_CAPITAL, r"^((?:\S{1,2}\s+)+)[A-Z]");
-re!(UNLOCKED, r"Unlocked\W*([\dOo]+)\s*/");
+// OCR gives "unlocked: 3/7" too, and "Unlocked: 316" for "3 / 6". Asking for the capital and the slash left out whole
+// categories, a different one on every look (Fletching without its Bows).
+re!(UNLOCKED, r"(?i)unlocked\W*([\dO])");
 re!(THREE_LETTERS, r"[A-Za-z]{3,}");
 re!(SECTION_HEAD, r"^(?:\S{1,2}\s+)?[A-Z][A-Za-z' &]{3,}$");
 re!(SECTION_WORD, r"Runes|Gear|Bars|Materials|Items|Arrows|Bows");
@@ -358,27 +360,48 @@ impl<S: FrameSource> Game<S> {
         })
     }
 
+    /// The lines of the category column, without what the icons read as ("e/' Javelins").
+    fn category_lines(&mut self) -> Result<Vec<Line>> {
+        let mut lines = self.read_union(0.10, 0.08, 0.335, 0.96)?;
+        for ln in &mut lines {
+            ln.text = bare_category(&ln.text);
+        }
+        Ok(lines)
+    }
+
+    /// A category in the left column.
+    fn find_category(&mut self, category: &str) -> Result<Option<Line>> {
+        Ok(find(&self.category_lines()?, &bare_category(category), 0.85).cloned())
+    }
+
     /// Categories in the left column that have something unlocked ("Arrows / Unlocked: 3 / 11").
     pub fn recipe_categories(&mut self) -> Result<Vec<String>> {
-        let mut lines = self.read_union(0.10, 0.08, 0.335, 0.96)?;
+        let mut lines = self.category_lines()?;
         lines.sort_by_key(|l| l.cy());
         let (p110, p11, p45, p27) = (self.px(110.0)?, self.px(11.0)?, self.px(45.0)?, self.px(27.0)?);
-        let mut out = Vec::new();
+        let mut out: Vec<String> = Vec::new();
         for ln in &lines {
             let Some(m) = UNLOCKED.captures(&ln.text) else { continue };
-            if m[1].replace(['O', 'o'], "0") == "0" {
+            if matches!(&m[1], "0" | "O" | "o") {
                 continue;
             }
+            // The name stands right above, in the same column. At a small UI scale the recipe cards reach into this read:
+            // "Mitt" (Mithril Bolts) was clicked for the category Bolts.
             let names = lines.iter().filter(|n| {
                 0 < ln.cy() - n.cy()
                     && ln.cy() - n.cy() < p110
+                    && n.x < ln.x + ln.w
+                    && n.x + n.w > ln.x
                     && n.h >= p11
                     && !n.text.to_lowercase().contains("unlocked")
                     && THREE_LETTERS.is_match(&n.text)
             });
             // A long name wraps over two lines ("Intermediate Wizard" / "Gear"): the first is enough to click.
             if let Some(best) = first_max(names, |n| (n.cy() > ln.cy() - p45, -(ln.cy() - n.cy() - p27).abs())) {
-                out.push(best.text.trim().to_string());
+                let name = best.text.trim().to_string();
+                if !out.contains(&name) {
+                    out.push(name);
+                }
             }
         }
         Ok(out)
@@ -572,7 +595,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
 
     /// Unlocked recipes of one category (page open) with the first ingredient's have / need.
     pub fn category_recipes(&mut self, skill: &str, category: &str) -> Result<Vec<Recipe>> {
-        if let Some(cat) = find(&self.read_union(0.10, 0.08, 0.335, 0.96)?, category, 0.85).cloned() {
+        if let Some(cat) = self.find_category(category)? {
             self.click(&cat, &format!("{skill} category {category}"), PAGE_SETTLE, false)?;
         } else if !self.category_shown(category)? {
             debug!("{skill}: category {category} not found");
@@ -622,22 +645,46 @@ impl<S: FrameSource + InputTarget> Game<S> {
         Ok(recipes)
     }
 
+    /// The recipes of all categories (page open), in the order of the page. One look at the list can miss a category, so
+    /// it is read again at the end, with another category open, and what was missed is visited then.
+    pub fn every_category(&mut self, skill: &str) -> Result<Vec<Recipe>> {
+        let mut names = self.recipe_categories()?;
+        if names.is_empty() {
+            names = self.recipe_categories()?; // a second look if the first was empty
+        }
+        let mut found = Vec::new();
+        for category in &names {
+            found.extend(self.category_recipes(skill, category)?);
+        }
+        let missed = missed_categories(&names, &self.recipe_categories()?);
+        for (_, category) in &missed {
+            let seen: BTreeSet<String> = found.iter().map(|r: &Recipe| r.name.clone()).collect();
+            let more = self.category_recipes(skill, category)?;
+            info!("{skill}: category {category} was missing from the first read");
+            found.extend(more.into_iter().filter(|r| !seen.contains(&r.name)));
+        }
+        for (at, category) in missed {
+            names.insert(at.min(names.len()), category);
+        }
+        found.sort_by_key(|r| names.iter().position(|n| *n == r.category));
+        Ok(found)
+    }
+
     /// Every unlocked recipe of a skill, category by category, in reading order.
     pub fn survey_recipes(&mut self, skill: &str, categories: Option<&[String]>) -> Result<Vec<Recipe>> {
         if !self.open_skill(skill)? {
             return Ok(Vec::new());
         }
-        let names = match categories {
-            Some(c) if !c.is_empty() => c.to_vec(),
-            _ => {
-                let first = self.recipe_categories()?;
-                if first.is_empty() { self.recipe_categories()? } else { first } // a second look if the first was empty
+        let found = match categories {
+            Some(names) if !names.is_empty() => {
+                let mut found = Vec::new();
+                for category in names {
+                    found.extend(self.category_recipes(skill, category)?);
+                }
+                found
             }
+            _ => self.every_category(skill)?,
         };
-        let mut found = Vec::new();
-        for category in &names {
-            found.extend(self.category_recipes(skill, category)?);
-        }
         let list: Vec<String> = found.iter().map(|r| format!("{} {}/{}", r.name, r.raw, r.need)).collect();
         info!("{skill} recipes: {}", if list.is_empty() { "none read".into() } else { list.join(", ") });
         Ok(found)
@@ -645,7 +692,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
 
     /// Select a recipe (its page open) and press Create.
     pub fn create_recipe(&mut self, skill: &str, recipe: &Recipe) -> Result<bool> {
-        if let Some(cat) = find(&self.read_union(0.10, 0.08, 0.335, 0.96)?, &recipe.category, 0.85).cloned() {
+        if let Some(cat) = self.find_category(&recipe.category)? {
             self.click(&cat, &format!("{skill} category {}", recipe.category), PAGE_SETTLE, false)?;
         }
         // Not on screen: the list keeps the scroll of the last recipe, so go to the top first and then down in the
@@ -677,6 +724,19 @@ impl<S: FrameSource + InputTarget> Game<S> {
         self.click(&create, &format!("{skill}: make {}", recipe.name), PAGE_SETTLE, true)?;
         Ok(true)
     }
+}
+
+/// A category name without the scraps its icon reads as: "J) Smelting", "e/' Javelins", "A Rings".
+fn bare_category(text: &str) -> String {
+    let letters = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count();
+    let words: Vec<&str> = text.split_whitespace().skip_while(|w| letters(w) < 3).collect();
+    if words.is_empty() { text.trim().to_string() } else { words.join(" ") }
+}
+
+/// The categories in `again` that `first` does not have, with their place in the list.
+fn missed_categories(first: &[String], again: &[String]) -> Vec<(usize, String)> {
+    let new = |(_, n): &(usize, &String)| !first.iter().any(|f| similar(f, n) >= 0.85);
+    again.iter().enumerate().filter(new).map(|(i, n)| (i, n.clone())).collect()
 }
 
 /// Seconds of a potion phase as OCR gives them ("22.27s", "67.505"): two decimals, whatever stands for the "s" after it.
@@ -1154,6 +1214,31 @@ mod tests {
         g.ui().unwrap();
         let read = g.potion_batch_seconds().unwrap();
         assert!(read.is_some_and(|s| (s - 113.82).abs() < 0.02), "{read:?} {:?}", g.read_union(0.59, 0.10, 0.765, 0.45).unwrap());
+    }
+
+    #[test]
+    fn categories_beside_the_recipe_cards() {
+        // UI scale 0.695: the cards reach into the read of the category column ("Mitt" was clicked for Bolts), and
+        // "Unlocked: 3 / 6" reads as "Unlocked: 316".
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/fletching_categories.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        g.ui().unwrap();
+        assert_eq!(g.recipe_categories().unwrap(), ["Bows", "Arrows", "Boomerangs", "Javelins", "Crossbows", "Bolts", "Spears"]);
+    }
+
+    #[test]
+    fn a_category_missed_by_the_first_read() {
+        let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let first = list(&["Arrows", "Crossbows", "Spears"]);
+        assert_eq!(missed_categories(&first, &list(&["Bows", "Arrows", "Crossbows", "Spears"])), [(0, "Bows".to_string())]);
+        assert_eq!(missed_categories(&list(&["Wizard Gear"]), &list(&["Wizard Gear", "Gear"])), [(1, "Gear".to_string())]);
+        for (read, name) in [("e/' Javelins", "Javelins"), ("J) Smelting", "Smelting"), ("< Basic Food", "Basic Food"), ("— Gear", "Gear"), ("Bows", "Bows")] {
+            assert_eq!(bare_category(read), name);
+        }
+        let unlocked = |t: &str| UNLOCKED.captures(t).map(|m| !matches!(&m[1], "0" | "O" | "o"));
+        assert_eq!(unlocked("unlocked: 3/7"), Some(true));
+        assert_eq!(unlocked("Unlocked: 316"), Some(true));
+        assert_eq!(unlocked("Unlocked: O / 4"), Some(false));
     }
 
     #[test]

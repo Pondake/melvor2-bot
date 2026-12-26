@@ -86,10 +86,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             if !self.g.open_skill(skill)? || !self.g.on_page(skill)? {
                 continue;
             }
-            for category in self.g.recipe_categories()? {
-                for r in self.g.category_recipes(skill, &category)? {
-                    found.entry(r.name).or_insert_with(|| (skill.to_string(), category.clone()));
-                }
+            for r in self.g.every_category(skill)? {
+                found.entry(r.name).or_insert_with(|| (skill.to_string(), r.category));
             }
         }
         if !found.is_empty() {
