@@ -1160,6 +1160,9 @@ behaviour they describe holds for the Rust bot.
   turns and made Steel Arrows for Maple Bows. At UI scale 0.695 the read also reaches into the recipe cards ("Mitt" was clicked
   for Bolts). `every_category` reads the list again after the round and visits what was missed. Look at a frame with
   `--example categories -- <frame>`.
+- Thieving food runs out in a turn (2026-12-26): a turn starts with `min_food` (20) pieces and one used 76 Salmon Sushi, and
+  "out of food" waits for three empty looks. At 10 pieces left in the save (`low_food`) Thieving now stops and starts again,
+  which equips the next food. The Python bot's supply of Salmon Sushi (`thieving.food_goal`) was never ported.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

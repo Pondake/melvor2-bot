@@ -89,6 +89,8 @@ pub struct ThiefRun {
     pub auto_line: Option<i64>,
     /// Stalls already logged as left out for their max hit.
     pub risky_noted: std::collections::BTreeSet<String>,
+    /// When Thieving last stopped to put on another food.
+    pub food_swap_at: f64,
     /// Facts from the game's exe (uniques, xp, max hits), loaded in a thread.
     pub game: crate::gamedata::GameDataCell,
     /// The last "uniques" summary logged, and the target last announced for its unique.
@@ -146,6 +148,24 @@ fn markers_moved(last: Option<Markers>, read: Markers) -> bool {
         (a, b) => a == b,
     };
     last.is_none_or(|l| !(same(l.0, read.0) && same(l.1, read.1)))
+}
+
+#[derive(Debug, PartialEq)]
+enum LowFood {
+    Fine,
+    /// Nearly gone: stop and start again with another food.
+    Swap,
+    /// Gone, and a swap was tried just now.
+    Out,
+}
+
+/// What to do with `left` pieces of food (the save's count) in the Thieving slot, `since_swap` seconds after the last swap.
+fn low_food(left: Option<i64>, since_swap: f64) -> LowFood {
+    match left {
+        Some(n) if n <= 10 && since_swap > 600.0 => LowFood::Swap,
+        Some(0) => LowFood::Out,
+        _ => LowFood::Fine,
+    }
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -819,6 +839,26 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             v = self.thief_vitals()?;
         }
         self.thief.vitals = Some(v);
+        // The count of the save. A turn may start with `min_food` (20) pieces and use 76, and "out of food" waits for three
+        // looks at an empty slot: some 40 seconds in which nothing heals, at up to 130 HP a hit.
+        let left = self.slot_food("Thieving");
+        match low_food(left, now() - self.thief.food_swap_at) {
+            LowFood::Fine => {}
+            LowFood::Swap => {
+                info!("thieving: {} food left -> stopping to put on another food", left.unwrap_or(0));
+                self.thief.food_swap_at = now();
+                self.thief.food_zero = 0;
+                self.stop_thieving();
+                return Ok(true); // the next tick starts the step again, which equips a food with enough pieces
+            }
+            LowFood::Out if self.cfg.rotation.len() > 1 => {
+                self.thief.food_zero = 0;
+                self.stop_thieving();
+                self.next_activity("out of food")?;
+                return Ok(true);
+            }
+            LowFood::Out => {}
+        }
         let (Some(mut hp), Some(hp_max)) = (v.hp, v.hp_max.filter(|m| *m > 0)) else {
             self.thief.hp_unread += 1;
             let low_before = self.thief.last_hp_frac.is_some_and(|f| f < eat_below / 100.0);
@@ -992,6 +1032,16 @@ mod tests {
         assert_eq!((loc.as_str(), npc.as_str()), ("Farmers Market", "Craftsman"));
         assert!((rate - 16.0 / 3.6).abs() < 1e-9);
         assert_eq!(others, vec!["Lowtown".to_string()]);
+    }
+
+    #[test]
+    fn food_is_changed_before_it_runs_out() {
+        assert_eq!(low_food(Some(30), 1e9), LowFood::Fine);
+        assert_eq!(low_food(Some(10), 1e9), LowFood::Swap);
+        assert_eq!(low_food(Some(0), 1e9), LowFood::Swap);
+        assert_eq!(low_food(Some(4), 60.0), LowFood::Fine); // no other food went on: use up what is there
+        assert_eq!(low_food(Some(0), 60.0), LowFood::Out);
+        assert_eq!(low_food(None, 1e9), LowFood::Fine); // no save: the page's count decides, as before
     }
 
     #[test]
