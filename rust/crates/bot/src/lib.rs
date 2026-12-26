@@ -248,6 +248,9 @@ pub struct RustState {
     pub fish_table: melvor_game::fishing::FishTable,
     #[serde(default)]
     pub fish_read_at: f64,
+    /// Every Fishing spot a survey has read: a location whose tooltip does not show keeps its spots.
+    #[serde(default)]
+    pub spots: Vec<fishing::KnownSpot>,
     /// The last look at every Thieving location.
     #[serde(default)]
     pub thief_survey: thieving::ThiefSurvey,

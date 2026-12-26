@@ -476,7 +476,18 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
             std::thread::sleep(Duration::from_secs_f64(2.5));
             let key = format!("{skill}|{}", r.name);
-            let st_now = self.g.status()?;
+            let mut st_now = self.g.status()?;
+            if st_now.skill.as_deref() != Some(skill) && st_now.skill == running {
+                // What ran before still runs: a lost click, or a slow game. Look once more and press Create again before
+                // the recipe is passed over for two hours (a Woodcutting Potion with every ingredient in stock was).
+                std::thread::sleep(Duration::from_secs_f64(2.0));
+                st_now = self.g.status()?;
+                if st_now.skill.as_deref() != Some(skill) && self.g.create_recipe(skill, &r)? {
+                    info!("{skill}: {} had not started - pressed Create again", r.name);
+                    std::thread::sleep(Duration::from_secs_f64(2.5));
+                    st_now = self.g.status()?;
+                }
+            }
             let now_doing = st_now.skill.clone();
             if let Some(other) = now_doing.as_deref().filter(|s| *s != skill && running.as_deref() != Some(*s)) {
                 // Another skill started: this was not the skill's page. Trying the rest of the list

@@ -14,6 +14,7 @@ use melvor_game::{Recipe, similar};
 use melvor_store::Step;
 use melvor_window::{FrameSource, InputTarget};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{info, warn};
 
@@ -33,6 +34,41 @@ pub struct FishingRun {
     /// When Windows last refused the real mouse (0: not since the user was back).
     pub real_failed_at: f64,
     refused_noted: bool,
+}
+
+/// A Fishing spot as earlier surveys read it. Its xp never changes, and an unlocked location stays unlocked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KnownSpot {
+    pub location: String,
+    pub name: String,
+    pub xp: i64,
+    pub rares_done: bool,
+    /// Surveys that read this xp in a row: from the second on it stands in for a read that failed.
+    pub seen: u32,
+}
+
+/// Learn the spots just read and add the known ones this survey missed. Gives all spots and the names added.
+fn with_known(known: &mut Vec<KnownSpot>, mut spots: Vec<FishSpot>) -> (Vec<FishSpot>, Vec<String>) {
+    for s in &spots {
+        match known.iter_mut().find(|k| similar(&k.name, &s.name) >= 0.85) {
+            Some(k) => {
+                k.seen = if k.xp == s.xp { k.seen.saturating_add(1) } else { 1 };
+                (k.location, k.name, k.xp, k.rares_done) = (s.location.clone(), s.name.clone(), s.xp, s.rares_done);
+            }
+            None => {
+                let (location, name) = (s.location.clone(), s.name.clone());
+                known.push(KnownSpot { location, name, xp: s.xp, rares_done: s.rares_done, seen: 1 });
+            }
+        }
+    }
+    let mut added = Vec::new();
+    for k in known.iter().filter(|k| k.seen >= 2) {
+        if !spots.iter().any(|s| similar(&s.name, &k.name) >= 0.85) {
+            added.push(k.name.clone());
+            spots.push(FishSpot { location: k.location.clone(), name: k.name.clone(), xp: k.xp, rares_done: k.rares_done });
+        }
+    }
+    (spots, added)
 }
 
 /// The `fishing` section's weights for `choose_spot`, with Python's defaults.
@@ -176,7 +212,13 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if aware && self.rs.food.is_empty() {
             self.read_food()?; // which recipes are unlocked = which fish can be cooked
         }
-        let spots = self.g.survey_fishing()?;
+        // The tooltips of six of the seven locations stayed away in two surveys in a row, and Fishing went to Gusty
+        // Cliffside (+160) instead of Glowing Rift (+248).
+        let (spots, added) = with_known(&mut self.rs.spots, self.g.survey_fishing()?);
+        if !added.is_empty() {
+            info!("fishing: not read this time, known from before: {}", added.join(", "));
+        }
+        self.save_state();
         let known = self.fishing.known_spots.clone();
         self.fishing.known_spots.extend(spots.iter().map(|s| s.name.clone())); // accumulate: one survey can miss a location
         let (mut fish, mut cookable): (Option<FishTable>, Option<BTreeSet<String>>) = (None, None);
@@ -371,6 +413,21 @@ mod tests {
         food.insert("Swordfish".into(), (Some(250), Some(250)));
         assert_eq!(food_heals_if_low(&food, &f), None);
         assert_eq!(food_heals_if_low(&BTreeMap::new(), &f), None);
+    }
+
+    #[test]
+    fn a_spot_not_read_is_known_from_before() {
+        let spot = |l: &str, n: &str, xp: i64| FishSpot { location: l.into(), name: n.into(), xp, rares_done: false };
+        let all = vec![spot("Coast", "Windy Bay", 92), spot("Deep", "Bright Rift", 248)];
+        let mut known = Vec::new();
+        assert_eq!(with_known(&mut known, all.clone()), (all.clone(), vec![]));
+        // Read once only: that may have been a misread.
+        assert_eq!(with_known(&mut known.clone(), all[..1].to_vec()).0.len(), 1);
+        with_known(&mut known, all.clone());
+        assert_eq!(with_known(&mut known, all[..1].to_vec()), (all.clone(), vec!["Bright Rift".to_string()]));
+        // Another xp than before: not trusted until it is read twice.
+        with_known(&mut known, vec![spot("Deep", "Bright Rift", 24)]);
+        assert_eq!(with_known(&mut known, vec![]).0, all[..1].to_vec());
     }
 
     #[test]

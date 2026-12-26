@@ -1163,6 +1163,11 @@ behaviour they describe holds for the Rust bot.
 - Thieving food runs out in a turn (2026-12-26): a turn starts with `min_food` (20) pieces and one used 76 Salmon Sushi, and
   "out of food" waits for three empty looks. At 10 pieces left in the save (`low_food`) Thieving now stops and starts again,
   which equips the next food. The Python bot's supply of Salmon Sushi (`thieving.food_goal`) was never ported.
+- Fishing survey (2026-12-26): the tooltips of six of the seven locations did not show in two surveys in a row, so Gusty
+  Cliffside was fished for Glowing Rift. `with_known` (state `spots`) adds the spots that two earlier surveys agreed on. The
+  game itself showed no tooltip there, at any place on the card, also with the location selected. The spot panel's own "+N"
+  sits right below the tooltips of the last cards: the "+N" nearest to a title counts (Vibrant Shallows had +115 for +182). A
+  recipe whose Create left the previous activity running is tried once more before it rests two hours.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

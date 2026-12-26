@@ -547,10 +547,16 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     .iter()
                     .filter(|ln| ln.h >= p13 && SPOT_TITLE.is_match(ln.text.trim()) && !NOT_SPOT_TITLE.is_match(&ln.text))
                     .collect();
-                for xp_line in &tip {
+                // Top to bottom: the panel on the right has a "+N" of its own, just below the tooltips of the last
+                // cards. It gave Vibrant Shallows (+182) the xp of the spot in the panel (+115, +250).
+                let mut xp_lines = tip.clone();
+                xp_lines.sort_by_key(|ln| ln.cy());
+                for xp_line in xp_lines {
                     let Some(m) = XP_PLUS.captures(&xp_line.text) else { continue };
                     let above = titles.iter().filter(|t| 0 < xp_line.cy() - t.cy() && xp_line.cy() - t.cy() < p60);
-                    if let Some(spot) = first_max(above, |t| t.cy()) {
+                    if let Some(spot) = first_max(above, |t| t.cy())
+                        && !found.iter().any(|f| norm(&f.name) == norm(&spot.text))
+                    {
                         found.push(FishSpot {
                             location: name.text.trim().to_string(),
                             name: spot.text.trim().to_string(),
