@@ -1168,6 +1168,8 @@ behaviour they describe holds for the Rust bot.
   game itself showed no tooltip there, at any place on the card, also with the location selected. The spot panel's own "+N"
   sits right below the tooltips of the last cards: the "+N" nearest to a title counts (Vibrant Shallows had +115 for +182). A
   recipe whose Create left the previous activity running is tried once more before it rests two hours, in Cooking too.
+- The game stayed in front after the real mouse (2026-12-26): Windows refuses `SetForegroundWindow` from a process that is
+  not in front itself. `give_front_back` attaches to the game's input first and checks the result (a WARN when it failed).
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

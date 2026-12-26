@@ -12,7 +12,7 @@ pub mod dock;
 pub mod guard;
 pub mod input;
 
-pub use input::{Action, InputTarget, Key, RealMouse};
+pub use input::{Action, InputTarget, Key, RealMouse, front_not_given_back};
 
 use anyhow::{Context, Result};
 use image::RgbImage;

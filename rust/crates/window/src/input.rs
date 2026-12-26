@@ -10,13 +10,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_WHEEL,
     MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongW, HWND_BOTTOM, HWND_NOTOPMOST,
-    HWND_TOPMOST, IsWindow, PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetForegroundWindow,
+    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetShellWindow, GetWindowLongW, GetWindowThreadProcessId,
+    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, IsGUIThread, IsWindow, PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetForegroundWindow,
     SetWindowPos, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WS_EX_TOPMOST,
 };
@@ -360,6 +361,36 @@ fn is_topmost(hwnd: HWND) -> bool {
     unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
 }
 
+/// Give the front back to the window the user had there (the desktop when that one is gone), if the bot's clicks left
+/// the game in front. Windows refuses `SetForegroundWindow` from a process that is not in front itself, without a word:
+/// the game stayed in front for half an hour. Attached to the front window's input it is allowed.
+fn give_front_back(before: HWND, game: HWND) -> bool {
+    unsafe {
+        let to = if !before.is_invalid() && IsWindow(Some(before)).as_bool() { before } else { GetShellWindow() };
+        for _ in 0..3 {
+            if to == game || GetForegroundWindow() != game {
+                return true;
+            }
+            let _ = IsGUIThread(true); // a thread needs an input queue to attach
+            let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(game, None));
+            let attached = AttachThreadInput(me, other, true).as_bool();
+            let _ = SetForegroundWindow(to);
+            if attached {
+                let _ = AttachThreadInput(me, other, false);
+            }
+            sleep(Duration::from_millis(100));
+        }
+        GetForegroundWindow() != game
+    }
+}
+
+/// The game was left in front after real mouse input; reading it clears it.
+pub fn front_not_given_back() -> bool {
+    FRONT_KEPT.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+static FRONT_KEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Drop for RealMouse {
     fn drop(&mut self) {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
@@ -382,9 +413,9 @@ impl Drop for RealMouse {
         }
         unsafe {
             let _ = SetCursorPos(self.cursor.x, self.cursor.y);
-            if !self.front.is_invalid() && self.front != hwnd && IsWindow(Some(self.front)).as_bool() {
-                let _ = SetForegroundWindow(self.front);
-            }
+        }
+        if !hwnd.is_invalid() && !give_front_back(self.front, hwnd) {
+            FRONT_KEPT.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         desktop::note_own_input(self.user_tick);
         if self.screens_were_off {

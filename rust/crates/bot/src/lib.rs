@@ -1258,6 +1258,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if self.g.win.clear_topmost() {
             info!("game window was left 'always on top' - cleared");
         }
+        if melvor_window::front_not_given_back() {
+            warn!("real mouse: the game stayed in front, the window before it did not come back");
+        }
         // The full pop-up check reads the middle of the window about twenty times. In a fight a quick look
         // decides, with the full check at least every 10 s.
         let full = !self.fighting() || t - self.popup_checked_at >= 10.0 || self.g.popup_hint()?;
