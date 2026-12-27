@@ -1174,6 +1174,8 @@ behaviour they describe holds for the Rust bot.
   2026-12-27): three such turns gave "Cooking failed 3 times in a row" in the journal.
 - Ore counts for the smelting rules come from the save (`exact_counts`, 2026-12-27): the Smelting page gave "2141/1" for 214
   Gold Ore, and 15 ore read that way would start a smelt.
+- The game was "always on top" again a moment after a real-mouse stretch had lowered it, until the next tick (up to 80 s):
+  `stay_lowered` looks for a second more (2026-12-27). The tick's own check ("left 'always on top' - cleared") stays.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

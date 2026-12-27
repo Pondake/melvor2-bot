@@ -361,6 +361,21 @@ fn is_topmost(hwnd: HWND) -> bool {
     unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
 }
 
+/// The game was on top again a moment after it was lowered, also when the check right after said it was not. It then
+/// covered the user's windows until the next tick, up to 80 seconds. So look for a second more.
+fn stay_lowered(hwnd: HWND) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    for _ in 0..5 {
+        sleep(Duration::from_millis(200));
+        if is_topmost(hwnd) {
+            unsafe {
+                let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+                let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+            }
+        }
+    }
+}
+
 /// Give the front back to the window the user had there (the desktop when that one is gone), if the bot's clicks left
 /// the game in front. Windows refuses `SetForegroundWindow` from a process that is not in front itself, without a word:
 /// the game stayed in front for half an hour. Attached to the front window's input it is allowed.
@@ -416,6 +431,9 @@ impl Drop for RealMouse {
         }
         if !hwnd.is_invalid() && !give_front_back(self.front, hwnd) {
             FRONT_KEPT.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        if !hwnd.is_invalid() {
+            stay_lowered(hwnd);
         }
         desktop::note_own_input(self.user_tick);
         if self.screens_were_off {
