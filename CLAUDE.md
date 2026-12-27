@@ -1186,6 +1186,10 @@ behaviour they describe holds for the Rust bot.
 - Magic Tree (2026-12-27) read as "Magic Tree" on one page of the grid and "MagicTree" on the next: two cards, the last one not
   running, so every target check clicked it and stopped the cutting. `card_key` leaves the spaces out, and a card the status
   bar names is never clicked. Look at the grid with `--example cards -- Woodcutting` (bot stopped).
+- "Item Opened" stayed open (2026-12-27) after five or more kinds of items: they fade in one by one and Confirm comes
+  last, later than the one look the bot took. The bank's header reads behind the dialog, so the bot went on and every click was lost. Eagle Nest, Duskleaf and Silver Topaz
+  Amulet were "not found" with all three in the bank ("results: Bird Nest / Bird Nest", the same title for every search).
+  `confirm_item_opened` looks up to four times more. Check it with `--example open_container -- "Eagle Nest" "Garlic"`.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

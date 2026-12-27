@@ -440,11 +440,32 @@ impl<S: FrameSource + InputTarget> Game<S> {
     pub fn confirm_item_opened(&mut self) -> Result<Option<Vec<(u64, String)>>> {
         static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z' -]{2,}$").unwrap());
         static COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\dOo,]+$").unwrap());
-        let lines = self.read_union(0.30, 0.22, 0.78, 0.78)?;
+        let mut lines = self.read_union(0.30, 0.22, 0.78, 0.92)?;
         if find(&lines, "Item Opened", 0.8).is_none() {
             return Ok(None);
         }
-        let confirm = find(&lines, "Confirm", 0.85).cloned();
+        let mut confirm = find(&lines, "Confirm", 0.85).cloned();
+        if confirm.is_none() {
+            // The items fade in one by one and Confirm comes last: after five or more kinds it is not there yet. Left
+            // open, the dialog swallows every click in the bank: the items after it were "not found". The page
+            // header behind it still reads, so nothing else noticed.
+            self.keep_picture("item_opened.png");
+            for _ in 0..4 {
+                sleep(Duration::from_millis(1200));
+                let again = self.read_union(0.30, 0.22, 0.78, 0.92)?;
+                confirm = find(&again, "Confirm", 0.85).cloned();
+                if confirm.is_some() {
+                    lines = again;
+                    break;
+                }
+                if find(&again, "Item Opened", 0.8).is_none() {
+                    break; // closed by itself
+                }
+            }
+            if confirm.is_none() {
+                warn!("the \"Item Opened\" dialog has no readable Confirm (item_opened.png)");
+            }
+        }
         let (near_y, near_x) = (self.px(30.0)?, self.px(40.0)?);
         let mut items = Vec::new();
         for ln in &lines {
