@@ -513,6 +513,8 @@ pub struct Bot<S: FrameSource + InputTarget> {
     picked_start: bool,
     failures: u32,
     skips: usize,
+    /// Something was started in this turn.
+    worked: bool,
     skip_reason: String,
     quiet_until: f64,
     /// When the full pop-up check last ran (in a fight a quick look stands in for it).
@@ -633,6 +635,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             picked_start: false,
             failures: 0,
             skips: 0,
+            worked: false,
             skip_reason: String::new(),
             quiet_until: 0.0,
             popup_checked_at: 0.0,
@@ -992,6 +995,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             self.run_from_fight()?; // never leave a fight running unwatched
         }
         self.turn_over(&self.current().clone(), reason);
+        self.worked = false;
         if self.sub.take().is_some() {
             // The ore turn of a bar step is over: now the bars, from what came in.
             info!("switch ({reason}) -> {} {}", self.current().skill, step_target(self.current()));
@@ -1194,7 +1198,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             }
         }
         if self.start_current()? {
-            (self.failures, self.skips) = (0, 0);
+            (self.failures, self.skips, self.worked) = (0, 0, true);
             if self.supply.is_none() {
                 self.rotation_due = false;
             }

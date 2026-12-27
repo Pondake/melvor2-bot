@@ -180,6 +180,12 @@ pub fn turn_end(reason: &str) -> TurnEnd {
     }
 }
 
+/// The same for a turn that got something going first (`worked`): Cooking that ends because the raw food is used up did its
+/// work. It counted as a failure, and the journal warned after three such turns.
+pub fn turn_end_after(reason: &str, worked: bool) -> TurnEnd {
+    if worked && reason.starts_with("nothing to ") { TurnEnd::Ran } else { turn_end(reason) }
+}
+
 /// Does this step bring in the item?
 pub fn makes(step: &Step, item: &str) -> bool {
     if all_potions_step(step) {
@@ -316,7 +322,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     /// The rotation leaves `step` for `reason`: count failures in a row, and look at the supplies.
     pub(crate) fn turn_over(&mut self, step: &Step, reason: &str) {
-        let (end, t) = (turn_end(reason), now());
+        let (end, t) = (turn_end_after(reason, self.worked), now());
         let key = step_key(step);
         match end {
             TurnEnd::Ran => {
@@ -576,6 +582,15 @@ mod tests {
         ] {
             assert_eq!(turn_end(r), TurnEnd::Failed, "{r}");
         }
+    }
+
+    #[test]
+    fn out_of_ingredients_after_work_is_no_failure() {
+        assert_eq!(turn_end_after("nothing to cook", true), TurnEnd::Ran);
+        assert_eq!(turn_end_after("nothing to cook", false), TurnEnd::Failed);
+        // A turn that started and then could not go on for another reason still failed.
+        assert_eq!(turn_end_after("could not start 3x", true), TurnEnd::Failed);
+        assert_eq!(turn_end_after("switched off", true), TurnEnd::Idle);
     }
 
     #[test]

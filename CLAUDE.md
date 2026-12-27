@@ -1170,6 +1170,8 @@ behaviour they describe holds for the Rust bot.
   recipe whose Create left the previous activity running is tried once more before it rests two hours, in Cooking too.
 - The game stayed in front after the real mouse (2026-12-26): Windows refuses `SetForegroundWindow` from a process that is
   not in front itself. `give_front_back` attaches to the game's input first and checks the result (a WARN when it failed).
+- A turn that did its work and then ran out ("nothing to cook" after Glowfin and Beef) is no failure (`turn_end_after`,
+  2026-12-27): three such turns gave "Cooking failed 3 times in a row" in the journal.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".
