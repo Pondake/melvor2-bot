@@ -60,6 +60,16 @@ pub fn better_bars<'a>(bar: &str, shown: impl Iterator<Item = &'a String>) -> Ve
     better
 }
 
+/// The page tells which bars are unlocked, the save how much ore there is: "214 / 1" read as 2,141 Gold Ore.
+/// An ore the save does not give keeps the count of the page.
+pub fn exact_counts(counts: &mut BTreeMap<String, (i64, i64)>, mut in_bank: impl FnMut(&str) -> Option<i64>) {
+    for (bar, (have, _)) in counts.iter_mut().filter(|(bar, _)| bar.ends_with(" Bar")) {
+        if let Some(n) = in_bank(&ore_for_bar(bar)) {
+            *have = n;
+        }
+    }
+}
+
 /// One entry of the Mining wish list: (share of goal, -tier, ore, have, goal); the smallest wins.
 type Want = (f64, i64, String, i64, i64);
 
@@ -133,7 +143,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if rules.is_empty() {
             return Ok(false);
         }
-        let counts = self.g.read_smelting()?;
+        let mut counts = self.g.read_smelting()?;
+        exact_counts(&mut counts, |ore| self.bank_count(ore));
         if !counts.is_empty() {
             (self.smithy.counts, self.smithy.read_at) = (counts.clone(), now());
         }
@@ -261,7 +272,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// None when every useful ore is stocked (then the highest ore is fine).
     pub(crate) fn smeltable_ore(&mut self) -> Result<Option<String>> {
         if self.smithy.counts.is_empty() || now() - self.smithy.read_at > 1800.0 {
-            let counts = self.g.read_smelting()?;
+            let mut counts = self.g.read_smelting()?;
+            exact_counts(&mut counts, |ore| self.bank_count(ore));
             if !counts.is_empty() {
                 (self.smithy.counts, self.smithy.read_at) = (counts, now());
             }
@@ -341,6 +353,26 @@ mod tests {
         assert_eq!(ore_for_bar("Ironsteel Bar"), "Iron Ore");
         assert_eq!(ore_for_bar("Mithril Bar"), "Mithril Ore");
         assert_eq!(ore_for_bar("Bronze Bar"), "Copper Ore");
+    }
+
+    #[test]
+    fn the_save_corrects_the_ore_counts() {
+        let mut counts = BTreeMap::from([
+            ("Gold Bar".to_string(), (2141, 1)),
+            ("Ironsteel Bar".to_string(), (134, 3)),
+            ("Silver Bar".to_string(), (22, 1)),
+            ("Molten Glass".to_string(), (50, 1)),
+        ]);
+        exact_counts(&mut counts, |ore| match ore {
+            "Gold Ore" => Some(214),
+            "Iron Ore" => Some(135),
+            "Molten Glass" => Some(9), // what it makes, not what it takes
+            _ => None,
+        });
+        assert_eq!(counts["Gold Bar"], (214, 1));
+        assert_eq!(counts["Ironsteel Bar"], (135, 3));
+        assert_eq!(counts["Silver Bar"], (22, 1));
+        assert_eq!(counts["Molten Glass"], (50, 1));
     }
 
     #[test]
