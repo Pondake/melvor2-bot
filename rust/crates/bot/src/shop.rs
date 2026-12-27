@@ -828,6 +828,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         for (item, n) in ore_goals {
             raise(item, n); // the ore a bar step mined
         }
+        for (item, n) in self.kept_for_potions() {
+            raise(item, n);
+        }
         // Saving for a Shop item: never sell its materials.
         if let Some(gs) = self.cfg.rest.get("goals").and_then(Value::as_object) {
             for (name, goal) in gs {
@@ -935,22 +938,25 @@ impl<S: FrameSource + InputTarget> Bot<S> {
     /// Sell what has no use any more, without waiting for a gold shortage: `sell.always` (Junk from
     /// Fishing) and cooked food below the best few (the best ones and the equipped ones stay).
     pub(crate) fn sell_spare(&mut self) -> Result<i64> {
-        let mut names = self.sub_list("sell", "always").unwrap_or_default();
+        let mut names: Vec<(String, i64)> = self.sub_list("sell", "always").unwrap_or_default().into_iter().map(|n| (n, 0)).collect();
         if self.sub_flag("sell", "old_food", true) && !self.rs.food.is_empty() {
             // Without the food slots (save unreadable) no food is sold.
             if let Some(equipped) = self.equipped_food() {
                 let foods = self.food_list();
                 let keep_best = self.sub_num("sell", "keep_best_foods", 2.0).max(0.0) as usize;
                 let keep_pieces = self.sub_num("sell", "keep_food_pieces", 500.0) as i64;
-                names.extend(spare_foods(&foods, &equipped, keep_best, keep_pieces));
+                // What a step, a supply or a potion still needs stays, also when it is poor food.
+                let goals = self.sell_sources().goals;
+                let kept = |name: &str| goals.iter().find(|(k, _)| same_item(k, name, 0.9)).map_or(0, |g| g.1);
+                names.extend(spare_foods(&foods, &equipped, keep_best, keep_pieces).into_iter().map(|n| (n.clone(), kept(&n))));
             }
         }
         let mut got = 0;
-        for name in names {
-            if self.stock_count(&name) == Some(0) {
+        for (name, keep) in names {
+            if self.stock_count(&name).is_some_and(|n| n <= keep) {
                 continue;
             }
-            got += self.sell_one(&name, " (no use any more)", &mut |have, _, _| have)?;
+            got += self.sell_one(&name, " (no use any more)", &mut |have, _, _| (have - keep).max(0))?;
         }
         Ok(got)
     }

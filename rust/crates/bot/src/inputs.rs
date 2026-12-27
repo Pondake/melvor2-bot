@@ -76,6 +76,27 @@ pub fn lacks(ways: &[RecipeData], stock: &BTreeMap<String, i64>, levels: &BTreeM
     first.unwrap_or_default()
 }
 
+/// What the potions in stock-keeping take and how much of it no sale may touch: enough for `makes` makes of every
+/// potion that is `wanted` and that the levels allow. Vials are left out, the bot makes those.
+pub fn potion_inputs(
+    all: &BTreeMap<String, Vec<RecipeData>>,
+    levels: &BTreeMap<String, u32>,
+    makes: i64,
+    wanted: impl Fn(&str) -> bool,
+) -> BTreeMap<String, i64> {
+    let mut out: BTreeMap<String, i64> = BTreeMap::new();
+    for way in all.iter().filter(|(n, _)| n.contains("Potion") && wanted(n)).flat_map(|(_, ways)| ways) {
+        if way.levels.iter().any(|(skill, need)| levels.get(skill).is_some_and(|have| have < need)) {
+            continue;
+        }
+        for (item, need) in way.inputs.iter().filter(|(i, _)| i != VIAL) {
+            let keep = out.entry(item.clone()).or_default();
+            *keep = (*keep).max(need * makes);
+        }
+    }
+    out
+}
+
 /// The runes to craft before `name` can be made, when runes that Runecrafting can make now are all it lacks.
 pub fn missing_runes(
     all: &BTreeMap<String, Vec<RecipeData>>,
@@ -106,6 +127,18 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         let Some((stock, levels)) = self.stock_and_levels() else { return BTreeMap::new() };
         names.iter().filter_map(|n| Some((n.clone(), lacks(recipes_for(&data.recipes, n)?, &stock, &levels)))).collect()
+    }
+
+    /// What sales leave for the potions the bot keeps in stock ("all potions" in the rotation or the supplies). 45 Beef went
+    /// for 450 GP as food with no use, and half an hour later Cooking Potion could not be made for want of Beef.
+    pub(crate) fn kept_for_potions(&mut self) -> BTreeMap<String, i64> {
+        let keeps = self.cfg.rotation.iter().any(|s| s.is_enabled() && crate::recipes::all_potions_step(s))
+            || crate::supplies::supplies(&self.cfg).iter().any(|s| s.item.trim().eq_ignore_ascii_case(crate::recipes::ALL_POTIONS));
+        if !keeps {
+            return BTreeMap::new();
+        }
+        let data = self.thief.game.get();
+        potion_inputs(&data.recipes, &self.levels, crate::recipes::POTION_GOAL, |n| self.potion_on(n, "make"))
     }
 
     fn stock_and_levels(&mut self) -> Option<(BTreeMap<String, i64>, BTreeMap<String, u32>)> {
@@ -222,6 +255,23 @@ mod tests {
         assert_eq!(lacks(&[recipe(&[], 70)], &stock, &levels), vec!["Cooking level 70"]);
         // Vials are made when they run out.
         assert!(lacks(&[recipe(&[(VIAL, 1)], 1)], &stock, &levels).is_empty());
+    }
+
+    #[test]
+    fn sales_leave_what_potions_take() {
+        let with = |level: u32, inputs: &[(&str, i64)]| {
+            vec![RecipeData { inputs: inputs.iter().map(|(i, n)| (i.to_string(), *n)).collect(), levels: vec![("Herblore".into(), level)] }]
+        };
+        let all = BTreeMap::from([
+            ("Stew Potion P1-A".to_string(), with(5, &[(VIAL, 1), ("Leaf", 1), ("Steak", 1)])),
+            ("Stew Potion P2-A".to_string(), with(5, &[("Leaf", 2), ("Steak", 3)])),
+            ("Late Potion P1-A".to_string(), with(50, &[("Claw", 1)])),
+            ("Off Potion P1-A".to_string(), with(5, &[("Fang", 1)])),
+            ("Steak Pie".to_string(), with(1, &[("Dough", 1)])),
+        ]);
+        let levels = BTreeMap::from([("Herblore".to_string(), 9)]);
+        let kept = potion_inputs(&all, &levels, 50, |n| !n.starts_with("Off"));
+        assert_eq!(kept, BTreeMap::from([("Leaf".to_string(), 100), ("Steak".to_string(), 150)]));
     }
 
     #[test]

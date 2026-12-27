@@ -1181,6 +1181,8 @@ behaviour they describe holds for the Rust bot.
   Attack + Strength), and a lowest skill no stance trains gives a WARN. The stance is chosen when a fight starts.
 - A worn weapon does not always leave a 0 stack in the bank: the Mithril 2H Sword counted as a weapon from elsewhere and would
   never have been replaced. What is worn comes from the save (`worn_weapon`, `worn_piece`), also before a piece is smithed.
+- Beef sold as "no use any more" (2026-12-27) while Cooking Potion waited for it: every sale now leaves 50 makes of what the
+  potions in "all potions" take (`kept_for_potions`), and the food sale keeps what a step or a supply still needs.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".
