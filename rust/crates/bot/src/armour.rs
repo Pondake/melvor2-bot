@@ -149,6 +149,13 @@ pub fn gear_kind(name: &str, tier: &str) -> Option<String> {
     known.then(|| kind.to_string())
 }
 
+/// Tier and kind of a normal piece by its name in the save ("Mithril Boots U" is Mithril, Boots); None for gear
+/// from elsewhere.
+pub fn normal_gear(name: &str) -> Option<(&'static str, String)> {
+    let base = name.strip_suffix(" U").or_else(|| name.strip_suffix(" (u)")).unwrap_or(name);
+    ARMOUR_TIERS.iter().find_map(|(tier, _)| gear_kind(base, tier).map(|kind| (*tier, kind)))
+}
+
 /// Old gear to sell: a piece of a tier below the best allowed, only when a better tier holds a piece of the same
 /// kind. Being allowed to wear Steel sold the Iron Boots while no Steel Boots existed.
 pub fn old_gear_to_sell(allowed: &[&str], owned: &BTreeMap<String, BTreeSet<String>>) -> Vec<String> {
@@ -349,7 +356,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 }
                 // Never over a better piece: Steel Boots went on over Mithril Boots (u) at a Defence level the bot
                 // thought too low for Mithril.
-                let worn_now = info.as_ref().or(up.as_ref()).map(|p| p.replaces.clone()).unwrap_or_default();
+                let mut worn_now = info.as_ref().or(up.as_ref()).map(|p| p.replaces.clone()).unwrap_or_default();
+                if worn_now.is_empty() {
+                    // Not in the bank, so no panel to say what the slot holds: a worn piece would be smithed once more.
+                    worn_now = self.worn_piece(&piece).unwrap_or_default();
+                }
                 if !worn_now.is_empty() && gear_rank(&worn_now) >= gear_rank(&name) {
                     info!("armour: {worn_now} stays on (better than or as good as {name})");
                     worn_tier = worn_now.split_whitespace().next().map(String::from);
@@ -497,11 +508,35 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         Ok(guess)
     }
 
-    /// Type of the normal weapon worn ("2H Sword"), found once in the bank and remembered. A weapon from
-    /// elsewhere (no normal tier worn) gives None: then the weapon is left alone. The remembered one is checked
-    /// first: the user switched from a Copper 2H Sword to an Iron Scimitar with a shield, and a week-old memory
+    /// The normal piece of this kind ("Boots", "2H Sword") the selected loadout wears, from the save, named as the bank
+    /// does: "Mithril Boots (u)".
+    fn worn_piece(&mut self, piece: &str) -> Option<String> {
+        self.worn_items().into_iter().find(|n| normal_gear(n).is_some_and(|(_, k)| k == piece)).map(|n| match n.strip_suffix(" U") {
+            Some(base) => format!("{base} (u)"),
+            None => n,
+        })
+    }
+
+    /// Tier and type of the normal weapon the selected loadout wears, from the save.
+    pub(crate) fn worn_weapon(&mut self) -> Option<(&'static str, String)> {
+        self.worn_items().iter().filter_map(|n| normal_gear(n)).find(|(_, k)| WEAPON_TYPES.contains(&k.as_str()))
+    }
+
+    /// Type of the normal weapon worn ("2H Sword"): from the save, else found once in the bank and remembered. A
+    /// weapon from elsewhere (no normal tier worn) gives None: then the weapon is left alone. The remembered one is
+    /// checked first: the user switched from a Copper 2H Sword to an Iron Scimitar with a shield, and a week-old memory
     /// would have swapped it back.
     pub(crate) fn weapon_type(&mut self) -> Result<Option<String>> {
+        // A worn weapon does not always leave a 0 stack in the bank: the Mithril 2H Sword left none, so it counted as a
+        // weapon from elsewhere and would never have made way for the next tier.
+        if let Some((tier, kind)) = self.worn_weapon() {
+            if self.rs.weapon.kind.as_deref() != Some(kind.as_str()) || self.rs.weapon.tier.as_deref() != Some(tier) {
+                info!("weapon: wearing {tier} {kind}");
+            }
+            self.rs.weapon = Weapon { kind: Some(kind.clone()), tier: Some(tier.to_string()), t: now() };
+            self.save_state();
+            return Ok(Some(kind));
+        }
         if let (Some(kind), Some(tier)) = (self.rs.weapon.kind.clone(), self.rs.weapon.tier.clone()) {
             if !self.g.open_bank()? {
                 return Ok(None);
@@ -626,6 +661,12 @@ mod tests {
         assert_eq!(owned.get("Iron").unwrap().iter().collect::<Vec<_>>(), ["Boots"]);
         assert_eq!(owned.get("Steel").unwrap().iter().collect::<Vec<_>>(), ["2H Sword"]);
         assert!(!owned.contains_key("Mithril"));
+        assert_eq!(normal_gear("Mithril 2H Sword"), Some(("Mithril", "2H Sword".into())));
+        assert_eq!(normal_gear(&melvor_save::display_name("MelvorBase:Mithril2HSword")), Some(("Mithril", "2H Sword".into())));
+        assert_eq!(normal_gear("Rune Helmet U"), Some(("Rune", "Helmet".into())));
+        assert_eq!(normal_gear("Rune Helmet (u)"), Some(("Rune", "Helmet".into())));
+        assert_eq!(normal_gear("Air Battlestaff"), None);
+        assert_eq!(normal_gear("Maple Bow"), None);
     }
 
     #[test]

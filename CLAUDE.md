@@ -1176,6 +1176,11 @@ behaviour they describe holds for the Rust bot.
   Gold Ore, and 15 ore read that way would start a smelt.
 - The game was "always on top" again a moment after a real-mouse stretch had lowered it, until the next tick (up to 80 s):
   `stay_lowered` looks for a second more (2026-12-27). The tick's own check ("left 'always on top' - cleared") stays.
+- Melee stance (2026-12-27): the Slash tooltip of the 2H Sword was never read, so with Attack lowest no stance trained it, nothing
+  was logged and the fight stayed on Block: Defence 65 at Attack 44. `stance_table` fills in what no tooltip said (Slash =
+  Attack + Strength), and a lowest skill no stance trains gives a WARN. The stance is chosen when a fight starts.
+- A worn weapon does not always leave a 0 stack in the bank: the Mithril 2H Sword counted as a weapon from elsewhere and would
+  never have been replaced. What is worn comes from the save (`worn_weapon`, `worn_piece`), also before a piece is smithed.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

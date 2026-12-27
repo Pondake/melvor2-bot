@@ -242,25 +242,40 @@ pub fn lowest_melee(levels: &BTreeMap<String, u32>) -> Option<&'static str> {
     stats.iter().min_by_key(|(_, l)| *l).map(|(s, _)| *s)
 }
 
-/// The melee convention until the tooltips have been read: Stab and Accurate train Attack, Slash, Crush and
-/// Powerful Strength, Block Defence.
+/// The melee convention until the tooltips have been read: Stab and Accurate train Attack, Slash Attack and
+/// Strength (seen with a 2H Sword: both rose), Crush and Powerful Strength, Block Defence.
 pub fn default_stance_table() -> Vec<(String, Vec<String>)> {
-    [("Stab", "Attack"), ("Accurate", "Attack"), ("Slash", "Strength"), ("Crush", "Strength"), ("Powerful", "Strength"), ("Block", "Defence")]
-        .iter()
-        .map(|(s, k)| (s.to_string(), vec![k.to_string()]))
-        .collect()
+    let table: [(&str, &[&str]); 6] = [
+        ("Stab", &["Attack"]),
+        ("Accurate", &["Attack"]),
+        ("Slash", &["Attack", "Strength"]),
+        ("Crush", &["Strength"]),
+        ("Powerful", &["Strength"]),
+        ("Block", &["Defence"]),
+    ];
+    table.iter().map(|(s, k)| (s.to_string(), k.iter().map(|x| x.to_string()).collect())).collect()
 }
 
-/// The stance for `lowest`: one that trains only that skill, else one that trains it among others; and the
-/// weapon must have it (its button on the page).
+/// What the tooltips said, and the convention for every stance they said nothing about. The Slash tooltip of a 2H
+/// Sword was never read, so no stance trained Attack and the fight stayed on Block: Defence went to 65 with Attack at 44.
+pub fn stance_table(known: &[(String, Vec<String>)]) -> Vec<(String, Vec<String>)> {
+    let mut table: Vec<(String, Vec<String>)> = known.iter().filter(|(_, v)| !v.is_empty()).cloned().collect();
+    for (stance, trains) in default_stance_table() {
+        if !table.iter().any(|(s, _)| similar(s, &stance) >= 0.9) {
+            table.push((stance, trains));
+        }
+    }
+    table
+}
+
+/// The stance for `lowest` among those the weapon has (a button on the page): one that trains only that skill,
+/// else one that trains it among others.
 pub fn stance_pick(table: &[(String, Vec<String>)], lowest: &str, on_page: &[String]) -> Option<String> {
-    let only: Vec<&String> = table.iter().filter(|(_, t)| t.len() == 1 && t[0] == lowest).map(|(s, _)| s).collect();
-    let picks = if only.is_empty() {
-        table.iter().filter(|(_, t)| t.iter().any(|k| k == lowest)).map(|(s, _)| s).collect()
-    } else {
-        only
-    };
-    picks.into_iter().find(|s| on_page.iter().any(|b| similar(b, s) >= 0.9)).cloned()
+    let has: Vec<&(String, Vec<String>)> = table.iter().filter(|(s, _)| on_page.iter().any(|b| similar(b, s) >= 0.9)).collect();
+    has.iter()
+        .find(|(_, t)| t.len() == 1 && t[0] == lowest)
+        .or_else(|| has.iter().find(|(_, t)| t.iter().any(|k| k == lowest)))
+        .map(|(s, _)| s.clone())
 }
 
 impl<S: FrameSource + InputTarget> Bot<S> {
@@ -500,7 +515,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(Some(wanted.to_string()));
         }
         let Some(lowest) = lowest_melee(&self.levels) else { return Ok(None) };
-        let weapon = self.rs.weapon.kind.clone().unwrap_or_else(|| "unknown".into());
+        let weapon = self.worn_weapon().map(|(_, k)| k).or_else(|| self.rs.weapon.kind.clone()).unwrap_or_else(|| "unknown".into());
         let mut known: Vec<(String, Vec<String>)> =
             self.rs.stance_map.get(&weapon).map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
         if known.is_empty() && self.real_mouse_may() && self.g.real_allowed() {
@@ -519,12 +534,17 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 }
             }
         }
-        let table = if known.is_empty() { default_stance_table() } else { known };
+        let table = stance_table(&known);
         let on_page: Vec<String> = self.g.stance_buttons()?.iter().map(|ln| ln.text.trim().to_string()).collect();
         let pick = stance_pick(&table, lowest, &on_page);
-        if let Some(p) = &pick {
-            let stats: Vec<String> = MELEE.iter().map(|s| format!("{s} {}", self.levels.get(*s).copied().unwrap_or(0))).collect();
-            info!("stance: {lowest} is lowest ({}) -> {p}", stats.join(", "));
+        let stats: Vec<String> = MELEE.iter().map(|s| format!("{s} {}", self.levels.get(*s).copied().unwrap_or(0))).collect();
+        match &pick {
+            Some(p) => info!("stance: {lowest} is lowest ({}) -> {p}", stats.join(", ")),
+            None => warn!(
+                "stance: {lowest} is lowest ({}) but none of [{}] trains it - the stance stays",
+                stats.join(", "),
+                on_page.join(", ")
+            ),
         }
         Ok(pick)
     }
@@ -1246,9 +1266,23 @@ mod tests {
         assert_eq!(lowest_melee(&levels), Some("Strength")); // a tie goes to the first in order
         let page: Vec<String> = ["Slash", "Crush", "Block"].iter().map(|s| s.to_string()).collect();
         let table = default_stance_table();
-        assert_eq!(stance_pick(&table, "Strength", &page), Some("Slash".into()));
+        assert_eq!(stance_pick(&table, "Strength", &page), Some("Crush".into()));
         assert_eq!(stance_pick(&table, "Defence", &page), Some("Block".into()));
-        assert_eq!(stance_pick(&table, "Attack", &page), None); // a 2H Sword has no Stab
+        assert_eq!(stance_pick(&table, "Attack", &page), Some("Slash".into())); // a 2H Sword has no Stab
+        let sword: Vec<String> = ["Stab", "Slash", "Block"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(stance_pick(&table, "Attack", &sword), Some("Stab".into()));
+        assert_eq!(stance_pick(&table, "Strength", &sword), Some("Slash".into()));
+        assert_eq!(stance_pick(&table, "Attack", &[]), None);
+        // The tooltip of Slash was not read: what the others said stays, Slash follows the convention.
+        let part = vec![
+            ("Block".to_string(), vec!["Defence".to_string()]),
+            ("Crush".to_string(), vec!["Strength".to_string()]),
+            ("Slash".to_string(), vec![]),
+        ];
+        assert_eq!(stance_pick(&stance_table(&part), "Attack", &page), Some("Slash".into()));
+        // A tooltip that was read wins over the convention.
+        let other = stance_table(&[("Slash".to_string(), vec!["Strength".to_string()])]);
+        assert_eq!(stance_pick(&other, "Attack", &page), None);
         // From tooltips: Slash trains Attack and Strength, nothing trains only Attack.
         let read = vec![
             ("Slash".to_string(), vec!["Attack".to_string(), "Strength".to_string()]),
