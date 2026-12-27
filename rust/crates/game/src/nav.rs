@@ -315,14 +315,28 @@ impl<S: FrameSource + InputTarget> Game<S> {
         {
             return Ok(StartScreen::Game);
         }
-        let loads: Vec<&Line> = lines.iter().filter(|l| is_load(l)).collect();
-        if !loads.is_empty()
-            && (find(&lines, "Character Selection", 0.8).is_some() || find(&lines, "Import Save", 0.8).is_some())
-        {
-            if loads.len() > 1 {
+        if find(&lines, "Character Selection", 0.8).is_some() || find(&lines, "Import Save", 0.8).is_some() {
+            // The white "Load" on its green button was not read at this scale: the bot sat at Character Selection for
+            // three minutes. Larger scales read it. Every character has a "Total Level", so a missed second Load
+            // still counts as a second character.
+            let mut loads: Vec<Line> = Vec::new();
+            let mut characters = 0;
+            for scale in [None, Some(1.5), Some(2.0)] {
+                let read = match scale {
+                    None => lines.clone(),
+                    Some(s) => self.ocr.read(&img, Some(region), s)?,
+                };
+                loads = read.iter().filter(|l| is_load(l)).cloned().collect();
+                let levels = read.iter().filter(|l| norm(&l.text).contains("total level")).count();
+                characters = characters.max(levels).max(loads.len());
+                if !loads.is_empty() {
+                    break;
+                }
+            }
+            if characters > 1 {
                 return Ok(StartScreen::Choose);
             }
-            let load = loads[0].clone();
+            let Some(load) = loads.pop() else { return Ok(StartScreen::Loading) };
             self.img = Some(img);
             self.click(&load, "load the character (Character Selection)", 1.0, false)?;
             return Ok(StartScreen::Loaded);
@@ -504,6 +518,14 @@ mod tests {
         assert!(title_is("Runecrafting", "Runecrafting"));
         assert!(title_is("Crafting", "Crafting"));
         assert!(title_is("Bank", "Bank"));
+    }
+
+    /// The green "Load" is only read at a larger scale (2026-12-27).
+    #[test]
+    fn load_is_pressed_on_character_selection() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/character_selection.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        assert_eq!(g.start_screen().unwrap(), StartScreen::Loaded);
     }
 
     #[test]

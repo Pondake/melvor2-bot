@@ -1190,6 +1190,8 @@ behaviour they describe holds for the Rust bot.
   last, later than the one look the bot took. The bank's header reads behind the dialog, so the bot went on and every click was lost. Eagle Nest, Duskleaf and Silver Topaz
   Amulet were "not found" with all three in the bank ("results: Bird Nest / Bird Nest", the same title for every search).
   `confirm_item_opened` looks up to four times more. Check it with `--example open_container -- "Eagle Nest" "Garlic"`.
+- Character Selection (2026-12-27): the white "Load" on its green button was not read at OCR scale 1, so after a game restart
+  the bot waited three minutes (until the next tick's `dismiss_popup` found it). `start_screen` tries larger scales now.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".
