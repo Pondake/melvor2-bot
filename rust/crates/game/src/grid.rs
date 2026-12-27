@@ -362,6 +362,11 @@ impl<S: FrameSource> Game<S> {
     }
 }
 
+/// A card's name without its spaces: one page reads "Magic Tree" and the next one "MagicTree".
+pub fn card_key(name: &str) -> String {
+    norm(name).replace(' ', "")
+}
+
 fn title_case(word: &str) -> String {
     let mut out = String::new();
     for (i, c) in word.chars().enumerate() {
@@ -388,7 +393,9 @@ impl<S: FrameSource + InputTarget> Game<S> {
         for page in 0..max_pages {
             let mut new = 0;
             for card in self.cards_on_screen(spec, running)? {
-                if seen.insert(norm(&card.name)) {
+                // As two cards the running "Magic Tree" was passed over for a "MagicTree" that did not run: every target
+                // check clicked it again, which stopped the cutting.
+                if seen.insert(card_key(&card.name)) {
                     result.push((page, card));
                     new += 1;
                 }
@@ -489,6 +496,10 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 }
             }
         };
+        // The status bar names this very card: a click on it would stop it.
+        if !running.is_empty() && card_key(&running) == card_key(&card.name) {
+            card.active = true;
+        }
         if card.active && spec.back.is_some() && self.status()?.skill.as_deref() != Some(skill) {
             running.clear(); // leaving the detail view stopped it; start it again below
             card.active = false;
@@ -545,5 +556,16 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_read_without_its_space_is_the_same_card() {
+        assert_eq!(card_key("Magic Tree"), card_key("MagicTree"));
+        assert_ne!(card_key("Oak Tree"), card_key("Teak Tree"));
     }
 }
