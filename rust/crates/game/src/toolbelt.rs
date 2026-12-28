@@ -60,13 +60,28 @@ static SLOT_SKILL: LazyLock<Regex> =
 static EQUIP_SKILL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Equip To\W+(?:\S{1,2}\s+)?([A-Z][a-z]+)\s+[A-Z][a-z]+").unwrap());
 static BONUS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-]?\d").unwrap());
-static OFFER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)sell\s+(\d+)\s+for\D{0,3}[\d,.]+\s*GP").unwrap());
+static OFFER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)sell\s+([\doil][\doil,.]*)\s+for").unwrap());
+/// The pieces in the bank, under the item's picture.
+static OWNED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d[\d,]*$").unwrap());
 static EQUIP_TO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)Equip To\W").unwrap());
 static REPLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)^.*\bW[il1|]{2,3}\s*Replace\W*").unwrap());
 /// "(1)" after a worn item is its count; OCR reads the 1 as "I" or "l".
 static COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\([\dIl|]+\)\s*$").unwrap());
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d)\s*$").unwrap());
 static ALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bAll\s*$").unwrap());
+
+/// The pieces in "Sell 1,067 for 8,750 GP". A 0 or 1 can read as a letter, and the coin sticks to "for" ("fora 1 GP").
+fn offer_count(text: &str) -> Option<i64> {
+    let digits: String = OFFER.captures(text)?[1]
+        .chars()
+        .filter_map(|c| match c.to_ascii_lowercase() {
+            'o' => Some('0'),
+            'i' | 'l' => Some('1'),
+            c => c.is_ascii_digit().then_some(c),
+        })
+        .collect();
+    digits.parse().ok()
+}
 
 /// Read a selected item's panel as a Toolbelt item; None when it has no "Equip to Toolbelt" block.
 pub fn read_toolbelt(title: &str, panel: &[Line], px: &dyn Fn(f64) -> i32) -> Option<ToolbeltEntry> {
@@ -95,13 +110,17 @@ pub fn read_toolbelt(title: &str, panel: &[Line], px: &dyn Fn(f64) -> i32) -> Op
         .filter(|l| start.is_some_and(|s| l.cy() > s) && BONUS.is_match(l.text.trim()) && l.text.chars().any(char::is_alphabetic))
         .map(|l| l.text.trim().to_string())
         .collect();
-    // "Sell 1 for 8,750 GP" with a piece in the bank, "Sell 0 for 0 GP" for a placeholder (a zero
-    // often reads as a letter, so no match also means none).
-    let stack = panel
+    // "Sell 1 for 8,750 GP" with a piece in the bank, "Sell 0 for 0 GP" for a placeholder; no match also means none.
+    // The offer follows the amount box, often 1 for a whole stack: the count under the picture is the real one.
+    let offer = panel.iter().filter(|l| l.cy() > sell.cy()).find_map(|l| offer_count(&l.text)).unwrap_or(0);
+    let value_y = find(panel, "Stack Value:", 0.75).map_or(head.cy(), |l| l.cy());
+    let owned = panel
         .iter()
-        .filter(|l| l.cy() > sell.cy())
-        .find_map(|l| OFFER.captures(&l.text).and_then(|m| m[1].parse().ok()))
+        .filter(|l| l.cy() < value_y && l.x + l.w < head.x + px(90.0) && OWNED.is_match(l.text.trim()))
+        .filter_map(|l| l.text.trim().replace(',', "").parse().ok())
+        .max()
         .unwrap_or(0);
+    let stack = offer.max(owned);
     let mut block: Vec<&Line> = panel.iter().filter(|l| head.cy() < l.cy() && l.cy() < sell.cy() - px(10.0)).collect();
     block.sort_by_key(|l| l.cy());
     // "Equip TO:" happens. Reads at several scales can leave one line twice a few px apart: the copy
@@ -232,6 +251,13 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 }
                 let px = g.px_fn()?;
                 let Some(mut entry) = read_toolbelt(title, panel, &px) else { return Ok(true) };
+                if entry.stack == 0 && title.to_lowercase().contains("potion") {
+                    // 20 Woodcutting Potions P2-A read as none and stayed in the bank: look once more.
+                    let sell: Vec<&str> = panel.iter().map(|l| l.text.as_str()).filter(|t| t.to_lowercase().contains("sell")).collect();
+                    let again = g.bank_panel()?;
+                    entry.stack = read_toolbelt(title, &again, &px).map_or(0, |e| e.stack);
+                    info!("gear: {title} read as none ({}), looked again: {}", sell.join(" / "), entry.stack);
+                }
                 let skill = entry.skill.clone().unwrap_or_else(|| "?".into());
                 let slots: Vec<String> = entry
                     .slots
@@ -326,6 +352,25 @@ mod tests {
                 (3, SlotState::Locked, "")
             ]
         );
+    }
+
+    #[test]
+    fn counts_of_a_thousand_and_letters_for_digits() {
+        assert_eq!(offer_count("Sell 1,067 for 8,750 GP"), Some(1067));
+        assert_eq!(offer_count("Sell 2O for"), Some(20));
+        assert_eq!(offer_count("sell 1 fora 1 GP"), Some(1));
+        assert_eq!(offer_count("Sell O for O GP"), Some(0));
+        assert_eq!(offer_count("Sell Items"), None);
+    }
+
+    /// The offer says 1, the picture 20 (2026-12-28).
+    #[test]
+    fn the_whole_stack_is_counted() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/bank_potion.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        let (panel, px) = (g.bank_panel().unwrap(), g.px_fn().unwrap());
+        let e = read_toolbelt("Woodcutting Potion P2-A", &panel, &px).unwrap();
+        assert_eq!((e.stack, e.slots.len(), e.slots[0].item.as_str()), (20, 1, "Woodcutting Potion PI-A"));
     }
 
     #[test]

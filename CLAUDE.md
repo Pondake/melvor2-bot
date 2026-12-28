@@ -1192,6 +1192,9 @@ behaviour they describe holds for the Rust bot.
   `confirm_item_opened` looks up to four times more. Check it with `--example open_container -- "Eagle Nest" "Garlic"`.
 - Character Selection (2026-12-27): the white "Load" on its green button was not read at OCR scale 1, so after a game restart
   the bot waited three minutes (until the next tick's `dismiss_popup` found it). `start_screen` tries larger scales now.
+- Stacks on the Toolbelt check (2026-12-28): the count came from "Sell N for", which follows the amount box (1 for a whole
+  stack), did not match from 1,000 up ("1,067") and once read as none, so 20 Woodcutting Potions P2-A stayed in the bank under
+  the weaker P1-A. The count under the item's picture (`OWNED`) counts now, and a potion read as none is looked at again.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".
