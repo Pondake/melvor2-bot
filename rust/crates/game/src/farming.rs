@@ -824,6 +824,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         if !open {
             // Also what a tree plot without any seed looks like: every visit tried it again with the real mouse.
             info!("crops: the picker did not open or shows nothing to plant - tried again in an hour");
+            self.keep_picture("picker_not_open.png"); // the pointer is on the first icon: its tooltip, if there is one
             self.farm.crop_rest.insert(format!("{current}@{}", head.x), std::time::Instant::now() + Duration::from_secs(3600));
             return Ok(Some(current.to_string()));
         }

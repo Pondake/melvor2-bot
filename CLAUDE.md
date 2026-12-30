@@ -1212,6 +1212,8 @@ behaviour they describe holds for the Rust bot.
   where it starts. See what a panel reads as with `--example panel_of -- "Farming Potion" out.png` (bot stopped).
 - Three supply turns in a row and no Thieving for 45 minutes (2026-12-30): a supply turn that ends as a skip raised `skips`,
   and with one step in the rotation `supply_may` took that for "every step skipped". A real supply turn sets `skips` to 0.
+- "Bank" in the top bar went unread for one second (2026-12-30) and the upkeep round skipped the Shop and the gear check:
+  `bank_button` looks four times, then uses the place it had before (picture on failure: `bank_button_not_found.png`).
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

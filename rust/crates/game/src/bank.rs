@@ -87,6 +87,8 @@ pub type SellBlock = (Vec<Line>, Option<(i64, i64)>);
 /// What the bank pages learned (the Python fields on `Game`).
 #[derive(Debug, Clone, Default)]
 pub struct BankMemory {
+    /// Where the top bar showed "Bank", and the width of the window then.
+    pub button: Option<(u32, Line)>,
     /// Where the lone "x" that clears the search was last read (OCR does not always read it).
     pub clear: Option<Line>,
     /// The search box as last found.
@@ -719,10 +721,31 @@ impl<S: FrameSource + InputTarget> Game<S> {
         Ok(true)
     }
 
+    /// "Bank" in the top bar. One missed read cost a whole upkeep round its Shop and gear look, and the gear check waits
+    /// two hours for the next one: look a few times, then take the place it had before in a window of the same size.
+    fn bank_button(&mut self) -> Result<Option<Line>> {
+        let w = self.win.size()?.0;
+        for again in 0..4 {
+            if again > 0 {
+                pause(0.8);
+            }
+            if let Some(bank) = find(&self.read_union(0.07, 0.0, 0.50, 0.08)?, "Bank", 0.85).cloned() {
+                self.bank.button = Some((w, bank.clone()));
+                return Ok(Some(bank));
+            }
+        }
+        let known = self.bank.button.clone().filter(|(width, _)| *width == w).map(|(_, bank)| bank);
+        if known.is_some() {
+            info!("bank: button not read - using the place it had before");
+        }
+        Ok(known)
+    }
+
     /// Open the Bank through its top-bar icon (a click on the word was lost after the Cooking page).
     pub fn open_bank(&mut self) -> Result<bool> {
-        let Some(bank) = find(&self.read_union(0.07, 0.0, 0.50, 0.08)?, "Bank", 0.85).cloned() else {
+        let Some(bank) = self.bank_button()? else {
             warn!("bank: button not found");
+            self.keep_picture("bank_button_not_found.png");
             return Ok(false);
         };
         let icon = self.top_icon(&bank)?;
