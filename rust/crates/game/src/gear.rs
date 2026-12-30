@@ -9,7 +9,6 @@ use melvor_ocr::Line;
 use melvor_window::{FrameSource, InputTarget};
 use tracing::{info, warn};
 
-use crate::bank::BANK_PANEL_X;
 use crate::shop::is_action_button;
 use crate::text::{find, similar};
 use crate::Game;
@@ -94,7 +93,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         if self.bank_select(base)?.is_none() {
             return Ok(false);
         }
-        let mut lines = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)?;
+        let mut lines = self.bank_panel()?;
         if !shows_upgrade(&lines, target) {
             if !lines.iter().any(|ln| ln.text.trim() == "Select") {
                 let Some(pick) = find(&lines, "Select Upgrade", 0.7).cloned() else {
@@ -102,7 +101,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     return Ok(false);
                 };
                 self.click(&pick, "list the upgrades", 0.8, false)?;
-                lines = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)?;
+                lines = self.bank_panel()?;
             }
             let (low, dy) = (self.px(250.0)?, self.px(17.0)?);
             let row = lines.iter().find(|ln| same_variant(ln.text.trim(), target) && ln.cy() > low);
@@ -114,7 +113,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 return Ok(false);
             };
             self.click(&btn, &format!("choose {target}"), 0.8, false)?;
-            lines = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)?;
+            lines = self.bank_panel()?;
             if !shows_upgrade(&lines, target) {
                 info!("bank: could not choose {target}");
                 return Ok(false);

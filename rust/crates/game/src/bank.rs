@@ -27,6 +27,8 @@ use crate::Game;
 /// Left edge of the bank's item panel (Selected Item), as a share of the width. At 2140 px wide the
 /// panel starts at 0.69: from 0.72 its headers ("Combat" under Equip Food) were cut and no food went on.
 pub const BANK_PANEL_X: f64 = 0.685;
+/// The panel is this wide in reference px, whatever the UI scale: on a scaled frame of 1768 px it starts at 0.66.
+const BANK_PANEL_W: f64 = 690.0;
 
 /// At most this many tabs: more means the spacing guess went wrong.
 pub const MAX_TABS: usize = 16;
@@ -619,8 +621,16 @@ impl<S: FrameSource> Game<S> {
     }
 
     /// The lines of the selected item's panel.
+    /// Where the item panel starts, as a part of the width. At UI scale 0.988 a fixed `BANK_PANEL_X` cut "Equip To:" to
+    /// "luip To:", so no Toolbelt item had a slot and nothing was put on.
+    pub(crate) fn bank_panel_x(&mut self) -> Result<f64> {
+        let (w, panel) = (f64::from(self.win.size()?.0), f64::from(self.px(BANK_PANEL_W)?));
+        Ok(BANK_PANEL_X.min((w - panel) / w))
+    }
+
     pub fn bank_panel(&mut self) -> Result<Vec<Line>> {
-        self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)
+        let x0 = self.bank_panel_x()?;
+        self.read_union(x0, 0.06, 1.0, 0.90)
     }
 
     /// All bank tab labels left to right; tabs OCR missed are filled in from the spacing (`tab_row`).
@@ -664,7 +674,8 @@ impl<S: FrameSource> Game<S> {
     /// The Sell block of the selected item, read fresh (see `sell_block`). Reads only.
     pub fn sell_rows(&mut self) -> Result<SellBlock> {
         let px = self.px_fn()?;
-        let lines = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.95)?;
+        let x0 = self.bank_panel_x()?;
+        let lines = self.read_union(x0, 0.06, 1.0, 0.95)?;
         Ok(sell_block(&lines, &px))
     }
 }
@@ -736,8 +747,6 @@ impl<S: FrameSource + InputTarget> Game<S> {
         Ok(false)
     }
 
-    /// Empty the search box. The lone "x" is read in the same box as the search field (a narrower one
-    /// missed it every time); when OCR does not read it, its remembered spot, then Backspace.
     /// Type a word in the search box (`focus_search` clicked it) and check that the box shows it.
     fn type_search(&mut self, word: &str) -> Result<()> {
         for again in [true, false] {
@@ -762,11 +771,14 @@ impl<S: FrameSource + InputTarget> Game<S> {
         let Some(at) = self.bank.search_box.clone() else { return Ok(None) };
         let (near, w) = (self.px(18.0)?, self.win.size()?.0 as f64);
         let left = at.x - self.px(30.0)?;
-        let lines = self.read_union(0.40, 0.03, BANK_PANEL_X, 0.15)?;
-        let shown = lines.into_iter().filter(|ln| (ln.cy() - at.cy()).abs() < near && ln.x >= left && (ln.x as f64) < w * BANK_PANEL_X);
+        let x1 = self.bank_panel_x()?;
+        let lines = self.read_union(0.40, 0.03, x1, 0.15)?;
+        let shown = lines.into_iter().filter(|ln| (ln.cy() - at.cy()).abs() < near && ln.x >= left && (ln.x as f64) < w * x1);
         Ok(shown.max_by_key(|ln| ln.text.len()).map(|ln| ln.text.trim().to_string()))
     }
 
+    /// Empty the search box. The lone "x" is read in the same box as the search field (a narrower one
+    /// missed it every time); when OCR does not read it, its remembered spot, then Backspace.
     pub fn clear_bank_search(&mut self) -> Result<()> {
         let head = self.read_union(0.40, 0.03, 0.85, 0.15)?;
         if let Some(x) = head.iter().find(|ln| ln.text.trim().to_lowercase() == "x").cloned() {
@@ -826,7 +838,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
             Some(img) => img.width(),
             None => self.win.size()?.0,
         };
-        let px = self.px_fn()?;
+        let (px, panel_x) = (self.px_fn()?, self.bank_panel_x()?);
         let tabs = self.bank_tabs()?;
         let order: Vec<Option<Line>> =
             if tabs.is_empty() { vec![None] } else { self.result_tabs(&tabs)?.into_iter().map(Some).collect() };
@@ -843,7 +855,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
             let cells: Vec<(i32, i32)> = (0..2)
                 .flat_map(|r| (0..10).map(move |c| (r, c)))
                 .map(|(r, c)| (start + c * px(95.0), row_y + r * px(95.0)))
-                .filter(|(cx, _)| (*cx as f64) < w as f64 * (BANK_PANEL_X - 0.03))
+                .filter(|(cx, _)| (*cx as f64) < w as f64 * (panel_x - 0.03))
                 .collect();
             let mut empty_run = 0;
             for (i, (cx, cy)) in cells.into_iter().enumerate() {
@@ -918,7 +930,8 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 let cell = Line { text: format!("bank item {}", i + 1), x: cx - px(12.0), y: row_y - px(12.0), w: px(24.0), h: px(24.0) };
                 self.click(&cell, "select bank item", 0.6, false)?;
                 i += 1;
-                let panel = self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.97)?;
+                let x0 = self.bank_panel_x()?;
+                let panel = self.read_union(x0, 0.06, 1.0, 0.97)?;
                 // The panel's own tabs ("Selected Item", "Bank Settings") sit just above the item title.
                 let head = panel
                     .iter()
@@ -989,7 +1002,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         };
         let all = Line { text: "All".into(), x: every.x + every.w - self.px(26.0)?, y: every.y, w: self.px(22.0)?, h: every.h };
         self.click(&all, &format!("open all {name}"), 0.5, false)?;
-        let rows = block(self.read_union(BANK_PANEL_X, 0.06, 1.0, 0.90)?);
+        let rows = block(self.bank_panel()?);
         let hold = rows.iter().find(|l| l.text.to_lowercase().contains("hold to open")).cloned();
         let button = rows.iter().find(|l| crate::shop::is_action_button(&l.text, "Open")).cloned(); // the click-only form
         let count = open_count(&rows);

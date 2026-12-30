@@ -11,7 +11,7 @@ fn main() -> Result<()> {
     let frame = std::env::args().nth(1).context("frame path")?;
     let mut g = Game::new(ImageSource::open(frame.as_ref())?)?;
     g.ui()?;
-    let mut lines = g.read_union(0.685, 0.06, 1.0, 0.95)?;
+    let mut lines = g.bank_panel()?;
     lines.sort_by_key(|l| (l.cy(), l.cx()));
     for l in &lines {
         println!("{:<40} {:>5},{:<5} {}x{}", l.text, l.x, l.y, l.w, l.h);

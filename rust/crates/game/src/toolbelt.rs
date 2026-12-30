@@ -62,7 +62,7 @@ static EQUIP_SKILL: LazyLock<Regex> =
 static BONUS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-]?\d").unwrap());
 static OFFER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)sell\s+([\doil][\doil,.]*)\s+for").unwrap());
 /// The pieces in the bank, under the item's picture.
-static OWNED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d[\d,]*$").unwrap());
+static OWNED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\D{1,2}\s+)?(\d[\d,]*)$").unwrap());
 static EQUIP_TO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)Equip To\W").unwrap());
 static REPLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)^.*\bW[il1|]{2,3}\s*Replace\W*").unwrap());
 /// "(1)" after a worn item is its count; OCR reads the 1 as "I" or "l".
@@ -116,8 +116,9 @@ pub fn read_toolbelt(title: &str, panel: &[Line], px: &dyn Fn(f64) -> i32) -> Op
     let value_y = find(panel, "Stack Value:", 0.75).map_or(head.cy(), |l| l.cy());
     let owned = panel
         .iter()
-        .filter(|l| l.cy() < value_y && l.x + l.w < head.x + px(90.0) && OWNED.is_match(l.text.trim()))
-        .filter_map(|l| l.text.trim().replace(',', "").parse().ok())
+        .filter(|l| l.cy() < value_y && l.x + l.w < head.x + px(90.0))
+        // "a 54": the chest icon in front of the count is read as a letter.
+        .filter_map(|l| OWNED.captures(l.text.trim()).and_then(|m| m[1].replace(',', "").parse().ok()))
         .max()
         .unwrap_or(0);
     let stack = offer.max(owned);
@@ -371,6 +372,17 @@ mod tests {
         let (panel, px) = (g.bank_panel().unwrap(), g.px_fn().unwrap());
         let e = read_toolbelt("Woodcutting Potion P2-A", &panel, &px).unwrap();
         assert_eq!((e.stack, e.slots.len(), e.slots[0].item.as_str()), (20, 1, "Woodcutting Potion PI-A"));
+    }
+
+    /// UI scale 0.988 (2026-12-30): the panel starts further left, and "Equip To:" lost its first letters.
+    #[test]
+    fn slot_read_when_the_panel_starts_further_left() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/bank_panel_left.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        let (panel, px) = (g.bank_panel().unwrap(), g.px_fn().unwrap());
+        let e = read_toolbelt("Farming Potion P1-A", &panel, &px).unwrap();
+        assert_eq!((e.stack, e.skill.as_deref(), e.slots.len()), (54, Some("Farming"), 1));
+        assert_eq!(e.slots[0].state, SlotState::Free);
     }
 
     #[test]
