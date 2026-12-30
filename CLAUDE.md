@@ -1205,6 +1205,8 @@ behaviour they describe holds for the Rust bot.
 - Bank at UI scale 0.988 (2026-12-30): Tab 9 wraps to a second row, and the item cells hang under the lowest row
   (`tab_bottom`): every click landed on the edge above the items. The start of a typed word also got lost ("ulet" for
   "Silver Topaz Amulet"): `type_search` reads the box and types once more.
+- Sea Bream was "no food" at UI scale 0.988 (2026-12-30): OCR gave "Heals for:" and "+275" as two lines, and a recipe
+  without healing is dropped (`panel_heals` joins them). Look at a frame with `--example recipe_panel -- <frame>`.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

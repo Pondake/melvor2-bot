@@ -50,6 +50,8 @@ re!(COUNT_LOOSE, r"^\s*([\d,]+)\s*[/|\\]?\s*[iIl1|/!]{1,3}\s*$");
 re!(INPUT_NAME, r"^[A-Za-z][A-Za-z' ]{2,}$");
 re!(COOKING_LEVEL, r"(?i)Cooking Level\s*(\d+)");
 re!(NOT_FOOD, r"(?i)cooking|level|choose|recipe|food|proteins|unlock");
+re!(HEALS_LABEL, r"(?i)^heals\s*for\s*[:.;,]?$");
+re!(HEALS_VALUE, r"^\+\s*(\d+)$");
 re!(HEALS, r"(?i)heals\s*for\s*[:.;,]?\s*\+?\s*(\d+)");
 re!(AMOUNT_ONLY, r"^[\d,.]+\s*[KkMm]?$");
 re!(FIREMAKING_LEVEL, r"(?i)Firemaking Level\s*(\d+)");
@@ -211,6 +213,19 @@ fn components(img: &RgbImage, x0: u32, y0: u32, w: u32, h: u32, mask: impl Fn(&R
 fn pixels(img: &RgbImage, rx0: f64, ry0: f64, rx1: f64, ry1: f64) -> (u32, u32, u32, u32) {
     let (w, h) = (img.width() as f64, img.height() as f64);
     ((rx0 * w) as u32, (ry0 * h) as u32, ((rx1 * w) as u32).min(img.width()), ((ry1 * h) as u32).min(img.height()))
+}
+
+/// "Heals for: +275" in the recipe panel. OCR can split it in two, label and number (UI scale 0.988): Sea Bream then
+/// counted as no food at all and was not cooked with a hundred raw ones in the bank.
+fn panel_heals(lines: &[Line]) -> Option<i64> {
+    if let Some(n) = lines.iter().rev().find_map(|l| HEALS.captures(&l.text)).and_then(|m| m[1].parse().ok()) {
+        return Some(n);
+    }
+    let label = lines.iter().find(|l| HEALS_LABEL.is_match(l.text.trim()))?;
+    lines
+        .iter()
+        .filter(|l| (l.cy() - label.cy()).abs() <= label.h && l.x >= label.x + label.w / 2 && l.x - (label.x + label.w) < label.w)
+        .find_map(|l| HEALS_VALUE.captures(l.text.trim()).and_then(|m| m[1].parse().ok()))
 }
 
 impl<S: FrameSource> Game<S> {
@@ -848,7 +863,7 @@ impl<S: FrameSource> Game<S> {
     /// From 0.545: at UI scale 0.68 the panel starts at 0.56 and "Heals for" was cut off at 0.57.
     pub fn recipe_panel(&mut self) -> Result<(Option<i64>, Option<i64>)> {
         let lines = self.read_union(0.545, 0.08, 0.80, 0.62)?;
-        let heals = lines.iter().rev().find_map(|l| HEALS.captures(&l.text)).and_then(|m| m[1].parse().ok());
+        let heals = panel_heals(&lines);
         let mut haves: Vec<&Line> = lines.iter().filter(|l| similar(&l.text, "You Have") >= 0.8).collect();
         haves.sort_by_key(|l| l.cy());
         let mut stock = None;
@@ -1159,6 +1174,17 @@ mod tests {
 
     /// Frames of 2026-12-24: Magic, Resilience and Cooking Potion collapsed, the count of Melee and the row of Mining
     /// not read by the page read.
+    #[test]
+    fn healing_split_from_its_label() {
+        let at = |text: &str, x: i32, y: i32, w: i32| Line { text: text.into(), x, y, w, h: 12 };
+        let (label, value) = (at("Heals for:", 1078, 213, 67), at("+275", 1151, 214, 34));
+        let badge = at("l, +11", 963, 211, 35); // the xp badge of a recipe card, left of the panel
+        assert_eq!(panel_heals(&[value.clone(), badge.clone(), label.clone()]), Some(275));
+        assert_eq!(panel_heals(&[badge.clone(), label.clone()]), None);
+        assert_eq!(panel_heals(&[value, badge]), None);
+        assert_eq!(panel_heals(&[at("Heals for. +281", 1078, 213, 110)]), Some(281));
+    }
+
     #[test]
     fn potion_sections_and_missed_cards() {
         let open = |f: &str| {
