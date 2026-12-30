@@ -508,6 +508,9 @@ pub struct Bot<S: FrameSource + InputTarget> {
     /// A supply had a real turn and no rotation step has run since.
     rotation_due: bool,
     next_supply: Option<String>,
+    /// The upkeep round of a step without an end (`upkeep_round`): when the last one was, and whether one runs now.
+    round_at: f64,
+    in_round: bool,
     started_at: f64,
     duration: f64,
     picked_start: bool,
@@ -590,6 +593,15 @@ fn supply_may(rotation_due: bool, skips: usize, steps: usize) -> bool {
     !rotation_due || skips >= steps
 }
 
+/// A restart is no reason for an upkeep round: the first one comes ten minutes later (seconds, of the hour).
+const ROUND_AFTER_START: f64 = 3000.0;
+
+/// Is it time to break off a step without an end for the upkeep? `ends`: the step has a time or a goal of its own, so
+/// the rounds and the supplies get their turn when it is over. `every` 0 turns the rounds off.
+fn upkeep_due(ends: bool, since_round: f64, ran: f64, every: f64) -> bool {
+    !ends && every > 0.0 && since_round >= every && ran >= every.min(600.0)
+}
+
 /// `only_while_stock_below` decides whether an until step begins; once it runs, its own goal ends it.
 fn past_the_gate(step: &Step, ran: f64) -> bool {
     step.rest.get("until").and_then(Value::as_i64).is_some_and(|n| n > 0) && ran > 5.0
@@ -629,6 +641,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             supply_began: 0.0,
             rotation_due: false,
             next_supply: None,
+            round_at: now() - ROUND_AFTER_START,
+            in_round: false,
             idx: 0,
             started_at: 0.0,
             duration: 0.0,
@@ -1022,6 +1036,46 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.try_start()
     }
 
+    /// The upkeep of a step without an end. Everything that waits for a turn to be over (the mill, the bank, the Shop,
+    /// the gear, a supply that is short) would wait forever: with Thieving as the only step the mill stood empty for two
+    /// days. Once an hour the step stops, the rounds that are due run, a supply gets its turn and the step goes on.
+    fn upkeep_round(&mut self) -> Result<()> {
+        self.round_at = now();
+        let step = self.current().clone();
+        info!("upkeep: {} stops for the rounds that wait for it", step.skill);
+        self.event("activity", "Upkeep: mill, bank, Shop, gear and supplies");
+        if step.skill == "Thieving" {
+            if self.g.open_skill("Thieving")? {
+                self.stop_thieving();
+            }
+        } else if self.fighting() {
+            self.run_from_fight()?;
+        }
+        self.turn_over(&step, "min done");
+        self.in_round = true;
+        let done = self.upkeep_errands();
+        self.in_round = false;
+        if let Err(e) = done {
+            // The user came back, or a page did not open: the step first, the rest in ten minutes.
+            self.round_at = now() - ROUND_AFTER_START;
+            return Err(e);
+        }
+        info!("upkeep: done after {:.1} min", (now() - self.round_at) / 60.0);
+        if self.begin_supply() {
+            self.supply_began = now();
+        }
+        self.begin_activity();
+        self.try_start()
+    }
+
+    fn upkeep_errands(&mut self) -> Result<()> {
+        self.farm_errand()?; // with the mill and the ranch
+        self.shop_errand()?;
+        self.gear_errand()?;
+        self.quest_errand()?;
+        self.armour_errand()
+    }
+
     /// The goal of an "until" step, when the bank holds it: (pieces, goal).
     fn until_reached(&mut self, step: &Step) -> Option<(i64, i64)> {
         if recipes::all_potions_step(step) {
@@ -1159,7 +1213,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
 
     /// Must the bank, Shop, gear and quest rounds wait? See `errands_wait`.
     pub(crate) fn errands_must_wait(&self) -> bool {
-        errands_wait(&self.current().skill, self.status.as_ref().and_then(|s| s.skill.as_deref()), self.round_in_fight)
+        !self.in_round && errands_wait(&self.current().skill, self.status.as_ref().and_then(|s| s.skill.as_deref()), self.round_in_fight)
     }
 
     /// The Shop and gear rounds beside a weak fight, on the farm's terms. At the start of a turn they left the character
@@ -1366,6 +1420,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         if self.duration > 0.0 && t - self.started_at >= self.duration {
             return self.next_activity(&format!("{:.0} min done", self.duration / 60.0));
+        }
+        let ends = self.duration > 0.0 || self.sub.is_some() || self.supply.is_some() || self.current().rest.contains_key("until");
+        if upkeep_due(ends, t - self.round_at, t - self.started_at, self.num("upkeep_minutes", 60.0) * 60.0) {
+            return self.upkeep_round();
         }
         let skill = self.current().skill.clone();
         if self.cfg.rotation.len() > 1 && !self.current().is_enabled() {
@@ -1772,6 +1830,18 @@ mod tests {
         assert!(supply_may(false, 0, 18));
         assert!(!supply_may(true, 0, 18) && !supply_may(true, 2, 18));
         assert!(supply_may(true, 18, 18));
+    }
+
+    #[test]
+    fn only_a_step_without_an_end_stops_for_upkeep() {
+        let hour = 3600.0;
+        assert!(upkeep_due(false, hour, hour, hour));
+        assert!(!upkeep_due(true, 9.0 * hour, 9.0 * hour, hour), "a turn with an end has its own moment");
+        assert!(!upkeep_due(false, hour - 1.0, 9.0 * hour, hour));
+        // After a supply turn the step runs first; after a restart the round waits ten minutes.
+        assert!(!upkeep_due(false, hour, 60.0, hour));
+        assert!(!upkeep_due(false, ROUND_AFTER_START, 9.0 * hour, hour) && upkeep_due(false, ROUND_AFTER_START + 600.0, 9.0 * hour, hour));
+        assert!(!upkeep_due(false, 9.0 * hour, 9.0 * hour, 0.0), "0 turns it off");
     }
 
     #[test]
