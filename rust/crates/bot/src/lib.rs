@@ -1019,7 +1019,12 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         self.fed.clear();
         // After a supply turn that took its time a step of the rotation comes first, so the rotation never waits long.
         if let Some((item, _)) = self.supply.take() {
-            self.rotation_due |= self.supply_over(&item, reason);
+            if self.supply_over(&item, reason) {
+                self.rotation_due = true;
+                // The supply's own "nothing left to cook" counted as a skipped rotation step. With one step in the rotation
+                // that was all of them, so supply followed on supply and Thieving waited for an hour.
+                self.skips = 0;
+            }
         } else {
             self.idx = (self.idx + 1) % self.cfg.rotation.len();
             if self.idx == 0 {

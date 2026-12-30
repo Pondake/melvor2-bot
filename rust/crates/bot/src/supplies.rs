@@ -183,7 +183,9 @@ pub fn turn_end(reason: &str) -> TurnEnd {
 /// The same for a turn that got something going first (`worked`): Cooking that ends because the raw food is used up did its
 /// work. It counted as a failure, and the journal warned after three such turns.
 pub fn turn_end_after(reason: &str, worked: bool) -> TurnEnd {
-    if worked && reason.starts_with("nothing to ") { TurnEnd::Ran } else { turn_end(reason) }
+    // "no Raw Sea Bream for Sea Bream" after 207 were cooked.
+    let used_up = reason.starts_with("nothing to ") || (reason.starts_with("no ") && reason.contains(" for "));
+    if worked && used_up { TurnEnd::Ran } else { turn_end(reason) }
 }
 
 /// Does this step bring in the item?
@@ -588,6 +590,8 @@ mod tests {
     fn out_of_ingredients_after_work_is_no_failure() {
         assert_eq!(turn_end_after("nothing to cook", true), TurnEnd::Ran);
         assert_eq!(turn_end_after("nothing to cook", false), TurnEnd::Failed);
+        assert_eq!(turn_end_after("no Raw Sea Bream for Sea Bream", true), TurnEnd::Ran);
+        assert_eq!(turn_end_after("no Raw Sea Bream for Sea Bream", false), TurnEnd::Failed);
         // A turn that started and then could not go on for another reason still failed.
         assert_eq!(turn_end_after("could not start 3x", true), TurnEnd::Failed);
         assert_eq!(turn_end_after("switched off", true), TurnEnd::Idle);
