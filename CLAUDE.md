@@ -1214,6 +1214,11 @@ behaviour they describe holds for the Rust bot.
   and with one step in the rotation `supply_may` took that for "every step skipped". A real supply turn sets `skips` to 0.
 - "Bank" in the top bar went unread for one second (2026-12-30) and the upkeep round skipped the Shop and the gear check:
   `bank_button` looks four times, then uses the place it had before (picture on failure: `bank_button_not_found.png`).
+- Compost bins (2026-12-30): the picker's tooltips name no seeds, so `choose_crop` took it for closed and three bins stood on
+  Super Compost ("Not enough ingredients.") without any Compost to make it from. A blocked bin now gets the other of the two
+  products (`choose_bin_product`, real mouse, by place in the grid). Look at a picker with `--example plot_picker`.
+- The auto-eat line read as 96 for 160 four looks in a row (2026-12-30) and the journal asked for Auto Eat upgrades. A lower
+  line now needs 20 looks (`LOWER_LINE_LOOKS`): upgrades only raise it.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

@@ -259,6 +259,12 @@ fn plot_headers_at(lines: &[Line], p: [i32; 5]) -> Vec<(Line, String)> {
     out
 }
 
+/// The product for a bin that cannot go on with `current`: its place in the picker and its name. The first two are Compost
+/// and Super Compost; a plot's label loses the word Compost ("Super", or nothing).
+fn other_bin_product(current: &str) -> (usize, &'static str) {
+    if current.to_lowercase().starts_with("super") { (0, "Compost") } else { (1, "Super Compost") }
+}
+
 /// The white "/ need" of a cost text in the box; anything coloured in front (a coin, the amount owned)
 /// is skipped. Python: `white_need` (`have_need(box)[1]`).
 fn white_need(ocr: &Ocr, img: &RgbImage, x: i32, y: i32, w: i32, h: i32) -> Option<i64> {
@@ -691,9 +697,15 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     if self.farm.crop_rest.get(&rest_key).is_some_and(|until| std::time::Instant::now() < *until) {
                         continue;
                     }
-                    if plants.iter().any(|btn| head.x <= btn.cx() && btn.cx() <= head.x + p390 && btn.cy() > head.cy()) {
+                    if let Some(btn) = plants.iter().find(|btn| under(&head, btn)) {
                         picked.insert((head.x, head.cy()));
-                        match self.choose_crop(&head, &current, &lines) {
+                        let bin = similar(btn.text.trim(), "Begin Compost") >= 0.85;
+                        if bin && !blocked(btn, &lines) {
+                            continue; // the bin can start with the product it has
+                        }
+                        let chosen =
+                            if bin { self.choose_bin_product(&head, &current, &lines) } else { self.choose_crop(&head, &current, &lines) };
+                        match chosen {
                             Ok(Some(crop)) if crop != current => done.switched.push(crop),
                             Ok(Some(_)) => {}
                             Ok(None) => {
@@ -782,6 +794,22 @@ impl<S: FrameSource + InputTarget> Game<S> {
     ///
     /// Counted from the label alone, the scan of the Flowers tab began at the second icon: Sunflower (6 seeds) was never
     /// seen and the flower plot stood empty as "nothing to plant".
+    /// A compost bin short of ingredients gets the other product. Its picker shows no seeds, so `choose_crop` never knew
+    /// it: three bins stood on Super Compost for days with no Compost to make it from and 16,540 Onions for Compost.
+    fn choose_bin_product(&mut self, head: &Line, current: &str, lines: &[Line]) -> Result<Option<String>> {
+        let (place, name) = other_bin_product(current);
+        let (x0, y0, step_x, _) = self.picker_grid(head, lines)?;
+        let select = (head.x + self.px(PICKER_SELECT_DX)?) as f64;
+        let mut m = self.win.real_mouse()?;
+        m.click(select, head.cy() as f64, Duration::from_millis(800))?;
+        m.click(x0 + place as f64 * step_x, y0, Duration::from_millis(800))?;
+        drop(m);
+        info!("compost bin: not enough ingredients for {current} - trying {name}");
+        // At most one change per product in this time: with neither possible the bin would go back and forth.
+        self.farm.crop_rest.insert(format!("{current}@{}", head.x), std::time::Instant::now() + CROP_REST);
+        Ok(Some(name.to_string()))
+    }
+
     fn picker_grid(&mut self, head: &Line, lines: &[Line]) -> Result<(f64, f64, f64, f64)> {
         let (p12, p330) = (self.px(12.0)?, self.px(330.0)?);
         let compost = lines.iter().any(|ln| {
@@ -949,6 +977,14 @@ mod tests {
 
     fn line(text: &str, x: i32, y: i32, w: i32, h: i32) -> Line {
         Line { text: text.into(), x, y, w, h }
+    }
+
+    #[test]
+    fn a_blocked_bin_gets_the_other_product() {
+        assert_eq!(other_bin_product("Super"), (0, "Compost"));
+        assert_eq!(other_bin_product("Super Compost"), (0, "Compost"));
+        assert_eq!(other_bin_product(""), (1, "Super Compost"));
+        assert_eq!(other_bin_product("Compost"), (1, "Super Compost"));
     }
 
     #[test]

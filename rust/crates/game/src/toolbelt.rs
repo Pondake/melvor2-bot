@@ -118,7 +118,7 @@ pub fn read_toolbelt(title: &str, panel: &[Line], px: &dyn Fn(f64) -> i32) -> Op
         .iter()
         .filter(|l| l.cy() < value_y && l.x + l.w < head.x + px(90.0))
         // "a 54": the chest icon in front of the count is read as a letter.
-        .filter_map(|l| OWNED.captures(l.text.trim()).and_then(|m| m[1].replace(',', "").parse().ok()))
+        .filter_map(|l| owned_count(l.text.trim(), l.x < head.x + px(12.0)))
         .max()
         .unwrap_or(0);
     let stack = offer.max(owned);
@@ -154,6 +154,14 @@ pub fn read_toolbelt(title: &str, panel: &[Line], px: &dyn Fn(f64) -> i32) -> Op
         slots.push(ToolbeltSlot { n, state, item: COUNT.replace(&worn, "").to_string(), line: (*ln).clone() });
     }
     Some(ToolbeltEntry { name: title.to_string(), skill, bonuses, stack, slots, equipped: false, topped_up: 0 })
+}
+
+/// The count under the item's picture. `with_icon`: the line starts at the chest icon before it, so the first sign is that
+/// icon, also when it reads as a digit ("81" for a single Straw Hat).
+fn owned_count(text: &str, with_icon: bool) -> Option<i64> {
+    let count = OWNED.captures(text)?.get(1)?;
+    let digits = if with_icon && count.start() == 0 { &text[1..] } else { count.as_str() };
+    digits.trim_start_matches(',').replace(',', "").parse().ok()
 }
 
 /// Is this the potion `base`, whatever its tier and the spaces OCR lost?
@@ -353,6 +361,16 @@ mod tests {
                 (3, SlotState::Locked, "")
             ]
         );
+    }
+
+    #[test]
+    fn the_chest_icon_is_no_digit() {
+        assert_eq!(owned_count("a 54", true), Some(54));
+        assert_eq!(owned_count("81", true), Some(1));
+        assert_eq!(owned_count("8 1,067", true), None); // left to the Sell block
+        assert_eq!(owned_count("20", false), Some(20));
+        assert_eq!(owned_count("1,067", false), Some(1067));
+        assert_eq!(owned_count("8", true), None);
     }
 
     #[test]
