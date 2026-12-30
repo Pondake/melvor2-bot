@@ -1195,6 +1195,10 @@ behaviour they describe holds for the Rust bot.
 - Stacks on the Toolbelt check (2026-12-28): the count came from "Sell N for", which follows the amount box (1 for a whole
   stack), did not match from 1,000 up ("1,067") and once read as none, so 20 Woodcutting Potions P2-A stayed in the bank under
   the weaker P1-A. The count under the item's picture (`OWNED`) counts now, and a potion read as none is looked at again.
+- The auto-eat line got stuck on a misread (2026-12-28): one look read 64 for 160, and every right read after it was refused
+  as "more than twice the last one". For 41 hours the Herbalist (7.6 xp/s) counted as too strong and the bot stole from the
+  Craftsman (5.6). Another line now counts after four looks in a row, up or down (`settle_line`). A guard that compares a
+  read with the last one needs a way back.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

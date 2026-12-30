@@ -87,6 +87,10 @@ pub struct ThiefRun {
     pub vitals: Option<Vitals>,
     /// The last auto-eat line read on the HP bar.
     pub auto_line: Option<i64>,
+    /// Another line than that one, and how many looks in a row showed it (`settle_line`).
+    pub line_seen: Option<(i64, u32)>,
+    /// The last misread food count logged, with the save's count.
+    pub food_note: (Option<i64>, i64),
     /// Stalls already logged as left out for their max hit.
     pub risky_noted: std::collections::BTreeSet<String>,
     /// When Thieving last stopped to put on another food.
@@ -185,7 +189,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if let Some(saved) = self.slot_food("Thieving")
             && v.food_count.is_none_or(|n| n > saved + 50)
         {
-            if v.food_count.is_some() {
+            // Once per pair of readings: the same misread came every look (10,000 lines in two days).
+            if v.food_count.is_some() && self.thief.food_note != (v.food_count, saved) {
+                self.thief.food_note = (v.food_count, saved);
                 info!("thieving: header reads {:?} food, the save says {saved} - taking the save", v.food_count);
             }
             v.food_count = Some(saved);
@@ -308,15 +314,30 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         let (mut auto, mut max_hit) = self.g.hp_markers(v.hp, hp_max)?;
         self.sync_bar_extent();
         // The markers are a fraction of the bar times max HP: a max HP read as 4700 for 470 put the auto-eat line
-        // at 1142 (2026-12-14, Evil Plant). The line moves only with the food: a jump to more than twice the last
-        // one, or past 60% of max HP, is a misread.
+        // at 1142 (2026-12-14, Evil Plant). Past 60% of max HP is a misread, and another line than the last one
+        // has to come back a few looks in a row, up or down (`settle_line`).
         if let Some(a) = auto
-            && (self.thief.auto_line.is_some_and(|old| old > 0 && a > old * 2) || (hp_max > 0 && a * 10 > hp_max * 6))
+            && hp_max > 0
+            && a * 10 > hp_max * 6
         {
             debug!("HP bar: auto-eat read at {a} of {hp_max} - ignored");
             auto = None;
         }
-        auto = auto.map(|a| exact_auto_line(a, hp_max));
+        auto = auto.map(|a| {
+            let read = exact_auto_line(a, hp_max);
+            let line = settle_line(self.thief.auto_line, &mut self.thief.line_seen, read, hp_max);
+            if line != read {
+                debug!("HP bar: auto-eat read at {read}, the line stays at {line} until it comes back");
+            }
+            line
+        });
+        // A fight that only looked too strong because of a misread line gives the Shop's Auto Eat no priority.
+        if let Some(a) = auto
+            && self.rs.auto_eat_short.as_ref().is_some_and(|s| s.auto < a && s.max_hit < a)
+        {
+            self.rs.auto_eat_short = None;
+            self.save_state();
+        }
         if auto.is_some_and(|a| a > 0) {
             self.thief.auto_line = auto;
             if self.rs.auto_line != auto {
@@ -978,9 +999,56 @@ fn exact_auto_line(read: i64, hp_max: i64) -> i64 {
     if round > 0.0 && (share - round).abs() <= 0.015 { (hp_max as f64 * round + 1e-6).floor() as i64 } else { read }
 }
 
+/// Looks in a row that have to show another auto-eat line before it counts.
+const LINE_LOOKS: u32 = 4;
+
+/// The auto-eat line after a look that read `read`. One misread (64 for 160, 2026-12-28) used to count at once, and the
+/// right line was then refused for being more than twice that: for two days every better target was "too strong".
+fn settle_line(old: Option<i64>, seen: &mut Option<(i64, u32)>, read: i64, hp_max: i64) -> i64 {
+    let near = |a: i64, b: i64| (a - b).abs() <= (hp_max / 40).max(3);
+    let Some(old) = old.filter(|o| *o > 0 && !near(*o, read)) else {
+        *seen = None;
+        return read;
+    };
+    let looks = seen.filter(|(line, _)| near(*line, read)).map_or(1, |(_, n)| n + 1);
+    if looks >= LINE_LOOKS {
+        *seen = None;
+        return read;
+    }
+    *seen = Some((read, looks));
+    old
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_misread_does_not_move_the_auto_eat_line() {
+        let mut seen = None;
+        assert_eq!(settle_line(None, &mut seen, 160, 640), 160);
+        // One look at 64, then the right line again.
+        assert_eq!(settle_line(Some(160), &mut seen, 64, 640), 160);
+        assert_eq!(settle_line(Some(160), &mut seen, 160, 640), 160);
+        assert_eq!(seen, None);
+        // A new Hitpoints level moves it a little: at once.
+        assert_eq!(settle_line(Some(157), &mut seen, 160, 640), 160);
+    }
+
+    #[test]
+    fn a_wrong_auto_eat_line_heals_by_itself() {
+        let (mut line, mut seen) = (64, None);
+        for _ in 0..LINE_LOOKS - 1 {
+            line = settle_line(Some(line), &mut seen, 160, 640);
+            assert_eq!(line, 64);
+        }
+        assert_eq!(settle_line(Some(line), &mut seen, 160, 640), 160);
+        // Different misreads do not add up.
+        let mut seen = None;
+        for read in [64, 300, 64, 300, 64, 300] {
+            assert_eq!(settle_line(Some(160), &mut seen, read, 640), 160);
+        }
+    }
 
     #[test]
     fn the_auto_eat_line_is_a_round_share() {
