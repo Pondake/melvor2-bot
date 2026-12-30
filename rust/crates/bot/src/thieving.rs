@@ -1001,6 +1001,9 @@ fn exact_auto_line(read: i64, hp_max: i64) -> i64 {
 
 /// Looks in a row that have to show another auto-eat line before it counts.
 const LINE_LOOKS: u32 = 4;
+/// The same for a lower line. Auto Eat upgrades only raise it, so a lower one is a misread or the end of one: 96 for 160 was
+/// read four times in a row and put "Auto Eat upgrades get priority" in the journal.
+const LOWER_LINE_LOOKS: u32 = 20;
 
 /// The auto-eat line after a look that read `read`. One misread (64 for 160, 2026-12-28) used to count at once, and the
 /// right line was then refused for being more than twice that: for two days every better target was "too strong".
@@ -1011,7 +1014,7 @@ fn settle_line(old: Option<i64>, seen: &mut Option<(i64, u32)>, read: i64, hp_ma
         return read;
     };
     let looks = seen.filter(|(line, _)| near(*line, read)).map_or(1, |(_, n)| n + 1);
-    if looks >= LINE_LOOKS {
+    if looks >= if read < old { LOWER_LINE_LOOKS } else { LINE_LOOKS } {
         *seen = None;
         return read;
     }
@@ -1030,6 +1033,13 @@ mod tests {
         // One look at 64, then the right line again.
         assert_eq!(settle_line(Some(160), &mut seen, 64, 640), 160);
         assert_eq!(settle_line(Some(160), &mut seen, 160, 640), 160);
+        assert_eq!(seen, None);
+        // Four looks at a lower line (2026-12-30) are not enough, twenty are.
+        let mut line = 160;
+        for look in 1..=20 {
+            line = settle_line(Some(line), &mut seen, 96, 640);
+            assert_eq!(line, if look < 20 { 160 } else { 96 });
+        }
         assert_eq!(seen, None);
         // A new Hitpoints level moves it a little: at once.
         assert_eq!(settle_line(Some(157), &mut seen, 160, 640), 160);
