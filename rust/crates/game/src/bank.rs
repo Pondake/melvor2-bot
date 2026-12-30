@@ -89,6 +89,8 @@ pub struct BankMemory {
     pub clear: Option<Line>,
     /// The search box as last found.
     pub search_box: Option<Line>,
+    /// Middle of the lowest row of tabs, as `bank_tabs` last read it: the item cells hang under that row.
+    pub tab_bottom: i32,
     /// Titles of the results the last `bank_select` clicked, for the log when the item was not found.
     pub seen: Vec<String>,
     /// The last name the search did not find (not a bank that failed to open). `equip_food` resets it.
@@ -296,6 +298,31 @@ pub fn tab_row(lines: &[Line], min_gap: i32, left: i32) -> Vec<Line> {
     }
     out.truncate(MAX_TABS);
     out
+}
+
+/// The tab labels of the top row, and those of the rows under it: at a large UI scale the tabs wrap (Tab 9 under Tab 1).
+pub fn split_tab_rows(lines: &[Line], row_gap: i32) -> (Vec<Line>, Vec<Line>) {
+    let tabs: Vec<Line> = lines.iter().filter(|ln| TAB_LABEL.is_match(ln.text.trim())).cloned().collect();
+    let top = tabs.iter().map(Line::cy).min().unwrap_or(0);
+    let (first, below): (Vec<Line>, Vec<Line>) = tabs.into_iter().partition(|ln| ln.cy() - top < row_gap);
+    let mut wrapped: Vec<Line> = Vec::new();
+    for ln in below {
+        if !wrapped.iter().any(|w| (w.cx() - ln.cx()).abs() < row_gap && (w.cy() - ln.cy()).abs() < row_gap) {
+            wrapped.push(ln); // one line per tab: the union reads some of them twice
+        }
+    }
+    (first, wrapped)
+}
+
+/// Does the search box show the typed word? The start of it got lost when the game was slow ("ulet" for "Silver Topaz
+/// Amulet"), and the results were those of another word. A long word runs on under the item panel: its end may be missing.
+pub fn box_shows(shown: &str, typed: &str) -> bool {
+    let (shown, typed) = (norm(shown), norm(typed));
+    let n = shown.chars().count();
+    if n == 0 || (n < typed.chars().count() && n < 12) {
+        return similar(&shown, &typed) >= 0.85;
+    }
+    similar(&shown, &typed.chars().take(n).collect::<String>()) >= 0.85
 }
 
 /// Titles of the selected item's panel (the item name and its price on one line, near the top).
@@ -599,9 +626,13 @@ impl<S: FrameSource> Game<S> {
     /// All bank tab labels left to right; tabs OCR missed are filled in from the spacing (`tab_row`).
     /// The band is wide: at UI scale 0.68 the tabs sit at y 0.12.
     pub fn bank_tabs(&mut self) -> Result<Vec<Line>> {
-        let (min_gap, left) = (self.px(50.0)?, self.px(320.0)?);
-        let lines = self.read_union(0.05, 0.08, 0.60, 0.19)?;
-        Ok(tab_row(&lines, min_gap, left))
+        let (min_gap, left, row_gap) = (self.px(50.0)?, self.px(320.0)?, self.px(30.0)?);
+        let lines = self.read_union(0.05, 0.08, 0.60, 0.26)?;
+        let (first, wrapped) = split_tab_rows(&lines, row_gap);
+        let mut tabs = tab_row(&first, min_gap, left);
+        self.bank.tab_bottom = tabs.iter().chain(&wrapped).map(Line::cy).max().unwrap_or(0);
+        tabs.extend(wrapped);
+        Ok(tabs)
     }
 
     /// Bank tabs worth a look during a search, best first: the orange ones (a result in them), then
@@ -707,6 +738,35 @@ impl<S: FrameSource + InputTarget> Game<S> {
 
     /// Empty the search box. The lone "x" is read in the same box as the search field (a narrower one
     /// missed it every time); when OCR does not read it, its remembered spot, then Backspace.
+    /// Type a word in the search box (`focus_search` clicked it) and check that the box shows it.
+    fn type_search(&mut self, word: &str) -> Result<()> {
+        for again in [true, false] {
+            self.win.type_text(word)?;
+            pause(0.9);
+            let Some(shown) = self.search_shows()? else { return Ok(()) };
+            if box_shows(&shown, word) || !again {
+                return Ok(());
+            }
+            info!("bank: the search box shows \"{shown}\" for \"{word}\" - typing it again");
+            if let Some(b) = self.bank.search_box.clone() {
+                self.click(&b, "bank search box", 0.6, false)?;
+            }
+            self.clear_field(40)?;
+            pause(0.8);
+        }
+        Ok(())
+    }
+
+    /// The text in the search box; None when nothing was read there.
+    fn search_shows(&mut self) -> Result<Option<String>> {
+        let Some(at) = self.bank.search_box.clone() else { return Ok(None) };
+        let (near, w) = (self.px(18.0)?, self.win.size()?.0 as f64);
+        let left = at.x - self.px(30.0)?;
+        let lines = self.read_union(0.40, 0.03, BANK_PANEL_X, 0.15)?;
+        let shown = lines.into_iter().filter(|ln| (ln.cy() - at.cy()).abs() < near && ln.x >= left && (ln.x as f64) < w * BANK_PANEL_X);
+        Ok(shown.max_by_key(|ln| ln.text.len()).map(|ln| ln.text.trim().to_string()))
+    }
+
     pub fn clear_bank_search(&mut self) -> Result<()> {
         let head = self.read_union(0.40, 0.03, 0.85, 0.15)?;
         if let Some(x) = head.iter().find(|ln| ln.text.trim().to_lowercase() == "x").cloned() {
@@ -761,8 +821,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         if !self.focus_search()? {
             return Ok(None);
         }
-        self.win.type_text(&search_query(name))?;
-        pause(0.9);
+        self.type_search(&search_query(name))?;
         let w = match &self.img {
             Some(img) => img.width(),
             None => self.win.size()?.0,
@@ -776,7 +835,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 self.click(tab, &format!("bank {}", tab.text), 0.5, false)?;
             }
             // Item cells hang under the tab labels: first cell just left of "Tab 1", 95 px apart.
-            let row_y = tab.as_ref().map_or(px(205.0), |t| t.cy()) + px(116.0);
+            let row_y = tab.as_ref().map_or(px(205.0), |t| t.cy().max(self.bank.tab_bottom)) + px(116.0);
             let start = tabs.first().map_or((w as f64 * 0.125) as i32, |t| t.cx() - px(20.0));
             let img = self.snap()?;
             // A query matches more than names: "Copper Arrows" listed every kind of arrow and bow, and the
@@ -833,15 +892,14 @@ impl<S: FrameSource + InputTarget> Game<S> {
         if !self.focus_search()? {
             return Ok(());
         }
-        self.win.type_text(word)?;
-        pause(0.9);
+        self.type_search(word)?;
         let px = self.px_fn()?;
         let tabs = self.bank_tabs()?;
         let Some(first) = tabs.first().cloned() else { return Ok(()) };
         let mut seen: Vec<String> = Vec::new();
         for tab in self.result_tabs(&tabs)? {
             self.click(&tab, &format!("bank {}", tab.text), 0.5, false)?;
-            let row_y = tab.cy() + px(116.0);
+            let row_y = tab.cy().max(self.bank.tab_bottom) + px(116.0);
             let mut img = self.snap()?;
             self.bank.cell_left = false;
             let mut i = 0;
@@ -1117,6 +1175,31 @@ impl<S: FrameSource + InputTarget> Game<S> {
 
 #[cfg(test)]
 mod tests {
+    /// UI scale 0.988: Tab 9 wrapped to a second row, and every click landed above the items (2026-12-30).
+    #[test]
+    fn tabs_in_two_rows_and_the_word_in_the_box() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/bank_two_tab_rows.png");
+        let mut g = Game::new(melvor_window::ImageSource::open(&path).unwrap()).unwrap();
+        let tabs = g.bank_tabs().unwrap();
+        assert_eq!(tabs.len(), 9, "{tabs:?}");
+        let row = tabs[0].cy().max(g.bank.tab_bottom) + g.px(116.0).unwrap();
+        let (top, bottom) = (330.0 * 0.8765, 400.0 * 0.8765); // the first cell runs from 322 to 411 in the picture
+        assert!((top..bottom).contains(&(row as f64)), "row at {row}, cells from {top} to {bottom}");
+        let at = |x: i32| Line { text: "Search for item...".into(), x, y: 104, w: 120, h: 18 };
+        g.bank.search_box = Some(at(912));
+        let shown = g.search_shows().unwrap().unwrap();
+        assert!(box_shows(&shown, "Silver Topaz Amulet"), "{shown}");
+    }
+
+    #[test]
+    fn a_word_that_lost_its_start_is_seen() {
+        assert!(!box_shows("ulet", "Silver Topaz Amulet") && !box_shows("vel", "Mithril Javelin"));
+        assert!(!box_shows("Search for item...", "Coal") && !box_shows("Coal", "Mithril Javelin"));
+        assert!(box_shows("Coal", "Coal") && box_shows("Mithril Javelin|", "Mithril Javelin"));
+        assert!(box_shows("Studded Elk Leather Vam", "Studded Elk Leather Vambraces"));
+        assert!(!box_shows("thril Javelin", "Mithril Javelin"));
+    }
+
     #[test]
     fn panel_tabs_are_no_item_title() {
         assert!(!super::is_item_title("x"));
