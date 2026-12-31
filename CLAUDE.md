@@ -1233,6 +1233,8 @@ behaviour they describe holds for the Rust bot.
   waited 25 minutes (2026-12-31). The farm now has its turn while fishing (`farm_near_the_goal`); the other rounds still wait.
 - "Crafting Stall" with "Thieving" unread was taken for the skill Crafting, and Thieving started again (2026-12-31; "Cooking Stall"
   too). `owner_of` gives such a name to its own skill, as it did for "Crafting Potion".
+- Bolstered Fishing Line (2026-12-31) has three costs and "0 / 30" was not read, so the bot tried to buy it with the material
+  missing. `ShopEntry.chips` counts the cost boxes on the card: with one unread the upgrade is not in reach.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

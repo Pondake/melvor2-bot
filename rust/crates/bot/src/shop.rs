@@ -177,6 +177,9 @@ pub fn upgrade_missing(e: &ShopEntry, levels: &BTreeMap<String, u32>, gold: Opti
     if costs.is_empty() {
         // Every upgrade costs something: without a price the card was not read completely.
         missing.push((Missing::Price, "price not read".into()));
+    } else if e.chips > e.costs.len() {
+        // "0 / 30" read as nothing: the other two costs were covered and the bot tried to buy the upgrade.
+        missing.push((Missing::Price, "a cost not read".into()));
     }
     missing
 }
@@ -1170,6 +1173,11 @@ mod tests {
         let coins = entry("Slayer", "Slayer Loadout", &[(1_200, 5_000)]);
         assert_eq!(upgrade_missing(&coins, &levels, Some(90_000), 0)[0].0, Missing::Material);
         assert_eq!(upgrade_missing(&entry("Mining", "x", &[]), &levels, None, 0)[0].0, Missing::Price);
+        let mut unread = entry("Fishing", "x", &[(700_240, 500_000), (701, 600)]);
+        unread.chips = 2;
+        assert!(upgrade_missing(&unread, &levels, Some(700_240), 0).is_empty());
+        unread.chips = 3;
+        assert_eq!(upgrade_missing(&unread, &levels, Some(700_240), 0)[0].0, Missing::Price);
         let ok = entry("Bank Slots", "+25 Bank Slots", &[(90_000, 40_000)]);
         assert!(upgrade_missing(&ok, &levels, Some(90_000), 40_000).is_empty());
     }

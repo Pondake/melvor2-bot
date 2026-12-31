@@ -19,6 +19,7 @@ fn read(frame: &str) -> (Option<i64>, Vec<ShopEntry>) {
 fn costs(cards: &[ShopEntry], name: &str, skill: Option<&str>) -> Vec<(i64, i64)> {
     let found: Vec<&ShopEntry> = cards.iter().filter(|c| c.name == name && skill.is_none_or(|s| c.skill.as_deref() == Some(s))).collect();
     assert_eq!(found.len(), 1, "{name} {skill:?} in {cards:#?}");
+    assert!(found[0].chips <= found[0].costs.len(), "{name}: {} chips, costs {:?}", found[0].chips, found[0].costs);
     found[0].costs.clone()
 }
 

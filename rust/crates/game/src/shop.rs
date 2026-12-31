@@ -75,6 +75,8 @@ pub struct ShopEntry {
     pub costs: Vec<(i64, i64)>,
     /// Every chip's "/ need" was read.
     pub exact: bool,
+    /// The cost chips seen on the card, also those whose numbers were not read.
+    pub chips: usize,
     /// "Complete Hobgoblin Camp 0 / 10 times": a requirement no gold can buy, as (area, done, needed).
     pub task: Option<(String, i64, i64)>,
 }
@@ -342,6 +344,7 @@ pub fn parse_cards(
             let boxes = cost_chips_cut(&tall, px(70.0), px(38.0), px(20.0), 40);
             let chips = read_chips(ocr, &tall, &boxes);
             entry.costs = chips.iter().filter_map(|&(have, need)| need.filter(|n| *n != 0).map(|n| (have.unwrap_or(0), n))).collect();
+            entry.chips = chips.len();
             entry.exact = !chips.is_empty() && chips.iter().all(|c| c.1.is_some_and(|n| n != 0));
             // The enlarged-strip read is for chips that were found but not fully read; a card with no chip
             // in view gets no costs (the strip then holds requirement text or the next card).
