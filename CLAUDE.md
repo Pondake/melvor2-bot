@@ -1229,6 +1229,8 @@ behaviour they describe holds for the Rust bot.
   The panel is read up to three times and known locations keep their last reading (picture: `location_not_found.png`).
 - "Most recent Items found" (2026-12-31), text of a pop-up over the Quests page, became the "Action for you". `quest_lines` looks
   again and leaves such lines out (`over_the_page`).
+- With under 150 pieces to go every errand waits (`nearly_done`), which was the whole turn for a supply of 110 fish: a ripe plot
+  waited 25 minutes (2026-12-31). The farm now has its turn while fishing (`farm_near_the_goal`); the other rounds still wait.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

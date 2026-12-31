@@ -607,6 +607,12 @@ fn past_the_gate(step: &Step, ran: f64) -> bool {
     step.rest.get("until").and_then(Value::as_i64).is_some_and(|n| n > 0) && ran > 5.0
 }
 
+/// May the farm have its turn with little to go? A few fish too many do no harm, and a supply of 110 fish counts as "little
+/// to go" for its whole turn: a ripe plot waited 25 minutes. Ore and bars stop at what other rows keep, so there it waits.
+fn farm_near_the_goal(skill: &str) -> bool {
+    skill == "Fishing"
+}
+
 /// Thieving and a running fight need the bot on their own page: the long rounds (bank, Shop, gear, quests) wait. A Combat
 /// step whose fight has not started yet does not.
 /// `beside`: this fight is weak enough to run on alone.
@@ -1509,6 +1515,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             return Ok(());
         }
         if nearly_done && !self.verify {
+            if farm_near_the_goal(&skill) {
+                self.farm_errand()?;
+            }
             return Ok(());
         }
         // The errands come after the activity: smithy, farm and ranch, shop.
@@ -1855,6 +1864,12 @@ mod tests {
         assert!(!past_the_gate(&both, 0.1) && past_the_gate(&both, 600.0));
         let gate = step(r#"{"skill": "Crafting", "target": "String", "only_while_stock_below": ["String", 150]}"#);
         assert!(!past_the_gate(&gate, 600.0));
+    }
+
+    #[test]
+    fn the_farm_does_not_wait_for_a_short_catch() {
+        assert!(farm_near_the_goal("Fishing"));
+        assert!(!farm_near_the_goal("Mining") && !farm_near_the_goal("Smithing"));
     }
 
     #[test]
