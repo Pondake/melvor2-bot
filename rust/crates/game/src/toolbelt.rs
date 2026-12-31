@@ -58,7 +58,7 @@ pub struct ToolbeltEntry {
 static SLOT_SKILL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Slot\W+(?:\S{1,2}\s+)?([A-Z][a-z]+)\s+[A-Z][a-z]+").unwrap());
 static EQUIP_SKILL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)Equip To\W+(?:\S{1,2}\s+)?([A-Z][a-z]+)\s+[A-Z][a-z]+").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)Equip To\W+(?:\S{1,3}\s+)?([A-Z][a-z]+)\s+[A-Z][a-z]+").unwrap());
 static BONUS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-]?\d").unwrap());
 static OFFER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)sell\s+([\doil][\doil,.]*)\s+for").unwrap());
 /// The pieces in the bank, under the item's picture.
@@ -445,6 +445,10 @@ mod tests {
         ];
         let e = read_toolbelt("Ranged Potion PI-A", &panel, &|v| v as i32).unwrap();
         assert!(is_combat_potion(&e));
+        // The slot's icon can read as three signs: then the skill was unknown and the gear check put the potion on.
+        let mut misread = panel.clone();
+        misread[3] = l("Equip To: e.) Combat Potion", 260);
+        assert!(is_combat_potion(&read_toolbelt("Melee Potion PI-A", &misread, &|v| v as i32).unwrap()));
         assert_eq!((e.stack, e.slots[0].item.as_str()), (160, "Melee Potion PI-A"));
         assert!(same_potion("Ranged Potion PI-A", "Ranged Potion"));
         assert!(same_potion("RangedPotion P1-A", "Ranged Potion"));

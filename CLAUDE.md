@@ -1235,6 +1235,8 @@ behaviour they describe holds for the Rust bot.
   too). `owner_of` gives such a name to its own skill, as it did for "Crafting Potion".
 - Bolstered Fishing Line (2026-12-31) has three costs and "0 / 30" was not read, so the bot tried to buy it with the material
   missing. `ShopEntry.chips` counts the cost boxes on the card: with one unread the upgrade is not in reach.
+- "Equip To: e.) Combat Potion" (2026-12-31): the slot's icon read as three signs, so the skill was unknown and the gear check put
+  a Melee Potion on. `EQUIP_SKILL` allows three signs before the skill.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".
