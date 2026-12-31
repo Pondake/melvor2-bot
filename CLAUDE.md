@@ -1221,6 +1221,8 @@ behaviour they describe holds for the Rust bot.
   line now needs 20 looks (`LOWER_LINE_LOOKS`): upgrades only raise it.
 - Sea Edge read as "Sea Bream" (2026-12-31): the tooltip's title was not read and the first fish under it took its place, twice, so
   the wrong name became a known spot. `own_names` gives such a spot its name back (same location and xp) and forgets the fish.
+- Bought bank slots logged as "did not get bought" (2026-12-31): the next card slid into the place with the same name and buy
+  limit. `other_card` compares the level requirement too; the gold in the save is the proof when in doubt.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

@@ -252,6 +252,21 @@ fn level_digits(text: &str) -> String {
     out
 }
 
+/// Does the card with these lines ask for another skill level than `skill` `level`? Bought bank slots leave the page and the
+/// next card slides into their place with the same name and buy limit: only its requirement tells them apart. False when no
+/// requirement was read.
+fn other_card(card: &[&str], skill: &str, level: i64) -> bool {
+    let asks: Vec<(String, i64)> = card
+        .iter()
+        .filter_map(|t| {
+            let t = level_digits(t);
+            let m = SKILL_LEVEL.captures(&t)?;
+            Some((m[1].to_string(), m[2].parse().ok()?))
+        })
+        .collect();
+    !asks.is_empty() && !asks.iter().any(|(s, l)| *l == level && similar(s, skill) >= 0.8)
+}
+
 /// A gold amount from the top bar. A comma in front of one or two digits and a K or M is a misread
 /// decimal point: the game prints "20.2K", and Python's parse turned "20,2K" into 202,000.
 fn gold_amount(raw: &str) -> Option<i64> {
@@ -596,7 +611,13 @@ impl<S: FrameSource + InputTarget> Game<S> {
                     && (ln.cx() - title.cx()).abs() < px(80.0)
                     && (ln.cy() - title.cy()).abs() < px(30.0)
             });
-            if still && same.is_some_and(|s| SPACE.replace_all(&s.text, "") == SPACE.replace_all(&limit.text, "")) {
+            let at: Vec<&str> = after
+                .iter()
+                .filter(|ln| (ln.cx() - limit.cx()).abs() < px(240.0) && 0 < ln.cy() - limit.cy() && ln.cy() - limit.cy() < px(455.0))
+                .map(|ln| ln.text.as_str())
+                .collect();
+            let next = entry.skill.as_deref().zip(entry.level).is_some_and(|(s, l)| other_card(&at, s, l as i64));
+            if still && !next && same.is_some_and(|s| SPACE.replace_all(&s.text, "") == SPACE.replace_all(&limit.text, "")) {
                 warn!("shop: {} did not get bought (button held, nothing changed; card: {})", entry.name, card.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" | "));
                 self.keep_picture("buy_failed.png"); // why: a requirement the card read missed, a red button, ...
                 return Ok(false);
@@ -669,6 +690,15 @@ mod tests {
         assert_eq!(level_digits("Woodcutting Level IO"), "Woodcutting Level 10");
         assert_eq!(level_digits("Level O5"), "Level 05");
         assert_eq!(level_digits("Oak Log"), "Oak Log");
+    }
+
+    #[test]
+    fn a_card_that_slid_into_place_is_another_one() {
+        let next = ["+30 Bank Slots", "Description", "Mining Level 85", "658.13K / 250,000", "Buy"];
+        assert!(other_card(&next, "Thieving", 85));
+        assert!(!other_card(&next, "Mining", 85));
+        assert!(!other_card(&["+30 Bank Slots", "M1ning Level 85"], "Mining", 85)); // a misread letter
+        assert!(!other_card(&["+30 Bank Slots", "Buy"], "Thieving", 85)); // nothing read: no proof
     }
 
     #[test]
