@@ -651,6 +651,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         if survey.spots.is_empty() || now() - survey.t > SURVEY_SECONDS || survey.level != level || survey.v != SURVEY_V {
             let names: Vec<String> = self.g.thieving_locations()?.into_iter().map(|(n, _)| n).collect();
             let old = self.rs.thief_survey.spots.clone();
+            let names = with_known_locations(names, old.keys());
             let mut spots = BTreeMap::new();
             for name in names {
                 if self.g.go_thieving_location(&name)? {
@@ -999,6 +1000,20 @@ fn exact_auto_line(read: i64, hp_max: i64) -> i64 {
     if round > 0.0 && (share - round).abs() <= 0.015 { (hp_max as f64 * round + 1e-6).floor() as i64 } else { read }
 }
 
+/// The locations just read plus the ones known before that this read missed: Capital Marketplace was missed once and its four
+/// targets were gone from the survey for three hours.
+fn with_known_locations<'a>(mut names: Vec<String>, known: impl Iterator<Item = &'a String>) -> Vec<String> {
+    if names.is_empty() {
+        return names; // the panel did not open at all
+    }
+    for k in known {
+        if !names.iter().any(|n| similar(n, k) >= 0.85) {
+            names.push(k.clone());
+        }
+    }
+    names
+}
+
 /// Looks in a row that have to show another auto-eat line before it counts.
 const LINE_LOOKS: u32 = 4;
 /// The same for a lower line. Auto Eat upgrades only raise it, so a lower one is a misread or the end of one: 96 for 160 was
@@ -1025,6 +1040,15 @@ fn settle_line(old: Option<i64>, seen: &mut Option<(i64, u32)>, read: i64, hp_ma
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_location_not_read_stays_in_the_survey() {
+        let known = ["Old Harbour".to_string(), "Upper Market".to_string()];
+        let read = |names: &[&str]| with_known_locations(names.iter().map(|n| n.to_string()).collect(), known.iter());
+        assert_eq!(read(&["Upper Market", "New Town"]), ["Upper Market", "New Town", "Old Harbour"]);
+        assert_eq!(read(&["Upper Markct", "Old Harbour"]), ["Upper Markct", "Old Harbour"]);
+        assert!(read(&[]).is_empty());
+    }
 
     #[test]
     fn one_misread_does_not_move_the_auto_eat_line() {

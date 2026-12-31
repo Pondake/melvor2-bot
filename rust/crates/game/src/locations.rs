@@ -115,8 +115,17 @@ impl<S: FrameSource + InputTarget> Game<S> {
             all.into_iter().filter(|(n, _)| similar(n, name) >= 0.85).collect()
         };
         let mut found = matching(self.thieving_locations()?);
+        for _ in 0..2 {
+            if !found.is_empty() {
+                break;
+            }
+            sleep(Duration::from_millis(800)); // one read of the panel can miss a card
+            found = matching(self.thieving_locations()?);
+        }
         if found.is_empty() {
             info!("thieving: location {name} not found");
+            self.keep_picture("location_not_found.png");
+            self.close_thieving_locations()?; // it covers the NPC column
             return Ok(false);
         }
         for _ in 0..2 {
