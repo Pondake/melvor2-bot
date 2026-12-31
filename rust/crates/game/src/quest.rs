@@ -65,6 +65,12 @@ fn quest_title(lines: &[Line], syn: &Line, words: bool) -> String {
         .map_or("?".to_string(), |l| l.text.trim().to_string())
 }
 
+/// Text of a pop-up over the Quests page, not of the quest: "Most recent Items found" stood in the window as what the user
+/// had to do.
+fn over_the_page(text: &str) -> bool {
+    text.to_lowercase().contains("recent items found")
+}
+
 /// The current step and its Give: the last unlocked step (later ones say "Progress further in the
 /// Quest to unlock this step"). A Give belongs to it only inside its block (a done step keeps its greyed
 /// Give and "25 / 24"). Returns (step line, step label, description, Give line).
@@ -148,7 +154,16 @@ pub fn tooltip_name(text: &str) -> Option<String> {
 
 impl<S: FrameSource + InputTarget> Game<S> {
     fn quest_lines(&mut self) -> Result<Vec<Line>> {
-        self.read_union(0.33, 0.06, 0.64, 0.97)
+        for _ in 0..2 {
+            let lines = self.read_union(0.33, 0.06, 0.64, 0.97)?;
+            if !lines.iter().any(|l| over_the_page(&l.text)) {
+                return Ok(lines);
+            }
+            info!("quests: a pop-up lies over the page - looking again");
+            self.park_mouse()?;
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        Ok(self.read_union(0.33, 0.06, 0.64, 0.97)?.into_iter().filter(|l| !over_the_page(&l.text)).collect())
     }
 
     /// Open the Quests page and read the quest in progress. A finished quest gets its rewards claimed
@@ -285,6 +300,12 @@ mod tests {
         assert_eq!(label, "2/3");
         assert_eq!(text, "Gather 24 Stone Arrows for Archie");
         assert_eq!(give.unwrap().cy(), 258);
+    }
+
+    #[test]
+    fn pop_up_text_is_no_quest_text() {
+        assert!(over_the_page("Most recent Items found"));
+        assert!(!over_the_page("Slay 0 / 1 Tainted Treant in Combat"));
     }
 
     #[test]
