@@ -160,6 +160,15 @@ fn mill_name_part(l: &Line) -> Line {
     out
 }
 
+/// Where the wheel is tried on the mill's panel, as shares of the window: the bare panel beside the lever, the lever, the
+/// scroll bar. Over the progress bar in the middle (0.64, 0.70) the wheel does nothing.
+const SCROLL_SPOTS: [(f64, f64); 3] = [(0.46, 0.82), (0.64, 0.86), (0.8835, 0.60)];
+
+/// The button that starts and stops the mill.
+fn toggle_line(lines: &[Line]) -> Option<&Line> {
+    find(lines, "Toggle Grain Mill", 0.8)
+}
+
 /// A Mastery Guild notice covers the Farm Buildings panel.
 fn covered_by_notice(lines: &[Line]) -> bool {
     lines.iter().any(|l| l.text.contains("Mastery Guild") || l.text.contains("Enemies using"))
@@ -260,7 +269,7 @@ impl<S: FrameSource + InputTarget> Game<S> {
         );
         let mut view = MillView {
             running: self.mill_state(&lines)?,
-            toggle: find(&lines, "Toggle Grain Mill", 0.8).cloned(),
+            toggle: toggle_line(&lines).cloned(),
             ..Default::default()
         };
         let split = w * 40 / 100;
@@ -453,8 +462,40 @@ impl<S: FrameSource + InputTarget> Game<S> {
             .is_some_and(|p| p.name == product.name))
     }
 
-    /// Press "Toggle Grain Mill" and read the state again.
-    pub fn mill_toggle(&mut self, toggle: &Line) -> Result<Option<bool>> {
+    /// Scroll the mill's own panel (right of the product cards) with the pointer at `at`, a share of the window.
+    fn scroll_mill(&mut self, at: (f64, f64), notches: i32) -> Result<()> {
+        let img = self.frame()?;
+        let (w, h) = (img.width() as f64, img.height() as f64);
+        self.win.scroll((w * at.0).trunc(), (h * at.1).trunc(), notches)?;
+        pause(0.8);
+        Ok(())
+    }
+
+    /// Press "Toggle Grain Mill" (`seen`: where the view showed it) and read the state again. At a larger UI scale the
+    /// button is below the fold: then the panel is scrolled down for it, and back up afterwards. None when the button or
+    /// the state was not read.
+    pub fn mill_toggle(&mut self, seen: Option<&Line>) -> Result<Option<bool>> {
+        if let Some(toggle) = seen {
+            return self.press_toggle(toggle);
+        }
+        for at in SCROLL_SPOTS {
+            self.scroll_mill(at, -10)?;
+            let lines = self.read_union(0.38, 0.25, 0.92, 0.98)?;
+            if let Some(toggle) = toggle_line(&lines).cloned() {
+                info!("mill: the button came in sight by scrolling at {at:?}");
+                let state = self.press_toggle(&toggle)?;
+                self.scroll_mill(at, 10)?;
+                return Ok(state);
+            }
+            let read: Vec<&str> = lines.iter().map(|l| l.text.as_str()).take(6).collect();
+            info!("mill: no 'Toggle Grain Mill' after scrolling at {at:?} (read {read:?})");
+        }
+        warn!("mill: 'Toggle Grain Mill' not found");
+        self.keep_picture("mill_toggle_not_found.png");
+        Ok(None)
+    }
+
+    fn press_toggle(&mut self, toggle: &Line) -> Result<Option<bool>> {
         self.click(toggle, "toggle the mill", 1.0, true)?;
         // The state word can lag the click or be missed by one read: look up to three times.
         for _ in 0..3 {
@@ -490,15 +531,27 @@ impl<S: FrameSource + InputTarget> Game<S> {
 mod tests {
     use super::*;
 
+    fn l(t: &str, x: i32) -> Line {
+        Line { text: t.into(), x, y: 300, w: 230, h: 20 }
+    }
+
     #[test]
     fn the_mill_line_with_its_state_counts_as_the_head() {
-        let l = |t: &str, x: i32| Line { text: t.into(), x, y: 300, w: 230, h: 20 };
         let lines = vec![l("Farm Buildings", 2000), l("The Mill Running: Grain", 2000)];
         assert_eq!(mill_state_in(&lines, 2400), Some(true));
         assert_eq!(mill_state_in(&[l("The Mill Stopped", 2000)], 2400), Some(false));
         assert!(is_mill_head("The Mill Running: Grain"));
         let name = mill_name_part(&l("The Mill Running: Grain", 2000));
         assert_eq!(name.w, 230 * 8 / 23);
+    }
+
+    #[test]
+    fn the_toggle_is_none_while_it_is_below_the_fold() {
+        // UI scale 0.988: the panel ends at the lever, the button comes in after scrolling.
+        let mut page = vec![l("The Mill", 1258), l("50 x Grain", 1242), l("Items are deposited to your Bank automatically.", 1101)];
+        assert!(toggle_line(&page).is_none());
+        page.push(l("Toggle Grain Mill", 1200));
+        assert_eq!(toggle_line(&page).map(|t| t.x), Some(1200));
     }
 
     #[test]

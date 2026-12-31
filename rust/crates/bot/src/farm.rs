@@ -56,6 +56,8 @@ pub struct FarmRun {
     /// When the journal last said that a repair material is missing.
     fence_warned: f64,
     last_mill: f64,
+    /// When the journal last said that the mill does not start.
+    mill_warned: f64,
 }
 
 /// The Mill as last seen, for the window and the state file.
@@ -86,6 +88,7 @@ impl Default for FarmRun {
             ranch_warned: 0.0,
             fence_warned: 0.0,
             last_mill: 0.0,
+            mill_warned: 0.0,
         }
     }
 }
@@ -347,10 +350,8 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                 return Ok(());
             };
             // The game wants the mill stopped and collected before a product change.
-            if view.running == Some(true)
-                && let Some(toggle) = view.toggle.clone()
-            {
-                self.g.mill_toggle(&toggle)?;
+            if view.running == Some(true) {
+                self.g.mill_toggle(view.toggle.as_ref())?;
                 self.g.mill_collect()?;
             }
             let from = view.selected().map_or("nothing".to_string(), |p| p.name.clone());
@@ -384,17 +385,22 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         let inp = view.input(&input).cloned();
         let stored = inp.as_ref().and_then(|i| i.stored);
-        if view.running == Some(false)
-            && stored.is_some_and(|s| s >= need)
-            && let Some(toggle) = view.toggle.clone()
-        {
-            let now_running = self.g.mill_toggle(&toggle)?;
-            if now_running == Some(true) && !self.g.dry_run {
-                self.event("farm", &format!("Mill: started {product}"));
+        if view.running == Some(false) && stored.is_some_and(|s| s >= need) {
+            let now_running = self.g.mill_toggle(view.toggle.as_ref())?;
+            if now_running == Some(true) {
+                if !self.g.dry_run {
+                    self.event("farm", &format!("Mill: started {product}"));
+                }
             } else {
-                warn!("mill: pressed Toggle Grain Mill but it reads {now_running:?}");
+                // The button was out of sight at a larger UI scale and nothing said so: the mill stood still for 28 hours.
+                warn!("mill: tried to start it but it reads {now_running:?}");
+                state.problem = "it did not start".into();
+                if !self.g.dry_run && t - self.farm.mill_warned > 6.0 * 3600.0 {
+                    self.farm.mill_warned = t;
+                    self.event("warn", &format!("Mill: stands still with {} {input} inside and did not start", thousands(stored.unwrap_or(0))));
+                }
             }
-            view.running = now_running;
+            view.running = now_running.or(view.running);
         }
         state.running = view.running;
         state.stored = stored;

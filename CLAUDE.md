@@ -1237,6 +1237,9 @@ behaviour they describe holds for the Rust bot.
   missing. `ShopEntry.chips` counts the cost boxes on the card: with one unread the upgrade is not in reach.
 - "Equip To: e.) Combat Potion" (2026-12-31): the slot's icon read as three signs, so the skill was unknown and the gear check put
   a Melee Potion on. `EQUIP_SKILL` allows three signs before the skill.
+- The mill stood still for 28 hours (2026-12-31): at UI scale 0.988 "Toggle Grain Mill" is below the fold of the mill's own panel, and a
+  button that was not read was passed over without a word. `mill_toggle` scrolls for it (`SCROLL_SPOTS`: over the progress bar the wheel does nothing), and a mill that does not start gives a
+  journal warning. Start it by hand with `--example mill -- start` (bot stopped).
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

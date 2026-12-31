@@ -1,6 +1,7 @@
-//! The Grain Mill, live: what is read, and with an amount a deposit of the selected product's input. Stop the bot first.
+//! The Grain Mill, live: what is read, and with an amount a deposit of the selected product's input. "start" instead of an amount
+//! starts a mill that stands still. Stop the bot first.
 //!
-//!   cargo run --release -p melvor-game --example mill -- [amount] [folder]
+//!   cargo run --release -p melvor-game --example mill -- [amount|start] [folder]
 //!
 //! `folder`: where the frames of a failed deposit and of the end go.
 
@@ -21,7 +22,12 @@ fn main() -> Result<()> {
     }
     let product = view.selected().context("no product selected")?.name.clone();
     println!("selected: {product}");
-    if let Some(amount) = args.first() {
+    println!("running: {:?}, toggle in sight: {}", view.running, view.toggle.is_some());
+    if args.first().is_some_and(|a| a == "start") {
+        if view.running == Some(false) {
+            println!("running after: {:?}", g.mill_toggle(view.toggle.as_ref())?);
+        }
+    } else if let Some(amount) = args.first() {
         let name = mill_input(&product).context("no input known")?;
         let input = view.input(name).context("input not on the page")?.clone();
         println!("stored after: {:?}", g.mill_deposit(&input, amount.parse()?)?);
