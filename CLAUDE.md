@@ -1231,6 +1231,8 @@ behaviour they describe holds for the Rust bot.
   again and leaves such lines out (`over_the_page`).
 - With under 150 pieces to go every errand waits (`nearly_done`), which was the whole turn for a supply of 110 fish: a ripe plot
   waited 25 minutes (2026-12-31). The farm now has its turn while fishing (`farm_near_the_goal`); the other rounds still wait.
+- "Crafting Stall" with "Thieving" unread was taken for the skill Crafting, and Thieving started again (2026-12-31; "Cooking Stall"
+  too). `owner_of` gives such a name to its own skill, as it did for "Crafting Potion".
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

@@ -407,8 +407,9 @@ impl<S: FrameSource> Game<S> {
                     }
                     // A skill word right before "Potion" is the potion's name with "Herblore" unread: "Crafting
                     // Potion PI-A" stopped a Herblore step as "Create started Crafting - wrong page".
-                    if name != "Herblore" && words.get(end + 1).is_some_and(|n| norm(n).starts_with("potion")) {
-                        (skill, detail_from) = (Some("Herblore"), Some(i));
+                    // In the same way "Crafting Stall" is a stall with "Thieving" unread.
+                    if let Some(owner) = words.get(end + 1).and_then(|n| text::owner_of(name, n)) {
+                        (skill, detail_from) = (Some(owner), Some(i));
                     }
                     break;
                 }

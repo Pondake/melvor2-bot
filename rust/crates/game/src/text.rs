@@ -259,6 +259,16 @@ pub fn split_merged_skill(word: &str) -> Option<Vec<String>> {
     None
 }
 
+/// The skill whose item or target starts with another skill's name: "Crafting Potion" is made in Herblore, "Crafting Stall" is
+/// robbed in Thieving. `next` is the word after the skill's name in the status bar.
+pub fn owner_of(name: &str, next: &str) -> Option<&'static str> {
+    let next = norm(next);
+    if name != "Herblore" && next.starts_with("potion") {
+        return Some("Herblore");
+    }
+    (name != "Thieving" && next.starts_with("stall")).then_some("Thieving")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +303,15 @@ mod tests {
     fn norm_like_python() {
         assert_eq!(norm(" Leve|  27! "), "level  27");
         assert_eq!(norm("NorrnalTree"), "norrnaltree");
+    }
+
+    #[test]
+    fn a_skill_word_in_a_name_belongs_to_another_skill() {
+        assert_eq!(owner_of("Crafting", "Stall"), Some("Thieving"));
+        assert_eq!(owner_of("Cooking", "stall"), Some("Thieving"));
+        assert_eq!(owner_of("Crafting", "Potion"), Some("Herblore"));
+        assert_eq!(owner_of("Herblore", "Potion"), None);
+        assert_eq!(owner_of("Crafting", "Leather"), None);
     }
 
     #[test]
