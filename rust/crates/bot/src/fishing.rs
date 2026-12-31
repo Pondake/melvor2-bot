@@ -47,6 +47,32 @@ pub struct KnownSpot {
     pub seen: u32,
 }
 
+/// Is this the name of a fish? The tooltip lists the catch under the spot's name; with that name unread the first fish took
+/// its place ("Sea Bream" for Sea Edge), and that spot is in no list.
+fn is_fish(name: &str, fish: &[String]) -> bool {
+    fish.iter().any(|f| similar(f, name) >= 0.85)
+}
+
+/// Give a spot that was read as one of its fish its own name back: the known spot in that location with that xp. Without one
+/// it is left out.
+fn own_names(known: &mut Vec<KnownSpot>, spots: Vec<FishSpot>, fish: &[String]) -> Vec<FishSpot> {
+    known.retain(|k| !is_fish(&k.name, fish));
+    let mut out: Vec<FishSpot> = Vec::new();
+    let (misread, good): (Vec<FishSpot>, Vec<FishSpot>) = spots.into_iter().partition(|s| is_fish(&s.name, fish));
+    out.extend(good);
+    for mut s in misread {
+        let own = known.iter().find(|k| k.xp == s.xp && similar(&k.location, &s.location) >= 0.85);
+        info!("fishing: a spot was read as the fish {} - {}", s.name, own.map_or("left out", |k| k.name.as_str()));
+        if let Some(k) = own
+            && !out.iter().any(|o| similar(&o.name, &k.name) >= 0.85)
+        {
+            s.name = k.name.clone();
+            out.push(s);
+        }
+    }
+    out
+}
+
 /// Learn the spots just read and add the known ones this survey missed. Gives all spots and the names added.
 fn with_known(known: &mut Vec<KnownSpot>, mut spots: Vec<FishSpot>) -> (Vec<FishSpot>, Vec<String>) {
     for s in &spots {
@@ -214,7 +240,10 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         // The tooltips of six of the seven locations stayed away in two surveys in a row, and Fishing went to Gusty
         // Cliffside (+160) instead of Glowing Rift (+248).
-        let (spots, added) = with_known(&mut self.rs.spots, self.g.survey_fishing()?);
+        let fish: Vec<String> = self.rs.fish_table.values().flat_map(|f| f.keys().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
+        let read = own_names(&mut self.rs.spots, self.g.survey_fishing()?, &fish);
+        self.rs.fish_table.retain(|spot, found| !(found.is_empty() && is_fish(spot, &fish)));
+        let (spots, added) = with_known(&mut self.rs.spots, read);
         if !added.is_empty() {
             info!("fishing: not read this time, known from before: {}", added.join(", "));
         }
@@ -428,6 +457,22 @@ mod tests {
         // Another xp than before: not trusted until it is read twice.
         with_known(&mut known, vec![spot("Deep", "Bright Rift", 24)]);
         assert_eq!(with_known(&mut known, vec![]).0, all[..1].to_vec());
+    }
+
+    #[test]
+    fn a_spot_is_not_named_after_its_fish() {
+        let spot = |l: &str, n: &str, xp: i64| FishSpot { location: l.into(), name: n.into(), xp, rares_done: false };
+        let fish = vec!["Blue Carp".to_string(), "Perch".to_string()];
+        let mut known = Vec::new();
+        with_known(&mut known, vec![spot("Pier", "Blue Edge", 115), spot("Pier", "Pier Walk", 50), spot("Pier", "Blue Carp", 115)]);
+        // The wrong name is forgotten and the spot gets its own back; a fish at an unknown spot is left out.
+        let read = vec![spot("Pier", "Blue Carp", 115), spot("Pier", "Pier Walk", 50), spot("Coast", "Perch", 115)];
+        let names: Vec<String> = own_names(&mut known, read, &fish).into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["Pier Walk", "Blue Edge"]);
+        assert!(!known.iter().any(|k| k.name == "Blue Carp"));
+        // Both read: one stays.
+        let both = vec![spot("Pier", "Blue Edge", 115), spot("Pier", "Blue Carp", 115)];
+        assert_eq!(own_names(&mut known, both, &fish).len(), 1);
     }
 
     #[test]
