@@ -11,6 +11,8 @@ everything it did is in the Rust port. Build, fix and test only in Rust; never p
 start the Python bot. `bot/` stays as reference: many pitfalls below name its functions, and the Rust code keeps
 those names (`tend_farm`, `read_union`, `choose_crop`, ...). Design notes per area: `rust/ARCHITECTURE.md`.
 
+Work goes on from `main`: start a new branch there and bring it back to `main` when it is done.
+
 ## Run
 
 - GUI: `cargo build --release -p melvor-gui`, then `rust\target\release\melvor-rust-gui.exe [--start]` (window
@@ -1069,8 +1071,8 @@ behaviour they describe holds for the Rust bot.
   the screen's is unreadable (it can be 10 s stale; max HP is not saved). Food equipped after the last write
   is not in it yet: `equip_food` stamps `food_changed_at` and `await_save` waits for the next write.
   Disagreements are logged ("save: ... OCR read ..."), with a summary every 10 min. Off: `save_file.use`
-  false. Tests: `python -m unittest tests.test_save` (reads a copy of the save). Format notes: branch
-  `feature/rust-port-efa6e2`, `rust/SAVE_FORMAT.md`.
+  false. Tests: `python -m unittest tests.test_save` (reads a copy of the save). Format notes:
+  `rust/SAVE_FORMAT.md`.
 - Save format (2026-12-23): game update 0.11.9 wrote format 34 and the bot refused every save for a day and a half:
   Ranged had "no arrows", Magic "no staff" and the supplies stood still. `melvor_save` now takes a newer unknown format
   when `Save::check` passes (levels add up to the header's total, bank, gear and food read plausibly), and a save that
