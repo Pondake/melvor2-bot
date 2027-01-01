@@ -17,6 +17,11 @@ use crate::{Game, SIDEBAR_GROUPS};
 /// Seconds to wait after a click that changes the page.
 pub const PAGE_SETTLE: f64 = 0.9;
 
+/// Where the pointer rests in the top bar, in reference px from the left: right of the logo (its edge is at 83). The
+/// buttons are centred, so "Bank" comes closer on a narrow window or a large UI scale: at 0.988 it starts at 278, inside
+/// the strip of 0.10 to 0.14 of the width used before, and its tooltip covered "Select Location".
+const PARK_X: (f64, f64) = (95.0, 130.0);
+
 /// Info dialogs with only a Confirm button. They dim the page and swallow every click until closed.
 pub const POPUP_TITLES: &[&str] = &[
     "New Unlock",
@@ -138,12 +143,11 @@ impl<S: FrameSource + InputTarget> Game<S> {
         Ok(())
     }
 
-    /// Move the virtual pointer to an empty spot so no tooltip covers the page: the empty strip of
-    /// the top bar between the logo and "Bank". Not further right: the Quests button there shows a
-    /// "Locked" tooltip that covers half the sidebar.
+    /// Move the virtual pointer to an empty spot so no tooltip covers the page: the strip of the top bar right of the
+    /// logo (`PARK_X`).
     pub fn park_mouse(&mut self) -> Result<()> {
         let (w, h) = self.win.size()?;
-        let x = (w as f64 * uniform(0.10, 0.14)).trunc();
+        let x = (uniform(PARK_X.0, PARK_X.1) * self.ui()?).min(w as f64 * 0.14).trunc();
         let y = (h as f64 * uniform(0.012, 0.028)).trunc();
         self.win.move_to(x, y)
     }
@@ -511,6 +515,15 @@ impl<S: FrameSource + InputTarget> Game<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pointer_rests_between_the_logo_and_the_bank_button() {
+        // Left edge of "Bank" in reference px: it sits 742 left of the middle of the window.
+        for frame_width in [1768.0, 1791.0, 1861.0, 2239.0, 2651.0] {
+            let bank = frame_width / 2.0 / crate::TUNED_SCALE - 742.0;
+            assert!(PARK_X.0 > 83.0 && PARK_X.1 < bank - 20.0, "{frame_width}: {bank}");
+        }
+    }
 
     #[test]
     fn crafting_is_not_the_runecrafting_page() {

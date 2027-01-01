@@ -76,9 +76,17 @@ impl<S: FrameSource + InputTarget> Game<S> {
         let mut lines = self.read_union(0.10, 0.12, 1.0, 0.95)?;
         if !lines.iter().any(|ln| ln.text.trim() == "Select") {
             // The panel is not open yet (a click on the header would close an open one).
-            let Some(head) = find(&self.read(0.0, 0.05, 0.40, 0.15, 1.0)?, "Select Location", 0.8).cloned() else {
-                return Ok(Vec::new());
+            let header = |g: &mut Self| -> Result<Option<Line>> {
+                Ok(find(&g.read(0.0, 0.05, 0.40, 0.15, 1.0)?, "Select Location", 0.8).cloned())
             };
+            let mut head = header(self)?;
+            if head.is_none() {
+                // The tooltip of the Bank button can lie over it, and without a click the pointer stays there.
+                self.park_mouse()?;
+                sleep(Duration::from_millis(600));
+                head = header(self)?;
+            }
+            let Some(head) = head else { return Ok(Vec::new()) };
             self.click(&head, "Thieving locations", 1.0, false)?;
             lines = self.read_union(0.10, 0.12, 1.0, 0.95)?;
         }

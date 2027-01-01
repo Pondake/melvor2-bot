@@ -31,8 +31,10 @@ use crate::{Bot, now};
 pub const THIEF_XP_MAX: i64 = 400;
 /// Every location is read again after this long, or on a Thieving level-up.
 const SURVEY_SECONDS: f64 = 3.0 * 3600.0;
+/// Time until the next look after a round that did not reach every location.
+const SURVEY_AGAIN: f64 = 20.0 * 60.0;
 /// Version of the survey format (Python: v2 stalls, v3 known xp kept, v4 xp misreads; v6 targets a read missed are kept).
-const SURVEY_V: u32 = 6;
+const SURVEY_V: u32 = 7;
 
 static MIN_TARGET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^min\s*(\d+)\s*%?$").unwrap());
 static STALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bstall\b").unwrap());
@@ -653,6 +655,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             let old = self.rs.thief_survey.spots.clone();
             let names = with_known_locations(names, old.keys());
             let mut spots = BTreeMap::new();
+            let mut reached_all = true;
             for name in names {
                 if self.g.go_thieving_location(&name)? {
                     // Already there: the switch returns at once and leaves the panel open over the cards.
@@ -670,10 +673,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     let missed = keep_known(&mut read, old.get(&name).map_or(&[], Vec::as_slice));
                     if !missed.is_empty() {
                         info!("thieving: not read in {name} this time, kept from before: {}", missed.join(", "));
+                        self.g.keep_picture("thieving_targets_missed.png");
                     }
                     spots.insert(name, read);
-                } else if let Some(before) = old.get(&name).filter(|v| !v.is_empty()) {
-                    spots.insert(name, before.clone()); // the switch was not confirmed: keep the last reading
+                } else {
+                    reached_all = false;
+                    if let Some(before) = old.get(&name).filter(|v| !v.is_empty()) {
+                        spots.insert(name, before.clone()); // the switch was not confirmed: keep the last reading
+                    }
                 }
             }
             if !spots.is_empty() {
@@ -692,7 +699,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                     .collect::<Vec<_>>()
                     .join("; ");
                 info!("thieving: {text}");
-                self.rs.thief_survey = ThiefSurvey { t: now(), level, spots, v: SURVEY_V };
+                // With a location out of reach this round is looked at again soon, not in three hours.
+                let t = if reached_all { now() } else { now() - SURVEY_SECONDS + SURVEY_AGAIN };
+                self.rs.thief_survey = ThiefSurvey { t, level, spots, v: SURVEY_V };
                 self.save_state();
             }
         }

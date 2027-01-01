@@ -71,7 +71,7 @@ behaviour they describe holds for the Rust bot.
 - Never accept "the first match above 0.8": "Oak Tree"/"Teak Tree" score 0.82 and
   "Start Fishing"/"Stop Fishing" exactly 0.8. Take the best match, and use `find_vs` for
   start/stop pairs.
-- Pointer parking (`park_mouse`) must stay on the empty strip left of "Bank". Further right the
+- Pointer parking (`park_mouse`) must stay on the empty strip between the logo and "Bank". Further right the
   Quests button shows a "Locked" tooltip that covers half the sidebar.
 - The status bar shows "Farming" while the Farming page is open (`PAGE_SKILLS`); the bot
   always leaves that page after tending the farm.
@@ -1246,6 +1246,9 @@ behaviour they describe holds for the Rust bot.
   worn potion had no tier. `COUNT` takes a comma now.
 - The Thieving survey missed six of twenty targets in one round (2027-01-01) and the Herbalist was gone for three hours. `keep_known` keeps
   what a read missed, and `start_thieving_npc` looks again when the card it wants is not there.
+- The pointer was parked on the Bank button (2027-01-01): the strip was 0.10 to 0.14 of the width, but the buttons of the top bar are
+  centred and at UI scale 0.988 Bank starts at 0.136. Its tooltip ("Most recent Items found") lay over "Select Location", so the
+  Thieving survey reached two of seven locations. `park_mouse` stays right of the logo now (`PARK_X`, reference px).
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".
