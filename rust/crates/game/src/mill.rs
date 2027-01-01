@@ -393,6 +393,10 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 self.win.key(Key::Backspace)?;
             }
             self.win.type_text(&amount.to_string())?;
+            // Backspace clears only what is before the text cursor: an emptied box could keep a 1 behind it ("5201" for 520).
+            for _ in 0..6 {
+                self.win.key(Key::Delete)?;
+            }
             pause(0.4 * slow);
             // The box must show the amount before Deposit is pressed (else the default 24,000 would go in).
             // The blinking text cursor behind the digits reads as an extra digit ("1004"): read again, a read
@@ -574,6 +578,8 @@ mod tests {
         assert!(!box_shows("II Withdraw Deposit", 1000));
         assert!(box_shows("744 Withdraw Deposit", 740));
         assert!(!box_shows("7400", 740));
+        // "5201" really stood in the box, with the cursor before the 1: that read must stay refused.
+        assert!(!box_shows("52011", 520));
         assert!(!box_shows("74", 740));
         assert!(!box_shows("", 740));
         assert!(!box_shows("24000", 1000));

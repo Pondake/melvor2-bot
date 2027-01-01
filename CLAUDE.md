@@ -1240,6 +1240,8 @@ behaviour they describe holds for the Rust bot.
 - The mill stood still for 28 hours (2026-12-31): at UI scale 0.988 "Toggle Grain Mill" is below the fold of the mill's own panel, and a
   button that was not read was passed over without a word. `mill_toggle` scrolls for it (`SCROLL_SPOTS`: over the progress bar the wheel does nothing), and a mill that does not start gives a
   journal warning. Start it by hand with `--example mill -- start` (bot stopped).
+- The mill was not refilled (2027-01-01): its amount box really held "5201" for 520, a leftover 1 behind the text cursor that
+  Backspace does not reach. `mill_deposit` presses Delete after typing. The look at the box before Deposit caught it.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

@@ -32,6 +32,7 @@ const WHEEL_DELTA: i32 = 120;
 pub enum Key {
     Backspace,
     Enter,
+    Delete,
 }
 
 impl Key {
@@ -39,6 +40,7 @@ impl Key {
         match self {
             Key::Backspace => (0x08, 0x0E),
             Key::Enter => (0x0D, 0x1C),
+            Key::Delete => (0x2E, 0x153), // 0x100: an extended key, else it is the dot of the number pad
         }
     }
 }
