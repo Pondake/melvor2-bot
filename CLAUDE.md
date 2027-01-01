@@ -1249,6 +1249,9 @@ behaviour they describe holds for the Rust bot.
 - The pointer was parked on the Bank button (2027-01-01): the strip was 0.10 to 0.14 of the width, but the buttons of the top bar are
   centred and at UI scale 0.988 Bank starts at 0.136. Its tooltip ("Most recent Items found") lay over "Select Location", so the
   Thieving survey reached two of seven locations. `park_mouse` stays right of the logo now (`PARK_X`, reference px).
+- The Trees plot was visited every 45 minutes and after every start for nothing (2027-01-01): no seed in the bank fits it (Maple Tree
+  Seeds do not belong to this tab, Magic Tree needs Farming 75). `Barren` remembers what the picker offered; an extra visit comes
+  only when such seeds are in the bank or Farming went up. The next visit counts from the end of the last one (`visit_after`).
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".

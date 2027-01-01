@@ -106,6 +106,14 @@ pub fn next_farm_visit(now: f64, expected: f64, ready_in: Option<f64>) -> f64 {
     if expected.is_finite() && expected > now { read.min(expected) } else { read }
 }
 
+/// The same right after a visit from `start` to `end`. The timers are read during the visit, which takes up to a minute:
+/// counted from its start the bot came back half a minute early, found nothing to do and came again a minute later.
+/// A plot expected to ripen during the visit whose timer was not read is looked at again at once.
+pub fn visit_after(start: f64, end: f64, expected: f64, ready_in: Option<f64>) -> f64 {
+    let ripened = (expected > start && expected <= end).then_some(0.0);
+    next_farm_visit(end, expected, ready_in.or(ripened))
+}
+
 /// May the sidebar badges be looked at now? Twice a minute at most, not right after a visit, not while muted.
 pub fn badge_look_due(now: f64, last_check: f64, last_look: f64, muted_until: f64) -> bool {
     now - last_check >= 60.0 && now - last_look >= 30.0 && now >= muted_until
@@ -196,6 +204,7 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             } else if !self.g.farm.seedless_tabs.is_empty()
                 && t - self.farm.seed_fix_at >= 45.0 * 60.0
                 && self.real_mouse_may()
+                && self.seeds_may_fit()
                 && self.g.real_allowed()
             {
                 // Plots wait for seeds while other crops have them: switch them as soon as the PC is idle,
@@ -251,11 +260,27 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         stacks.iter().filter_map(|(n, q)| n.strip_suffix(" Seed").map(|crop| (crop.to_string(), *q, pieces(crop)))).collect()
     }
 
+    /// Is there an empty plot that could be planted with another crop by now? The Trees tab was visited every 45 minutes,
+    /// and after every start, for a plot none of the seeds in the bank fits.
+    fn seeds_may_fit(&mut self) -> bool {
+        let known = self.known_crops();
+        let level = self.levels.get("Farming").copied();
+        let farm = &mut self.g.farm;
+        let may = farm.seedless_tabs.iter().any(|tab| farm.barren.get(tab).is_none_or(|b| b.changed(&known, level)));
+        if may && !farm.barren.is_empty() {
+            // The pickers of these plots rest for hours after a look that found nothing.
+            let waiting = &farm.seedless_crops;
+            farm.crop_rest.retain(|plot, _| !waiting.iter().any(|c| plot.starts_with(&format!("{c}@"))));
+        }
+        may
+    }
+
     fn tend_farm_now(&mut self, t: f64) -> Result<()> {
         self.farm.last_farm_check = t;
         info!("tending the farm");
         let may = self.real_mouse_may();
         self.g.farm.known_crops = self.known_crops();
+        self.g.farm.level = self.levels.get("Farming").copied();
         let done = self.g.tend_farm(may);
         self.ctl.force_real_until.store(0, Ordering::SeqCst);
         let done = done?;
@@ -264,7 +289,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         }
         self.rs.plot_prices = self.g.farm.plot_prices.clone();
         let waiting: Vec<String> = self.g.farm.seedless_crops.iter().cloned().collect();
-        if !waiting.is_empty() && !self.g.dry_run && t - self.rs.seed_warned >= 3.0 * 3600.0 {
+        let barren = self.g.farm.seedless_tabs.iter().all(|tab| self.g.farm.barren.contains_key(tab));
+        let warn_hours = if barren { 24.0 } else { 3.0 };
+        if !waiting.is_empty() && !self.g.dry_run && t - self.rs.seed_warned >= warn_hours * 3600.0 {
             // Say which plots wait and which seeds the bank has, so a stuck plot is never silent.
             self.rs.seed_warned = t;
             let seeds = self.seeds_in_bank();
@@ -273,10 +300,14 @@ impl<S: FrameSource + InputTarget> Bot<S> {
             } else {
                 seeds.iter().take(6).map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")
             };
-            let text = format!(
-                "Farming: no seeds for {}. In the bank: {have}. The bot picks other crops when the PC is idle, or press Choose crops",
-                waiting.join(", ")
-            );
+            let text = if barren {
+                format!("Farming: the {} plot stays empty until seeds that fit it come in", waiting.join(", "))
+            } else {
+                format!(
+                    "Farming: no seeds for {}. In the bank: {have}. The bot picks other crops when the PC is idle, or press Choose crops",
+                    waiting.join(", ")
+                )
+            };
             self.event("warn", &text);
         }
         let summary = farm_summary(&done);
@@ -287,10 +318,11 @@ impl<S: FrameSource + InputTarget> Bot<S> {
         // stood ready while the badge was ignored after a visit seconds too early.
         // The timers read whole minutes: 15 s of margin came back a minute early, twice in a row.
         let before = self.farm.farm_ready_at;
-        self.farm.farm_ready_at = next_farm_visit(t, before, self.g.farm.next_ready);
+        let end = now();
+        self.farm.farm_ready_at = visit_after(t, end, before, self.g.farm.next_ready);
         if self.farm.farm_ready_at.is_finite() {
             let kept = if self.farm.farm_ready_at == before { " (expected before; its timer was not read now)" } else { "" };
-            info!("farming: next plot ready in {} min{kept}", ((self.farm.farm_ready_at - t - 45.0) / 60.0).floor() as i64 + 1);
+            info!("farming: next plot ready in {} min{kept}", ((self.farm.farm_ready_at - end - 45.0) / 60.0).floor() as i64 + 1);
         }
         // The badge stays lit without work (Allotments keeps its dot): after any visit, ignore it until the next
         // timer, at most 30 min. Muting only after an idle visit gave four visits in four minutes, and 10 min cost a
@@ -484,6 +516,16 @@ mod tests {
         assert_eq!(next_farm_visit(t, expected, Some(30.0)), t + 75.0);
         assert_eq!(next_farm_visit(expected + 10.0, expected, Some(600.0)), expected + 655.0);
         assert!(next_farm_visit(t, f64::INFINITY, None).is_infinite());
+    }
+
+    #[test]
+    fn the_next_visit_counts_from_the_end_of_this_one() {
+        // 56m 45s read near the end of a visit of a minute; the plot was ripe 30 s after the timer said
+        assert_eq!(visit_after(1000.0, 1060.0, f64::INFINITY, Some(3405.0)), 1060.0 + 3405.0 + 45.0);
+        // expected during the visit and not read: at once; with another timer read that one counts
+        assert_eq!(visit_after(1000.0, 1060.0, 1030.0, None), 1105.0);
+        assert_eq!(visit_after(1000.0, 1060.0, 1030.0, Some(96.0)), 1060.0 + 96.0 + 45.0);
+        assert_eq!(visit_after(1000.0, 1060.0, 1500.0, Some(900.0)), 1500.0);
     }
 
     #[test]

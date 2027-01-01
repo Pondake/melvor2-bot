@@ -95,6 +95,28 @@ pub struct FarmMemory {
     pub grids: Vec<Vec<CropTip>>,
     /// Crop, its seeds and its pieces in the bank, from the save; empty when that could not be read.
     pub known_crops: Vec<(String, i64, i64)>,
+    /// The Farming level, as the caller knows it.
+    pub level: Option<u32>,
+    /// Tab -> what its picker offered when nothing of it could be planted.
+    pub barren: BTreeMap<String, Barren>,
+    /// The products of a picker that had nothing to plant, from the plots tended just now.
+    barren_scan: Vec<(String, i64)>,
+}
+
+/// What a tab without anything to plant offered: (crop, seeds it needs), and the Farming level at that look.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Barren {
+    pub offers: Vec<(String, i64)>,
+    pub level: Option<u32>,
+}
+
+impl Barren {
+    /// Can something be planted by now? Seeds came in for a crop the picker offers, or a level may have unlocked another.
+    /// `known`: (crop, seeds, pieces) in the bank.
+    pub fn changed(&self, known: &[(String, i64, i64)], level: Option<u32>) -> bool {
+        level != self.level
+            || self.offers.iter().any(|(crop, need)| known.iter().any(|(k, seeds, _)| seeds >= need && similar(k, crop) >= 0.9))
+    }
 }
 
 /// How long a plot's crop picker stays closed after it offered nothing plantable.
@@ -624,7 +646,12 @@ impl<S: FrameSource + InputTarget> Game<S> {
                 None => {}
             }
             let skipped_before = done.no_seeds;
+            self.farm.barren_scan.clear();
             self.tend_plots(&mut done, real_mouse)?;
+            let offers = std::mem::take(&mut self.farm.barren_scan);
+            if !offers.is_empty() {
+                self.farm.barren.insert(tab.to_string(), Barren { offers, level: self.farm.level });
+            }
             if done.no_seeds > skipped_before {
                 self.farm.seedless_tabs.insert(tab.to_string()); // plots here stood empty for want of seeds
             } else {
@@ -907,6 +934,11 @@ impl<S: FrameSource + InputTarget> Game<S> {
         let crops: Vec<_> = all.into_iter().filter_map(|(i, tip)| Some((known_tip(tip, &self.farm.known_crops)?, place(i)))).collect();
         let best = pick_crop(&crops);
         let Some((name, (x, y))) = best else {
+            let offer = |(tip, _): &(CropTip, (f64, f64))| match tip {
+                CropTip::Crop { name, need, .. } => Some((name.clone(), need.unwrap_or(1).max(1))),
+                CropTip::Locked(_) => None,
+            };
+            self.farm.barren_scan = crops.iter().filter_map(offer).collect();
             m.click(sx, sy, Duration::from_millis(400))?; // close the picker, keep what the plot has
             return Ok(None);
         };
@@ -977,6 +1009,18 @@ mod tests {
 
     fn line(text: &str, x: i32, y: i32, w: i32, h: i32) -> Line {
         Line { text: text.into(), x, y, w, h }
+    }
+
+    #[test]
+    fn a_tab_without_seeds_waits_for_seeds_that_fit() {
+        let barren = Barren { offers: vec![("Birch Tree".into(), 1), ("Cedar Tree".into(), 3)], level: Some(40) };
+        let known = |crop: &str, seeds: i64| vec![(crop.to_string(), seeds, 0), ("Turnip".to_string(), 900, 0)];
+        assert!(!barren.changed(&known("Palm Tree", 7), Some(40))); // seeds the picker does not offer
+        assert!(!barren.changed(&known("Birch Tree", 0), Some(40)));
+        assert!(!barren.changed(&known("Cedar Tree", 2), Some(40)));
+        assert!(barren.changed(&known("Cedar Tree", 3), Some(40)));
+        assert!(barren.changed(&known("Birch Tree", 1), Some(40)));
+        assert!(barren.changed(&known("Palm Tree", 7), Some(41))); // a level can unlock a crop
     }
 
     #[test]
