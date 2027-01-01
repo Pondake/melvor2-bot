@@ -31,8 +31,8 @@ use crate::{Bot, now};
 pub const THIEF_XP_MAX: i64 = 400;
 /// Every location is read again after this long, or on a Thieving level-up.
 const SURVEY_SECONDS: f64 = 3.0 * 3600.0;
-/// Version of the survey format (Python: v2 stalls, v3 known xp kept, v4 xp misreads).
-const SURVEY_V: u32 = 5;
+/// Version of the survey format (Python: v2 stalls, v3 known xp kept, v4 xp misreads; v6 targets a read missed are kept).
+const SURVEY_V: u32 = 6;
 
 static MIN_TARGET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^min\s*(\d+)\s*%?$").unwrap());
 static STALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bstall\b").unwrap());
@@ -667,8 +667,9 @@ impl<S: FrameSource + InputTarget> Bot<S> {
                         let (xp, secs) = self.thief_xp_of(t);
                         read.push((t.name.clone(), t.success, xp, secs));
                     }
-                    if read.is_empty() {
-                        read = old.get(&name).cloned().unwrap_or_default();
+                    let missed = keep_known(&mut read, old.get(&name).map_or(&[], Vec::as_slice));
+                    if !missed.is_empty() {
+                        info!("thieving: not read in {name} this time, kept from before: {}", missed.join(", "));
                     }
                     spots.insert(name, read);
                 } else if let Some(before) = old.get(&name).filter(|v| !v.is_empty()) {
@@ -1014,6 +1015,15 @@ fn with_known_locations<'a>(mut names: Vec<String>, known: impl Iterator<Item = 
     names
 }
 
+/// Add the targets known from the last survey that this read missed; gives their names. Six of twenty were missed in one
+/// round and the Herbalist, the best one, was gone for three hours. Targets never leave a location.
+fn keep_known(read: &mut Vec<SurveyTarget>, known: &[SurveyTarget]) -> Vec<String> {
+    let missed: Vec<SurveyTarget> = known.iter().filter(|k| !read.iter().any(|r| similar(&r.0, &k.0) >= 0.85)).cloned().collect();
+    let names = missed.iter().map(|m| m.0.clone()).collect();
+    read.extend(missed);
+    names
+}
+
 /// Looks in a row that have to show another auto-eat line before it counts.
 const LINE_LOOKS: u32 = 4;
 /// The same for a lower line. Auto Eat upgrades only raise it, so a lower one is a misread or the end of one: 96 for 160 was
@@ -1048,6 +1058,17 @@ mod tests {
         assert_eq!(read(&["Upper Market", "New Town"]), ["Upper Market", "New Town", "Old Harbour"]);
         assert_eq!(read(&["Upper Markct", "Old Harbour"]), ["Upper Markct", "Old Harbour"]);
         assert!(read(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_target_not_read_stays_in_the_survey() {
+        let t = |n: &str, s: f64| -> SurveyTarget { (n.to_string(), Some(s), Some(10), Some(3.0)) };
+        let known = [t("Old Miller", 80.0), t("Village Baker", 90.0)];
+        let mut read = vec![t("Village Bakcr", 91.0), t("Fruit Stall", 100.0)];
+        assert_eq!(keep_known(&mut read, &known), ["Old Miller"]);
+        assert_eq!(read, [t("Village Bakcr", 91.0), t("Fruit Stall", 100.0), t("Old Miller", 80.0)]);
+        let mut nothing = Vec::new();
+        assert_eq!(keep_known(&mut nothing, &known).len(), 2);
     }
 
     #[test]

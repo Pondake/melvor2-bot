@@ -499,8 +499,9 @@ impl<S: FrameSource + InputTarget> Game<S> {
     pub fn start_thieving_npc(&mut self, npc: &str, min_success: f64) -> Result<Option<String>> {
         self.close_thieving_locations()?;
         let mut targets = self.thieving_targets("")?;
+        // A page that is still being drawn can lack cards: look again when this one is missing, too.
         for _ in 0..2 {
-            if !targets.is_empty() {
+            if targets.iter().any(|t| similar(&t.name, npc) >= 0.85) {
                 break;
             }
             sleep(Duration::from_millis(900));
