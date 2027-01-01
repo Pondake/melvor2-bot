@@ -65,8 +65,8 @@ static OFFER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)sell\s+([\doil
 static OWNED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\D{1,2}\s+)?(\d[\d,]*)$").unwrap());
 static EQUIP_TO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)Equip To\W").unwrap());
 static REPLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)^.*\bW[il1|]{2,3}\s*Replace\W*").unwrap());
-/// "(1)" after a worn item is its count; OCR reads the 1 as "I" or "l".
-static COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\([\dIl|]+\)\s*$").unwrap());
+/// "(1)" or "(1,036)" after a worn item is its count; OCR reads the 1 as "I" or "l" and the comma as a dot or a space.
+static COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\([\dIl|][\dIl|,. ]*\)\s*$").unwrap());
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d)\s*$").unwrap());
 static ALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bAll\s*$").unwrap());
 
@@ -430,6 +430,23 @@ mod tests {
         assert_eq!(against_worn("Mining Potion P1-A", "Mining Potion PI-A"), Ordering::Equal);
         assert_eq!(against_worn("Mining Potion P2-B", "Mining Potion P2-A"), Ordering::Less);
         assert_eq!(against_worn("Mining Potion", "Mining Potion P2-A"), Ordering::Equal);
+    }
+
+    #[test]
+    fn a_count_of_a_thousand_hides_no_tier() {
+        for count in ["(1,036)", "(1.036)", "(I, 036)", "(12)"] {
+            let panel = vec![
+                l("Mining Potion P1-A", 10),
+                l("Equip to Toolbelt", 200),
+                l("Equip To: O Mining Potion", 260),
+                l(&format!("Will Replace: Mining Potion P2-A {count}"), 290),
+                l("Sell Item", 500),
+                l("Sell 2,898 for 100 GP", 540),
+            ];
+            let e = read_toolbelt("Mining Potion P1-A", &panel, &|v| v as i32).unwrap();
+            assert_eq!(e.slots[0].item, "Mining Potion P2-A");
+            assert_eq!(against_worn(&e.name, &e.slots[0].item), Ordering::Less);
+        }
     }
 
     #[test]

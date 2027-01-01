@@ -1242,6 +1242,10 @@ behaviour they describe holds for the Rust bot.
   journal warning. Start it by hand with `--example mill -- start` (bot stopped).
 - The mill was not refilled (2027-01-01): its amount box really held "5201" for 520, a leftover 1 behind the text cursor that
   Backspace does not reach. `mill_deposit` presses Delete after typing. The look at the box before Deposit caught it.
+- Mining Potion P1-A went over P2-A (2027-01-01): the slot said "(1,036)", and with the comma the count was not taken off, so the
+  worn potion had no tier. `COUNT` takes a comma now.
+- The Thieving survey missed six of twenty targets in one round (2027-01-01) and the Herbalist was gone for three hours. `keep_known` keeps
+  what a read missed, and `start_thieving_npc` looks again when the card it wants is not there.
 - Potion cards match on their tier (`same_tier`, 2026-12-23): for Magic Potion P1-A the bot clicked a line "Magic Potion"
   without a tier, which selected nothing, so Create made Fletching Potions again; for Mining Potion P1-A it clicked P2-B.
   Both were then put aside as "another ingredient missing?".
